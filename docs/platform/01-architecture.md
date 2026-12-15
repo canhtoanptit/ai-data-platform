@@ -1,0 +1,559 @@
+# 01 — Platform Architecture
+
+**Audience:** solution architects, platform engineers, security engineers, and the coding agents that will
+implement the work packages in [`docs/implementation`](../implementation/00-plan.md).
+
+**Input brief:** [`AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md`](../../AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md)
+("the specification"). This document is the design that satisfies it for *this* repository. Where this design
+makes a choice the specification left open, the choice is recorded as an ADR in [`docs/decisions`](../decisions/README.md).
+
+---
+
+## 1. What is being built
+
+Today the repository is an **AI data platform**: files land in a warehouse, dbt builds tested marts, a FastAPI
+service reads them, a React dashboard shows them, an Airflow DAG ingests uploads, and one endpoint
+(`/api/chat`) turns an English question into SQL.
+
+The target is two layers:
+
+1. **The Agentic Enterprise Platform (AEP)** — a domain-agnostic runtime and control plane. It owns identity
+   context, capability registry, intent understanding, routing, planning, orchestration, tool execution,
+   knowledge retrieval, memory, policy, approvals, model access, observability and evaluation. It contains no
+   business logic.
+2. **Use cases as domain packs** — bundles that register capabilities, agents, tools, workflows, knowledge and
+   policies with the platform. The first real one, the **collections pack**, turns the existing data platform
+   into a governed assistant. A **sample pack** exercises every platform path with mock tools.
+
+The test of the split (specification, final design test): adding an HR, manufacturing or B2B2C use case must
+not require editing the platform's planner, router or orchestrator. It is enforced mechanically — an
+import-linter contract in CI forbids `aep` from importing any domain pack, and forbids packs from importing
+anything but `aep.sdk`.
+
+### 1.1 What changes for each existing component
+
+| Existing component | Today | In the target architecture |
+|---|---|---|
+| `postgres` (warehouse) | One database, one superuser | Same server; new databases `aep`, `keycloak`, `litellm` beside the warehouse. The platform never queries the warehouse directly. |
+| `anz_banking/` (dbt) | Builds the marts | Unchanged. It is a *data product* owned by the collections domain. |
+| `cube/` | Example models against Snowflake | Becomes the **governed data-access path for agents**: runs locally against Postgres, verifies platform-issued tokens, enforces row- and column-level policy from the user's identity. |
+| `api/` (FastAPI) | Unauthenticated read layer + `/api/chat` | Becomes the **collections data API**, a domain service that platform tools call. Gains token verification. `/api/chat` is retired in favour of the platform (strangler pattern). |
+| `web/` (React) | Anonymous dashboard | Becomes the **portal channel**: sign-in through Keycloak, an assistant page backed by `POST /v1/requests`, an approvals inbox. |
+| `airflow/` | Runs `file_ingest` on upload | Unchanged role — data-pipeline orchestration. The platform triggers it through a registered tool inside a governed, approved workflow. |
+| `platform_ops.llm_calls` + token budget | One table, one global budget | Superseded by `runtime.model_calls`, per-tenant budgets in the model gateway, and traces. |
+| `slowapi` per-IP limit | Per-IP, in memory | Per-user and per-tenant limits keyed on the verified token, in Valkey. |
+| `api/evals/` | NL→SQL result-set comparison | Generalised into the platform evaluation framework; the golden set becomes a pack evaluation suite. |
+| `api/app/sql_guard.py` | Guards model-written SQL | No longer on the main path — agents emit a *semantic-layer query*, not SQL. Kept for the legacy endpoint until it is removed. |
+
+Two boundaries worth stating plainly, because both orchestrators and both "APIs" look similar from a distance:
+
+- **Airflow orchestrates data pipelines. Temporal orchestrates agentic and business workflows.** A business
+  workflow may *trigger* a pipeline as one of its steps; neither engine does the other's job.
+- **`api/` is a domain service. `aep/` is the platform.** They are separate deployables with separate
+  dependencies, and the platform reaches `api/` only through a registered tool.
+
+---
+
+## 2. Principles
+
+The specification's twelve principles apply unchanged. This design adds the mechanisms that make each one
+checkable rather than aspirational.
+
+| Principle | How this design enforces it |
+|---|---|
+| Platform core + domain extensions | Import contracts in CI. Packs are data (manifests) plus tools written against a four-symbol SDK. |
+| Capability-first | The router's only output is a capability id. No code path mentions an agent name or a department. |
+| Policy before action | A single choke point, the **capability invoker**, sits in front of every execution path; the tool gateway re-authorises immediately before the call. |
+| Planner advisory, orchestrator authoritative | The planner returns a typed `Plan`. A pure, deterministic state machine decides what runs. A plan that fails validation never reaches it. |
+| Simplest valid execution path | A deterministic decision table picks the mode. The planner is one row in that table, not the default. |
+| Model/provider agnostic | Code names a *model profile*. Only the gateway knows which provider serves it. No LLM SDK is imported outside `aep.models`. |
+| API-first, event-ready | Versioned HTTP API plus a transactional outbox. A bus can be attached later without changing producers. |
+| Durable where necessary | Two engines behind one port: inline for short read-only work, Temporal for anything that writes, waits or must survive a restart. |
+| Least privilege | Distinct identities for user, platform, agent, tool. Three database roles. Per-tool egress allow-lists. Short-lived, audience-bound tokens. |
+| Observable by design | Correlation ids are created at ingress and are required arguments, not optional context. Audit is separate from tracing and is complete, not sampled. |
+| Tenant-aware by default | Tenant is in the token, the request context, every row, every cache key, every vector query and every span. Row-level security fails closed. |
+| Human accountability | Approvals are records bound to a payload hash, enforced in the tool gateway — never by prompt wording. |
+
+Additional principles this design adopts from current practice:
+
+- **Agents read and propose; workflows write.** An agent's tool allow-list may contain only read-only
+  capabilities. A state change is always a workflow step with its own policy check and, where required,
+  approval. This removes the hardest class of agent failure — a model talked into a harmful write — by
+  construction.
+- **All untrusted content is tainted.** Retrieved documents, third-party tool output and web content mark the
+  run as tainted, and policy tightens for a tainted run. Details in 04-security-governance §7.
+- **Authorization lives at the data layer too.** When an agent queries business data, the semantic layer
+  enforces row- and column-level rules on the *user's* identity. A prompt cannot widen what a user may see.
+- **Everything through a gateway.** Models through LiteLLM, tools through the tool gateway, policy through the
+  decision point. No component talks to a provider, a system of record or a database it does not own.
+
+---
+
+## 3. Logical architecture
+
+```mermaid
+flowchart TB
+    subgraph EXP[Experience]
+      PORTAL[Portal - React]
+      APICLIENT[API clients]
+      MCPCLIENT[MCP clients]
+    end
+
+    subgraph EDGE[Edge]
+      GW[Ingress / API gateway<br/>TLS, rate limit]
+    end
+
+    subgraph AEP[AEP - modular monolith: aep-api + aep-worker]
+      direction TB
+      CTX[Auth + request context]
+      GUARD[Input / output guards]
+      INTENT[Intent + entities]
+      ROUTER[Capability router<br/>execution-mode selector]
+      PLAN[Planner]
+      VALID[Plan validator]
+      CORE[Orchestration core<br/>pure state machine]
+      INLINE[Inline engine]
+      TENG[Temporal engine]
+      INVOKER[Capability invoker<br/>the policy choke point]
+      AGENT[Agent runtime<br/>LangGraph]
+      TOOLGW[Tool gateway]
+      KNOW[Knowledge service]
+      MEM[Memory]
+      MODELS[Model gateway client]
+      RESP[Response generator]
+      REG[Registry + pack installer]
+      APPR[Approvals]
+      AUDIT[Audit + telemetry]
+    end
+
+    subgraph TRUST[Trust and control services]
+      KC[Keycloak<br/>identity]
+      OPA[Open Policy Agent<br/>decisions]
+      TEMPORAL[Temporal<br/>durable execution]
+    end
+
+    subgraph AI[AI plane]
+      LITELLM[LiteLLM proxy<br/>model gateway]
+      PROVIDERS[Model providers<br/>cloud or self-hosted]
+    end
+
+    subgraph DATA[Enterprise systems and data]
+      CUBE[Cube<br/>semantic layer]
+      CAPI[Collections data API]
+      AIRFLOW[Airflow]
+      WH[(Warehouse)]
+      EXT[External APIs / MCP servers]
+    end
+
+    subgraph STATE[Platform state]
+      PG[(PostgreSQL + pgvector)]
+      VK[(Valkey)]
+    end
+
+    subgraph OBS[Observability]
+      OTEL[OpenTelemetry collector]
+      LGTM[Grafana / Tempo / Loki / Prometheus]
+      LF[Langfuse - optional]
+    end
+
+    EXP --> GW --> CTX --> GUARD --> INTENT --> ROUTER
+    ROUTER --> INVOKER
+    ROUTER --> PLAN --> VALID --> CORE
+    CORE --> INLINE --> INVOKER
+    CORE --> TENG --> INVOKER
+    INVOKER --> TOOLGW
+    INVOKER --> KNOW
+    INVOKER --> AGENT --> INVOKER
+    INVOKER --> RESP --> GUARD
+    TOOLGW --> CUBE --> WH
+    TOOLGW --> CAPI --> WH
+    TOOLGW --> AIRFLOW --> WH
+    TOOLGW --> EXT
+    INTENT --> MODELS
+    PLAN --> MODELS
+    AGENT --> MODELS
+    KNOW --> MODELS
+    RESP --> MODELS
+    MODELS --> LITELLM --> PROVIDERS
+    CTX -.verify.-> KC
+    INVOKER -.decide.-> OPA
+    TOOLGW -.decide.-> OPA
+    TENG <--> TEMPORAL
+    ROUTER <--> REG
+    CORE <--> APPR
+    AEP --> PG
+    AEP --> VK
+    AUDIT --> OTEL --> LGTM
+    OTEL --> LF
+    LITELLM --> OTEL
+```
+
+### 3.1 Control plane and execution plane
+
+| | Control plane | Execution plane |
+|---|---|---|
+| Manages | Tenants, role bindings, pack releases, registry lifecycle, model profiles, policy bundles, evaluation results | Requests, conversations, routing, plans, workflows, tool calls, retrieval, responses |
+| Modules | `aep.registry`, `aep.api.admin`, `aep.evaluation` | Everything else |
+| Database role | `aep_control` | `aep_app` |
+| Changes take effect | By bumping `control.registry_revision`; caches reload within 5 seconds | Per request |
+
+A request records the `registry_revision` and `policy_revision` it started under. A plan pins the exact
+capability versions it was validated against. A version that is later **deprecated** still executes for plans
+that pinned it; a version that is **retired** or **suspended** fails the task with `capability.revoked`. Policy is
+the one thing never pinned — every task is authorised against the *current* policy, so a security fix applies to
+in-flight work immediately. Both revisions are written to the audit record so the decision can be reconstructed.
+
+### 3.2 Deployable units
+
+A modular monolith in one codebase, `aep/`, built into one image, run as two processes (ADR-001):
+
+| Process | Entry point | Runs |
+|---|---|---|
+| `aep-api` | `uvicorn aep.api.main:app` | The HTTP API; inline executions |
+| `aep-worker` | `python -m aep.worker` | Temporal workflows and activities; background jobs (knowledge ingestion, outbox relay, retention, usage rollup) |
+
+Internal module boundaries are enforced with import-linter layers, so a module can be split into a service
+later without untangling it first.
+
+---
+
+## 4. Component catalogue
+
+"Build" means code in `aep/`. "Adopt" means an open-source subsystem run as-is and configured.
+
+| Component | Build / adopt | Responsibility | State | Detail |
+|---|---|---|---|---|
+| Ingress / API gateway | Adopt (nginx locally; Envoy Gateway in production) | TLS, coarse rate limits, routing `/v1/*` → `aep-api`, `/api/*` → collections API | none | 07 §2 |
+| Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles, service accounts | own DB | 04 §2 |
+| Auth + request context | Build `aep.auth`, `aep.context` | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
+| Guards | Build `aep.guardrails` | Size limits, Unicode normalisation, injection heuristics, PII and secret detection, output link filtering | — | 04 §7 |
+| Intent + entities | Build `aep.intent` | Intents declared by description and examples; a cascade of pattern or exact example, similarity, then a small model choosing from a closed list; entity extraction and normalisation; values from systems of record resolved as the caller | — | 05 §3, §4.5; [deep dive 01](../deep-dives/01-understanding-requests.md) |
+| Router | Build `aep.routing` | Capability discovery, policy pre-check, deterministic execution-mode selection, clarification | — | 05 §4 |
+| Registry | Build `aep.registry` | Manifest validation, lifecycle, pack install, tenant bindings, in-memory snapshot | `control.*` | 08 |
+| Planner | Build `aep.planning` | Typed plan proposal from candidate capabilities; bounded revision | `runtime.plans` | 05 §5 |
+| Plan validator | Build `aep.planning` | Fifteen checks; rejects before anything runs | — | 02 §9.3 |
+| Orchestration core | Build `aep.orchestration.core` | Pure state machine: transitions, scheduling, retry, cancellation | — | 05 §6 |
+| Inline engine | Build | Runs short read-only plans in-process | `runtime.workflow_runs` | 05 §6.3 |
+| Temporal engine | Build on **Temporal** | Durable driver around the same core: approvals, timers, restarts | Temporal + projection in Postgres | 05 §6.4 |
+| Capability invoker | Build `aep.orchestration.invoker` | The single path to execution: resolve version, authorise, handle approval obligation, validate, dispatch | — | 05 §7 |
+| Agent runtime | Build on **LangGraph** | Bounded tool-calling loop; tools are capabilities routed back through the invoker | `runtime.agent_runs` | 05 §8 |
+| Tool gateway | Build `aep.tools` | Thirteen-step pipeline; adapters for Python, HTTP, MCP and semantic tools | `runtime.tool_executions` | 02 §11, 05 §9 |
+| Policy decision point | Adopt — **Open Policy Agent** | Authorization decisions and obligations from Rego rules | none (stateless) | 04 §4 |
+| Approvals | Build `aep.approvals` | Structured approval records bound to a payload hash | `runtime.approval_*` | 02 §13 |
+| Knowledge service | Build `aep.knowledge` on **pgvector** | Ingestion from pack files or pushed by the enterprise's pipeline with each document's permissions; hybrid retrieval with tenant, ACL, freshness and expiry predicates in the query; a calibrated relevance gate; answers whose every statement carries a verified quote | `knowledge.*` | 05 §10; ADR-007, ADR-020 |
+| Memory | Build `aep.memory` | Conversation context, task state, explicit preferences, retention | `runtime.*` | 05 §11 |
+| Model gateway | Adopt — **LiteLLM proxy**; client in `aep.models` | Provider routing, keys, budgets, fallbacks, spend logs | own DB | 05 §12 |
+| Semantic layer | Adopt — **Cube** | Governed metrics; row- and column-level policy on the user's identity | none (pre-aggregations optional) | usecases/02 §4 |
+| Semantic query service | Build `aep.semantic` + the `semantic` tool adapter | Turns a model's typed query into a governed one: members checked, values matched against the caller's own data, dates resolved, differences computed, verified queries offered and marked, what ran stated in words | none (per-caller caches in process) | 02 §11.6, 05 §9.1, 08 §8.6; [deep dive 02](../deep-dives/02-analytical-questions.md) |
+| Response generator | Build `aep.response` | Template rendering first, grounded model summary only when needed | — | 05 §13 |
+| Audit | Build `aep.observability.audit` | Append-only, hash-chained events | `audit.audit_events` | 03 §9 |
+| Telemetry | Adopt — **OpenTelemetry**, **Grafana LGTM**; optional **Langfuse** | Traces, metrics, logs; LLM-specific trace analysis and datasets | own stores | 06 |
+| Evaluation | Build `aep.evaluation` | Suites, runners, gates, baselines | `evals.*` | 06 §6 |
+| Cache / limits | Adopt — **Valkey** | Rate limits, short-lived caches. Nothing correctness-critical. | volatile | 07 §2 |
+
+---
+
+## 5. Technology stack
+
+Versions are the latest stable releases as checked on **2026-12-06**. Each row says how the version was
+confirmed. Work package WP-0.2 re-confirms every image tag by pulling it before it is committed; if a tag does
+not exist, use the newest patch of the same minor line and record the change in the milestone report.
+
+| Concern | Choice | Version / image | Licence | Confirmed from |
+|---|---|---|---|---|
+| Language | Python | 3.12 (matches `api/`) | PSF | repository |
+| API framework | FastAPI + Pydantic v2 | resolve with `uv lock` | MIT | — |
+| Identity | Keycloak | 26.8.2 — `quay.io/keycloak/keycloak:26.8.2` | Apache-2.0 | keycloak.org release post |
+| Policy | Open Policy Agent | 1.23.0 — `openpolicyagent/opa:1.23.0-static` | Apache-2.0 | GitHub releases, Docker Hub tags |
+| Model gateway | LiteLLM proxy (open-source edition) | 1.112.2 — `ghcr.io/berriai/litellm:v1.112.2` (LTS line: 1.108.x) | MIT (core) | GitHub releases |
+| Semantic layer | Cube Core | 1.8.37 — `cubejs/cube:v1.8.37` | Apache-2.0 | GitHub releases, Docker Hub tags |
+| Durable workflows | Temporal | Server 1.32.2; dev image `temporalio/temporal` (CLI 1.10.1); Python SDK `temporalio` 1.37.0 | MIT | GitHub releases, PyPI |
+| Agent graph | LangGraph | 1.2.25 (`langgraph`) | MIT | PyPI |
+| Relational + vector store | PostgreSQL 16 + pgvector | `pgvector/pgvector:0.8.7-pg16` | PostgreSQL | Docker Hub tags |
+| Embedding and reranking models (examples; any behind the gateway) | `bge-m3` (1 024 dimensions) · `bge-reranker-v2-m3` | served by the deployment's inference endpoint | MIT · Apache-2.0 | model cards |
+| Document parsing (optional extra, worker only) | Docling | resolve with `uv lock` | MIT (code; check the licences of its layout models) | project repository |
+| Cache | Valkey | 9.2.1 — `valkey/valkey:9.2.1-alpine3.24` | BSD-3 | GitHub releases, Docker Hub tags |
+| Telemetry SDK | OpenTelemetry Python | `opentelemetry-sdk` 1.46.1 with contrib 0.67b1 | Apache-2.0 | PyPI |
+| Telemetry backend (local) | Grafana `otel-lgtm` | 0.42.0 — `grafana/otel-lgtm:0.42.0` | AGPL-3.0 (components) | GitHub releases |
+| LLM engineering (optional) | Langfuse | 4.x — `docker.langfuse.com/langfuse/langfuse:4` | MIT (core) | GitHub releases |
+| Tool protocol | Model Context Protocol | Specification 2026-07-28; `mcp` Python SDK 2.3.0 | MIT | modelcontextprotocol.io, PyPI |
+| Data pipelines | Airflow, dbt | as in the repository today | Apache-2.0 | repository |
+| Secrets (production) | External Secrets Operator + OpenBao | OpenBao 2.7.3 | MPL-2.0 | GitHub releases |
+
+PostgreSQL 16 is kept deliberately although 19 is current: the repository's existing data volume is 16, dbt and
+Airflow are tested against it, and nothing in this design needs a newer major. Moving up is an independent,
+low-risk change.
+
+### 5.1 Open-source edition limits that shaped the design
+
+Each of these was checked against the vendor's documentation, because designing around a paid feature by
+accident is an expensive mistake to find late.
+
+| Subsystem | Not available in the open-source edition | Consequence in this design |
+|---|---|---|
+| LiteLLM | Token (JWT/OIDC) authentication of API calls; audit logs; secret-manager integrations; per-key or per-team guardrail assignment; tag budgets; IP allow-lists | End users never call LiteLLM. Only the platform does, with a **virtual key per tenant**. The platform is the audit source. Secrets are injected as environment variables by the secret store. Guardrails run in the platform, not the proxy. |
+| LiteLLM | Customer management is capped (five organisations, five teams each) in the free tier | Tenants map to **virtual keys**, which are not capped, not to LiteLLM organisations. |
+| Cube Core | The hosted MCP server, chat API and AI agents are Cube Cloud features. Cube has no field for synonyms, sample values or verified queries; its `meta.ai_context` is read only by its own agent. | Agents use Cube's REST API through the platform's semantic adapter, which emits a Cube JSON query. The curation an assistant needs — synonyms, how values are found, verified queries — lives in the pack's `SemanticModel` manifest (08 §8.6). No dependency on Cube Cloud. |
+| PostgreSQL full-text search | No BM25: `ts_rank_cd` ranks by proximity and frequency with no notion of how rare a term is. The BM25 extensions either need PostgreSQL 17 or later (`pg_textsearch`, PostgreSQL licence, and its statistics ignore row-level security) or are AGPL (ParadeDB). | The index and the query both use the built-in `english` configuration (stemming, stop-words), titles and headings are weighted, and the keyword branch contributes only a rank to the fusion. BM25 is a revisit item for the next PostgreSQL upgrade (ADR-020). |
+| Open-source enterprise assistants (Onyx, RAGFlow) — considered, not used | Onyx's Community Edition treats connector documents as public to every user; synchronising permissions from the source is a paid feature. RAGFlow documents no per-user document permissions. | Permission-aware retrieval is built on the platform's own identity, policy and audit; both projects remain useful references for parsing and chunking. |
+| Keycloak | Token-exchange delegation (the `act` claim) is a preview feature; resource indicators, client-id metadata documents and cross-domain identity assertion are experimental | The baseline does not depend on any preview or experimental Keycloak feature. Delegation is carried by platform-issued transaction tokens (02 §18). Keycloak token exchange is an optional connector mode for later (WP-10.4). |
+| Langfuse | Project-level role-based access, audit logs, retention policies | Langfuse is optional and is an engineering tool, not the system of record. Audit and retention are the platform's own. |
+
+### 5.2 Supply chain
+
+In March 2026 two releases of the `litellm` Python package on PyPI were published by an attacker and carried
+a credential stealer; the project's signed container images were not affected. That incident is the reason for
+three rules in this design:
+
+1. **The platform does not install the `litellm` Python package.** It talks to the LiteLLM *proxy* over HTTP
+   with the `openai` client. A compromised gateway package cannot run inside the platform process.
+2. **Every third-party image is pinned by digest and signature-verified** before it is promoted beyond a
+   developer laptop (07 §6). Floating tags (`latest`, `main-stable`) are forbidden in committed files.
+3. **Dependencies have a cooling-off period**: Python resolution uses `uv` with `exclude-newer` set seven days
+   back; the web project already quarantines new npm versions for seven days.
+
+---
+
+## 6. Request lifecycle
+
+The twelve steps of the specification (§4.1), with the module that owns each.
+
+| # | Step | Module | Notes |
+|---|---|---|---|
+| 1 | Ingress | `aep.api` | Size limit, content type, idempotency lookup |
+| 2 | Authenticate | `aep.auth` | Signature, issuer, audience, expiry, tenant resolution |
+| 3 | Normalise | `aep.context`, `aep.guardrails` | Unicode normalisation, locale and timezone resolution, input guards |
+| 4 | Build context | `aep.context`, `aep.memory` | Conversation window and pending clarification — only the caller's own |
+| 5 | Understand | `aep.intent` | Rules, then model fallback; entities; whether the message holds several requests |
+| 6 | Discover capabilities | `aep.routing`, `aep.registry` | Tenant-enabled, active, policy pre-checked |
+| 7 | Select execution mode | `aep.routing` | Decision table (02 §8.4), applied to each part of a compound request (02 §8.7) |
+| 8 | Authorise | `aep.orchestration.invoker`, `aep.policies` | At invocation, and again in the tool gateway |
+| 9 | Execute | engines, `aep.tools`, `aep.knowledge`, `aep.agents` | |
+| 10 | Validate result | `aep.tools`, `aep.orchestration.invoker` | Output schema, provenance, taint |
+| 11 | Respond | `aep.response`, `aep.guardrails` | Template or grounded summary; output guards |
+| 12 | Persist and observe | `aep.memory`, `aep.observability` | Messages, audit, traces, usage |
+
+### 6.1 Simple read: the weather request
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Portal
+    participant A as aep-api
+    participant K as Keycloak (JWKS)
+    participant O as OPA
+    participant T as Tool gateway
+    participant W as Weather tool
+    U->>A: POST /v1/requests "What is the weather in Hanoi today?"
+    A->>K: verify token (cached keys)
+    A->>A: rules classify: weather.current_conditions, location=hanoi
+    A->>A: discover weather.current.read
+    A->>O: capability.invoke? (pre-check)
+    O-->>A: allow
+    A->>A: decision table row 7: direct_tool
+    A->>T: execute(weather_provider.current, {location})
+    T->>O: tool.execute?
+    O-->>T: allow
+    T->>W: call with timeout + idempotency key
+    W-->>T: observation
+    T->>T: validate output schema, audit
+    T-->>A: ToolResult
+    A->>A: render template
+    A-->>U: 200 RequestResult
+```
+
+No model is called. The planner is not on this path at all.
+
+### 6.2 Multi-step read: compare two periods
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Client
+    participant A as aep-api
+    participant L as LiteLLM
+    participant C as Orchestration core
+    participant I as Capability invoker
+    U->>A: POST /v1/requests "Compare sales for Q2 and Q3"
+    A->>A: intent strategy = plan → row 12: planned_multi_step
+    A->>L: planner call (high-accuracy-planner, structured output)
+    L-->>A: Plan {task_q2, task_q3, task_compare}
+    A->>A: validate: schema, capabilities, policy, DAG, budgets
+    A->>C: start (inline engine)
+    par task_q2
+        C->>I: invoke sales.revenue.read {Q2}
+    and task_q3
+        C->>I: invoke sales.revenue.read {Q3}
+    end
+    I-->>C: both succeeded
+    C->>I: invoke analytics.compare_periods {left, right}
+    I-->>C: succeeded
+    C-->>A: completed
+    A->>L: grounded summary (general-reasoning)
+    A-->>U: 200 RequestResult
+```
+
+### 6.3 Governed write: a purchase order
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant U as Requester
+    participant A as aep-api
+    participant TP as Temporal
+    participant WK as aep-worker
+    participant O as OPA
+    participant AP as Approver
+    participant G as Tool gateway
+    U->>A: POST /v1/requests "Create a purchase order for 50 units"
+    A->>A: capability is a workflow → row 11
+    A->>TP: start PlanExecutionWorkflow (id = wf_…)
+    A-->>U: 202 Accepted + status URL
+    TP->>WK: preflight create_po
+    WK->>O: capability.invoke?
+    O-->>WK: allow, require_approval
+    WK->>WK: create approval (payload hash)
+    Note over TP,WK: workflow waits — hours or days, survives restarts
+    AP->>A: POST /v1/approvals/{id}/decision {approve, payload_hash}
+    A->>TP: update: approval decided
+    TP->>WK: preflight again, then execute create_po
+    WK->>G: execute(po.create, args, approval_id)
+    G->>O: tool.execute? (with approval)
+    O-->>G: allow
+    G->>G: recompute payload hash == approved hash
+    G->>G: call ERP with idempotency key, validate, audit
+    WK-->>TP: succeeded
+    TP-->>A: completed (projection updated)
+```
+
+If the arguments differ from what was approved, step 15's comparison fails with `approval.mismatch` and the
+order is not created.
+
+---
+
+## 7. Deployment views
+
+Full detail, ports and environment variables: [07-deployment-operations.md](./07-deployment-operations.md).
+
+### 7.1 Local (Docker Compose)
+
+Compose profiles keep the default start fast and make every heavy subsystem opt-in.
+
+| Profile | Services | Start with |
+|---|---|---|
+| *(default)* | `postgres`, `api`, `web` — the existing stack | `make stack-up` |
+| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api` | `make aep-up` |
+| `durable` | `temporal`, `aep-worker` | `make aep-durable-up` |
+| `pipeline` | `airflow` — existing | `make pipeline-up` |
+| `llmops` | Langfuse and its stores | `make llmops-up` |
+
+The whole platform runs with **no paid credentials**: model profiles route to `mock-llm`, a small
+OpenAI-compatible stub in this repository that answers from scripted fixtures, and embeddings are a
+deterministic hash. Adding a real provider key switches the profiles over without a code change.
+
+### 7.2 Production (Kubernetes)
+
+```mermaid
+flowchart LR
+    subgraph EDGE[Edge]
+      WAF[WAF + Gateway API ingress]
+    end
+    subgraph NS1[namespace aep-system]
+      API[aep-api ×N + OPA sidecar]
+      WRK[aep-worker ×N + OPA sidecar]
+    end
+    subgraph NS2[namespace identity]
+      KC[Keycloak via Operator ×2+]
+    end
+    subgraph NS3[namespace ai-gateway]
+      LL[LiteLLM ×N]
+    end
+    subgraph NS4[namespace semantic]
+      CB[Cube API + refresh worker + Cube Store]
+    end
+    subgraph NS5[namespace workflow]
+      TM[Temporal cluster or Temporal Cloud]
+    end
+    subgraph NS6[namespace observability]
+      OC[OTel collector] --> BACK[Tempo / Loki / Mimir / Langfuse]
+    end
+    subgraph MANAGED[Managed data services]
+      PGM[(PostgreSQL HA + pgvector)]
+      VKM[(Valkey)]
+      OBJ[(Object storage)]
+      SEC[(Secret store)]
+    end
+    WAF --> API
+    API --> KC
+    API --> LL
+    WRK --> LL
+    API --> TM
+    WRK --> TM
+    WRK --> CB
+    API --> CB
+    API --> PGM
+    WRK --> PGM
+    API --> VKM
+    API --> OC
+    WRK --> OC
+    LL --> OC
+```
+
+Network policy is default-deny. Tools reach the internet only through an egress proxy with a per-tool host
+allow-list. OPA runs as a sidecar so a policy decision is a localhost call with no shared failure domain.
+
+---
+
+## 8. How this design answers current agentic-system practice
+
+A checklist of the practices that distinguish a governed enterprise agent platform from a chatbot with tools,
+and where each lands in this design.
+
+| Practice | Where |
+|---|---|
+| Prefer workflows over agents; use the simplest pattern that works | Decision table (02 §8.4); agents are one execution type among four |
+| Structured outputs validated at every model boundary | `ModelGateway.structured` (02 §15) |
+| Deterministic control, model-driven proposal ("plan-then-execute") | Planner / validator / pure core (05 §5–§6) |
+| Durable execution for long-running agentic work | Temporal engine (05 §6.4) |
+| Semantic layer instead of free-form SQL for analytics agents | Cube; ADR-012 |
+| A curated analytics space per domain: few members, real vocabulary, values grounded in data, verified queries, benchmarks before launch | `SemanticModel` and the semantic query service; ADR-019 |
+| Every agent and tool has its own identity; delegation is explicit | Actor chain, agent identities, transaction tokens (04 §3) |
+| Externalised, testable authorization | OPA with `opa test`; decisions logged with their input (04 §4) |
+| Human approval bound to the exact action | Payload hash (02 §13) |
+| Defence in depth against prompt injection: isolation, least privilege, taint | Read-only agents, tool-less retrieval, taint-aware policy (04 §7) |
+| Answers from documents show checkable evidence, decline when the retrieved text is not enough, and inherit the source system's permissions | Quote verification, the calibrated relevance gate, pushed sources with permission freshness; ADR-020 |
+| Tool integrations pinned and verified, not trusted by description | Descriptor hashes for MCP tools, egress allow-lists (04 §8) |
+| One gateway for models with budgets and fallbacks constrained by data policy | LiteLLM + model profiles (05 §12) |
+| Standard telemetry with content capture off by default | OpenTelemetry GenAI conventions (06 §2) |
+| Evaluation as a release gate, with baselines per model and prompt version | 06 §6 |
+| Explicit, bounded memory; nothing remembered silently | 05 §11 |
+| Signed, reviewed, versioned extensions | Pack lifecycle and trust tiers (08 §9–§10) |
+| Supply-chain hygiene after the 2026 package compromises | §5.2, 07 §6 |
+
+The mapping of controls to the OWASP Top 10 for Agentic Applications (2026) and the OWASP Top 10 for LLM
+Applications (2025) is in 04-security-governance §10.
+
+---
+
+## 9. Non-goals and known limits of the first release
+
+| Not in the first release | Why | When |
+|---|---|---|
+| Agents that perform writes directly | "Agents read and propose; workflows write" is simpler to secure and to audit | Revisit when a use case needs it (ADR-002) |
+| Arbitrary code execution or a general SQL tool | Specification rule 7 | Never as a general tool; a sandboxed analysis capability would be its own ADR |
+| Kafka or another event bus | Outbox + Postgres is enough until throughput or fan-out demands more | Thresholds in ADR-008 |
+| Relationship-based access control service | Array-overlap ACLs on chunks cover the first sources | When a source with deep permission inheritance is onboarded (ADR-007) |
+| Teams, Slack and mobile channels | The API is channel-independent; adapters are thin | After the portal channel is proven |
+| Multi-region active-active | Needs a data-residency decision per tenant first | Production hardening |
+| Long-term agent memory | Memory poisoning risk outweighs the benefit before there is a governed use case | With an explicit capability and user consent |
+
+Risks the implementers should keep in view:
+
+1. **GenAI telemetry names are not stable.** The convention moved repositories in November 2026 and renamed
+   metrics. All such names are confined to one file (02 §17.2).
+2. **The MCP specification changed shape in July 2026** (stateless, no initialisation handshake). Older
+   tutorials and library snippets are wrong for it. The MCP adapter is late in the plan (WP-8.3) for this reason.
+3. **Temporal's time-skipping test server downloads a binary** and has no Linux/ARM build. Tests that need
+   skipped time are isolated in one marker and pre-cache the binary in CI (WP-5.2).
+4. **Cube visibility under access policies** — whether `/v1/meta` hides members a policy excludes — is not
+   stated in the documentation. WP-9.1 includes a test that settles it before the agent relies on it.

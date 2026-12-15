@@ -1,0 +1,60 @@
+# ADR-016 — One execution model: workflow manifests compile to plans
+
+**Status:** Accepted · 2026-12-06
+
+> **Extended 2026-12-13 by [ADR-021](./ADR-021-multi-step-requests.md).** There is a fourth source,
+> `compound` — the plan the platform builds from the runnable parts of a message that holds several requests.
+> A `planner` or `compound` plan may contain no side-effecting task; a planner plan may use only the
+> capabilities offered to the planner, and its literal arguments must be traceable to the request.
+
+## Context
+
+The specification distinguishes a deterministic *workflow* from a planner-produced *plan*, and requires domain
+packs to contribute workflows without touching the orchestrator. Two execution paths would mean two sets of
+rules for dependencies, retries, approvals, cancellation and audit — and two places for them to drift.
+
+## Decision
+
+There is one executable shape: the **`Plan`**.
+
+- A model-written plan comes from the planner (`source = planner`).
+- A human-written workflow is a `Workflow` manifest compiled to a `Plan` (`source = workflow_manifest`).
+- A single governed tool call is a one-task plan (`source = direct`).
+
+All three pass through the same validator and are driven by the same orchestration core under the same engine
+selection rule. Workflow manifests may use three things planners may not: `when` conditions, `poll` waits and
+`compensation`. The validator rejects them in a planner-sourced plan.
+
+Approval is not a step type. It arises from policy on the capability a step invokes, so a workflow author cannot
+forget it and cannot remove it.
+
+The workflow language is deliberately small: steps, dependencies, whole-value references, simple conditions,
+polling, compensation. No loops, no expressions, no embedded code.
+
+## Alternatives
+
+| Option | Why not |
+|---|---|
+| Pack-authored Temporal workflow classes | Maximum flexibility; but pack code would run inside the workflow sandbox with engine privileges, and each pack would re-implement policy and approval calls |
+| A BPMN engine for deterministic workflows | A second engine and modelling language beside Temporal; justified only where business users must draw processes |
+| A general expression language in manifests | Turns configuration into a programming language and an injection surface |
+| Separate executors for workflows and plans | Duplicated semantics and tests |
+
+## Consequences
+
+- Everything proven about plans (ordering, concurrency, retry, cancellation, approval binding) holds for workflows.
+- A process too complex for the manifest language becomes several workflows or a tool — or, for a first-party
+  need, a platform feature. The escape hatch is a platform change, on purpose.
+- The portal can show any execution the same way: a task list with statuses.
+
+## Security implications
+
+One validator and one invoker mean one place to enforce policy before action. No pack-supplied code decides
+control flow. Planners cannot emit waits or conditions, which removes a class of resource-holding and
+branch-on-content tricks.
+
+## Revisit when
+
+- Several use cases need iteration over a collection (consider a bounded `forEach` with a maximum).
+- A long-lived entity process (for example a case that lives for months and reacts to events) is needed — that
+  is a different workflow shape and deserves its own design.

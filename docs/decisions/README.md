@@ -1,0 +1,34 @@
+# Architecture Decision Records
+
+One file per decision. Each has the six sections the specification requires: context, decision, alternatives,
+consequences, security implications, and revisit criteria.
+
+A decision is changed by writing a new ADR that supersedes the old one — never by editing history. Implementers:
+if a work package seems to need something an ADR rules out, stop and raise it; do not work around it.
+
+| ADR | Decision | Spec §21 item |
+|---|---|---|
+| [001](./ADR-001-modular-monolith.md) | One codebase, one image, two processes (`aep-api`, `aep-worker`) | 1 |
+| [002](./ADR-002-orchestration-engines.md) | A pure orchestration core with two engines; LangGraph only for bounded agent loops; Temporal for anything durable | 2 |
+| [003](./ADR-003-model-gateway.md) | LiteLLM proxy behind a `ModelGateway` port; fallbacks only within an equal-or-stricter data policy | 3 |
+| [004](./ADR-004-manifest-versioning.md) | Kubernetes-style manifests, semantic versions, contract hashes | 4 |
+| [005](./ADR-005-tenant-isolation.md) | Shared database with forced row-level security plus explicit tenant arguments at every layer | 5 |
+| [006](./ADR-006-policy-engine.md) | Open Policy Agent, stateless decisions, pack rules that can only deny | 6 |
+| [007](./ADR-007-knowledge-provider.md) | pgvector with full-text hybrid retrieval behind a `KnowledgeProvider` port | 7 |
+| [008](./ADR-008-event-bus.md) | Transactional outbox now; an event bus when stated thresholds are crossed | 8 |
+| [009](./ADR-009-retention.md) | Short retention for content, long retention for accountability records | 9 |
+| [010](./ADR-010-pack-trust.md) | Two trust tiers, signed bundles, a reviewed lifecycle | 10 |
+| [011](./ADR-011-identity-and-delegation.md) | Keycloak organizations as tenants; platform-issued transaction tokens for delegation | — |
+| [012](./ADR-012-semantic-layer.md) | Agents query a semantic layer; no model-written SQL | — |
+| [013](./ADR-013-observability.md) | OpenTelemetry first; audit separate from telemetry; Langfuse optional | — |
+| [014](./ADR-014-repository-layout.md) | The platform lives in `aep/`; the package is `aep`, never `platform` | — |
+| [015](./ADR-015-async-python.md) | Asynchronous Python end to end | — |
+| [016](./ADR-016-one-execution-model.md) | Workflow manifests compile to the same plan the planner emits | — |
+| [017](./ADR-017-mcp-posture.md) | MCP is an adapter, not the internal tool abstraction | — |
+| [018](./ADR-018-understanding.md) | Intents are declared by description and examples; open entities are resolved from data; a governed review loop | — |
+| [019](./ADR-019-semantic-query-service.md) | Analytics questions are served by a platform semantic query service over a curated model: values grounded in the caller's data, verified queries, arithmetic and dates done by the platform. Extends 012. | — |
+| [020](./ADR-020-grounded-knowledge-answers.md) | Knowledge answers: every statement carries a quote the platform verified; a relevance gate calibrated per deployment; an English keyword index that agrees with its queries; documents pushed from source systems with permissions that can only narrow and have a maximum age. Extends 007. | — |
+
+| [021](./ADR-021-multi-step-requests.md) | Multi-step requests: a message holding several requests is split and each part routed as the caller; what a model sequences only reads; plan arguments are traced to the request; the planner is opt-in per intent and can decline; agents detect repeats and end with an answer. Extends 016 and 002. | — |
+
+Status: 001–018 **Accepted** 2026-12-06; 019, 020 and 021 **Accepted** 2026-12-13.

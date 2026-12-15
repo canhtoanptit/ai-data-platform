@@ -1,0 +1,357 @@
+# Implementation Plan
+
+How the design in [`docs/platform`](../platform/01-architecture.md) and [`docs/usecases`](../usecases/02-collections-pack.md)
+gets built: eleven milestones, fifty work packages, each sized for one implementing agent in one session.
+
+**If you are an implementing agent, read §3 and §4 of this file before anything else.**
+
+---
+
+## 1. Milestones
+
+| Milestone | Outcome | Work packages | File |
+|---|---|---|---|
+| **M0** Foundation | The project builds, tests and starts locally with every subsystem healthy | WP-0.1 – 0.3 | [M0](./M0-foundation.md) |
+| **M1** Identity, registry, contracts | A signed-in tenant discovers only its own enabled capabilities; a sample tool is registered from a manifest | WP-1.1 – 1.4 | [M1](./M1-identity-registry.md) |
+| **M2** Understanding and routing | Requests are classified and routed to the right execution mode; clarification works | WP-2.1 – 2.4 | [M2](./M2-understanding-routing.md) |
+| **M3** Tools, policy, audit | Policy-enforced tool execution end to end; the weather request answers | WP-3.1 – 3.3 | [M3](./M3-tools-policy-audit.md) |
+| **M4** Planning, orchestration, agents | Validated multi-step plans run in dependency order with concurrency; bounded agents; a message holding several requests is answered part by part | WP-4.1 – 4.5 | [M4](./M4-planning-orchestration-agents.md) |
+| **M5** Durable workflows and approvals | Writes pause for payload-bound approval and survive restarts | WP-5.1 – 5.4 | [M5](./M5-durable-approvals.md) |
+| **M6** Knowledge, analytics, memory, guardrails | ACL-filtered retrieval with quote-verified answers, from pack files or pushed documents with synchronised permissions; governed metric questions through the semantic layer; retention; injection defences | WP-6.1 – 6.7 | [M6](./M6-knowledge-memory-guardrails.md) |
+| **M7** Observability, evaluation, operations | One trace per request; evaluation gates in CI; budgets; kill switch; feedback and the review loop | WP-7.1 – 7.5 | [M7](./M7-observability-evaluation-ops.md) |
+| **M8** Domain-pack enablement | Signed packs installed with no core change; all seventeen scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
+| **M9** Use case: collections | The existing data platform becomes a governed assistant | WP-9.1 – 9.7 | [M9](./M9-collections-usecase.md) |
+| **M10** Enterprise hardening | Northbound MCP, Kubernetes, Langfuse, token exchange, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
+
+The specification's "initial build scope" (§20) is complete at the end of **M4** plus WP-6.1 and WP-6.2.
+The platform's definition of done (§22) is met at the end of **M8**. M9 is the first business value.
+
+### 1.1 Order and parallelism
+
+```mermaid
+flowchart LR
+    W01[0.1 scaffold] --> W02[0.2 local infra] --> W03[0.3 storage]
+    W03 --> W11[1.1 auth]
+    W01 --> W12[1.2 manifests]
+    W11 --> W13[1.3 registry]
+    W12 --> W13
+    W13 --> W14[1.4 tool SDK]
+    W14 --> W21[2.1 ingress]
+    W21 --> W22[2.2 model gateway]
+    W21 --> W31[3.1 policy]
+    W22 --> W23[2.3 intent]
+    W23 --> W24[2.4 routing]
+    W31 --> W24
+    W31 --> W32[3.2 tool gateway]
+    W24 --> W33[3.3 invoker + direct path]
+    W32 --> W33
+    W33 --> W41[4.1 plan validator]
+    W41 --> W42[4.2 core + inline engine]
+    W42 --> W43[4.3 planner]
+    W43 --> W44[4.4 agent runtime]
+    W44 --> W45[4.5 compound requests]
+    W45 --> W64
+    W45 --> W71
+    W45 --> W72
+    W45 --> W82
+    W42 --> W51[5.1 approvals]
+    W51 --> W52[5.2 Temporal engine]
+    W52 --> W53[5.3 workflows]
+    W32 --> W54[5.4 transaction tokens]
+    W33 --> W61[6.1 knowledge store]
+    W61 --> W62[6.2 retrieval answers]
+    W33 --> W63[6.3 memory]
+    W42 --> W63
+    W62 --> W64[6.4 guardrails + taint]
+    W53 --> W64
+    W44 --> W65[6.5 semantic query service]
+    W54 --> W65
+    W62 --> W66[6.6 knowledge quality tools]
+    W65 --> W66
+    W61 --> W67[6.7 knowledge from source systems]
+    W31 --> W67
+    W65 --> W71
+    W67 --> W71
+    W66 --> W72
+    W43 --> W71[7.1 telemetry]
+    W52 --> W71
+    W44 --> W71
+    W62 --> W71
+    W62 --> W72[7.2 evaluation]
+    W53 --> W72
+    W43 --> W72
+    W44 --> W72
+    W71 --> W73[7.3 cost controls]
+    W53 --> W74[7.4 operations]
+    W72 --> W75[7.5 feedback + review loop]
+    W63 --> W75
+    W75 --> W82
+    W75 --> W97
+    W72 --> W81[8.1 pack supply chain]
+    W81 --> W82[8.2 sample pack + scenarios]
+    W64 --> W82
+    W74 --> W82
+    W71 --> W82
+    W82 --> W83[8.3 MCP adapter]
+    W54 --> W91[9.1 Cube]
+    W54 --> W92[9.2 collections API auth]
+    W82 --> W91
+    W82 --> W92
+    W91 --> W93[9.3 pack: metrics + reads]
+    W92 --> W93
+    W65 --> W93
+    W62 --> W94[9.4 pack: knowledge]
+    W66 --> W94
+    W93 --> W94
+    W53 --> W95[9.5 pack: ingest]
+    W93 --> W95
+    W92 --> W95
+    W93 --> W96[9.6 portal]
+    W95 --> W96
+    W96 --> W97[9.7 evaluation + migration]
+    W83 --> W101[10.1 northbound MCP]
+    W74 --> W102[10.2 Kubernetes]
+    W71 --> W103[10.3 Langfuse]
+    W54 --> W104[10.4 token exchange]
+    W52 --> W104
+    W72 --> W105[10.5 red team + event bus]
+    W42 --> W105
+```
+
+Rules for scheduling:
+
+- A work package starts only when everything pointing at it has merged.
+- Work packages with no path between them may run in parallel, in separate branches (use separate git worktrees
+  when agents run concurrently).
+- **Migration order is fixed** (03 §2.2). Work packages carrying a database migration merge in revision order:
+  0.3 → 1.3 → 2.1 → 3.1 → 3.2 → 4.2 → 5.1 → 6.1 → 6.3 → 7.2 → 7.3 → 7.5.
+- WP-3.1 (policy) is numbered in M3 to match the specification's milestones but is scheduled **before WP-2.4**,
+  which needs it.
+- The five M10 work packages are independent of one another and of M9; each has a trigger in its milestone
+  file. They are specified more briefly and start with a short design note.
+
+### 1.2 Which model for which work package
+
+Every work package is written to be implementable by a mid-tier coding model. Where correctness is subtle or
+security-critical, use the stronger one and have a second agent review.
+
+| Use the stronger model and an independent review | A mid-tier model is sufficient |
+|---|---|
+| WP-0.3 (row-level security, audit chain), WP-1.1 (token verification), WP-3.1 (policy), WP-3.2 (tool gateway), WP-4.1 (plan validator), WP-4.2 (orchestration core), WP-4.3 (planner), WP-4.4 (agent runtime), WP-4.5 (compound requests), WP-5.1 (approvals), WP-5.2 (Temporal engine), WP-5.4 (transaction tokens), WP-6.2 (retrieval authorization and answer verification), WP-6.4 (guardrails), WP-6.5 (semantic query service), WP-6.7 (pushed documents and permission mapping), WP-8.3 (MCP adapter), WP-9.1 (Cube access policies), WP-9.2 (API authorization), WP-10.1 (northbound MCP), WP-10.4 (token exchange) | Everything else |
+
+---
+
+## 2. Repository after the plan
+
+```
+aep/
+  pyproject.toml  uv.lock  Dockerfile  .importlinter  README.md  alembic.ini
+  src/aep/                     # module map: 05 §1
+  migrations/versions/         # 0001 … 0011
+  policies/platform/           # authz.rego, authz_test.rego
+  schemas/manifests/           # generated JSON Schemas, committed
+  tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
+domain_packs/
+  sample_pack/  collections_pack/
+deploy/
+  compose/aep.yml  postgres/  keycloak/  litellm/  otel/  grafana/  k8s/
+docs/
+  platform/  usecases/  decisions/  implementation/  runbooks/
+api/ web/ cube/ airflow/ anz_banking/ snowflake/      # existing; changed only by the M9 work packages and WP-0.2
+```
+
+---
+
+## 3. Rules for implementing agents
+
+These apply to every work package. They are the specification's "mandatory engineering rules" made concrete
+for this repository.
+
+### 3.1 Before writing code
+
+1. Read, in this order: this section; your work package; every document section it lists under **Read first**.
+   Do not read the whole documentation set — the listed sections are sufficient and were chosen to be.
+2. Check that the work packages you depend on are merged: their acceptance commands should pass on your branch
+   before you change anything. If one fails, stop and report it.
+3. Create a branch `wp/<id>-<short-name>`. One work package, one pull request.
+
+### 3.2 Scope
+
+4. Create or change **only** the files listed under **Deliverables**, plus tests and, where a contract changes,
+   the design document that defines it.
+5. **The design documents are the contract.** If a shape, name, status code or table in `docs/platform` is
+   wrong or insufficient, fix the document in the same pull request and list it under "Deviations" in your
+   report. Never implement something different from the document and leave the document as it was.
+6. If a work package cannot be completed as written — a library behaves differently, an image tag does not
+   exist, a requirement is contradictory — do the part that is unambiguous, then stop and report. Do not invent
+   a workaround for a security or correctness requirement.
+7. Do not implement anything listed under **Out of scope**, even if it looks easy.
+
+### 3.3 Code
+
+8. Python 3.12, fully type-annotated, `mypy --strict` clean. Pydantic v2 models at every boundary
+   (`extra="forbid"`). No untyped `dict` crossing a module boundary.
+9. Asynchronous throughout (ADR-015). No blocking call on the event loop. No bare `asyncio.create_task`.
+10. Respect the layering in 05 §1; `lint-imports` must pass. Never import a domain pack from `aep`. Never import
+    anything but `aep.sdk` from a domain pack.
+11. **Do not name anything `platform`** — package, module or top-level directory (ADR-014).
+12. Dependencies: add only those your work package names. Anything else needs one sentence in your report
+    explaining why the existing stack cannot do it. Never add `litellm` to the platform (ADR-003).
+13. Time, ids and randomness come from injected ports (`Clock`, `new_id`, a seeded `Random`), never from
+    `datetime.now()`, `uuid4()` or `random` called directly — tests must be deterministic.
+14. Errors: raise `PlatformError` with a code from the catalogue (02 §4.2). Adding a code means adding it to the
+    catalogue document and the catalogue dict in the same change.
+15. Never log, trace or store: tokens, secrets, message text, retrieved content, model output, raw tool
+    arguments or results. Use `redact()` and identifiers.
+16. Every tenant-scoped query takes `tenant_id` explicitly **and** runs inside a tenant session. Both.
+17. No security check may be stubbed, skipped, feature-flagged off or deferred with a `TODO`. If a dependency is
+    not built yet, the work package says which port and which fail-closed placeholder to use.
+18. Comments explain *why*, not *what*, in the existing style of this repository.
+
+### 3.4 Tests
+
+19. Write the tests named in the work package, with those names. Add more where behaviour is not covered.
+20. Markers: `unit` (no I/O, no network, no database), `integration` (needs Postgres, OPA or Valkey from
+    Compose), `security` (the S- and T-scenarios; may need services), `e2e` (needs the full stack).
+    Integration tests use the database `aep_test`, never `aep`.
+21. A test that needs a service **skips with a clear reason** when the service is unreachable, in the existing
+    style of `api/tests`. It never fails for that reason and is never silently omitted in CI — CI starts the
+    services.
+22. No test may depend on a real model provider. Use `FakeModelGateway` (unit, integration) or the mock model
+    behind LiteLLM (e2e).
+23. Coverage of `aep/src/aep` (excluding `devtools`) stays at or above 85 %.
+
+### 3.5 Finishing
+
+24. Run the work package's **Acceptance** commands and paste their real output in your report. If a command
+    fails, say so; do not describe it as passing.
+25. Run the full fast suite before you finish: `make aep-lint && make aep-test`.
+26. Do not claim a feature is complete unless its implementation, tests, configuration and documentation are
+    all present (specification rule 13).
+27. Report using the template in §5. Then stop — do not start the next work package.
+
+---
+
+## 4. Shared test support
+
+Built up by the early work packages and used by all later ones. Do not create parallel versions.
+
+| Helper | Location | Introduced by | Purpose |
+|---|---|---|---|
+| `FixedClock`, `SequentialIds` | `aep/tests/support/determinism.py` | WP-0.1 | Deterministic time and ids |
+| `settings` fixture | `aep/tests/conftest.py` | WP-0.1 | `Settings` for `AEP_ENV=test` |
+| `db`, `tenant_session` fixtures | `aep/tests/integration/conftest.py` | WP-0.3 | Migrated `aep_test`; tables truncated between tests |
+| `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's; presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave` matching 04 §2.4 |
+| `make_ctx(user="alice")` | `aep/tests/support/context.py` | WP-1.1 | A `RequestContext` without HTTP |
+| `client` fixture | `aep/tests/conftest.py` | WP-1.1 | `httpx.AsyncClient` on the ASGI app with a test container |
+| `pack_builder` | `aep/tests/support/packs.py` | WP-1.2 | Builds a valid minimal pack in a temp directory and lets a test mutate it |
+| `registry_with(pack…)` | `aep/tests/support/registry.py` | WP-1.3 | An installed, active registry snapshot |
+| `FakeModelGateway` | `aep/src/aep/models/fake.py` | WP-2.2 | Scripted model responses |
+| `FakeEntityResolver` | `aep/tests/support/entities.py` | WP-2.4 | An `EntityResolver` scripted per (entity type, mention) — routing tests need no backing system |
+| `StaticPolicyDecisionPoint` | `aep/src/aep/policies/static.py` | WP-3.1 | Role-based decisions in Python for unit tests; refused outside `AEP_ENV=test` |
+| `testing_pack` | `aep/tests/fixtures/testing_pack/` | WP-3.2 | Test-only tools: `testing.echo`, `testing.flaky`, `testing.malformed`, `testing.slow`, `testing.write`; WP-3.3 adds `testing.search` and the `lookup` entity type `testing.person`; WP-6.5 adds the semantic model `testing.metrics`, its three tools and `testing.analyst_agent` |
+| `FakeCube` | `aep/tests/support/fake_cube.py` | WP-6.5 | A semantic layer in memory behind `httpx.MockTransport`: verifies the caller's transaction token and applies row- and column-level rules a test supplies, so access tests need no running Cube |
+| `overlap_rerank` and the mock `/v1/rerank` | `aep/src/aep/models/fake.py`, `aep/src/aep/devtools/mock_llm.py` | WP-2.2 | A deterministic reranker stand-in (share of query tokens found), so ordering and the relevance gate are testable without a model |
+| `valid_knowledge` pack and `testing.pushed_docs` | `aep/tests/fixtures/packs/valid_knowledge/` (WP-1.2); `aep/tests/fixtures/testing_pack/` (WP-6.7) | WP-1.2, WP-6.7 | A clean pack with a `local_files` and a `push` source for validator tests; a pushed source with a permission mapping for ingestion and security tests |
+| Document fixtures | `aep/tests/fixtures/documents/` | WP-6.7 | A DOCX with a table, a text PDF and an image-only PDF, generated by a committed script |
+| `ToolSpy` | `aep/tests/support/spies.py` | WP-3.2 | Records entries into test tools, so "the tool was never called" is an assertion |
+| `e2e` helpers | `aep/tests/e2e/conftest.py` | WP-3.3 | Real tokens from Keycloak for the development users; `ask(user, text)`; later `run_in_api` (WP-8.2) and `mint_txn_token` (WP-9.1) |
+| `FixtureModelGateway` | `aep/src/aep/models/fake.py` | WP-7.2 | Answers from the packs' mock-model fixture files, in process — used by evaluation in `mock` mode |
+| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T17, S01–S42) → the test that proves it; a unit test checks every entry exists |
+| `valid_plan` pack | `aep/tests/fixtures/packs/valid_plan/` | WP-1.2 | A clean pack with a plan intent, a plan example, and routing and planner suites that meet rules K10 and K11 |
+| `TextGuard` / `NullTextGuard` | `aep/src/aep/common/ports.py` | WP-2.3 | The guard applied to model-written request text (a stand-alone wording, the parts of a compound request); the real one arrives in WP-6.4 |
+| `mcp_stub` | `aep/tests/support/mcp_stub.py` | WP-8.3 | A small MCP server whose tool description can be changed mid-test |
+
+---
+
+## 5. Report template
+
+Every work package ends with this, as the pull-request description.
+
+```markdown
+## WP-<id> — <title>
+
+### Implemented
+- <what now exists, in terms of behaviour>
+
+### Decisions
+- <interface or design decisions made where the documents left room; one line each>
+
+### Deviations from the design documents
+- <document, section, what changed and why> — or "None"
+
+### Dependencies added
+- <package, version, one-sentence justification> — or "None beyond those named in the work package"
+
+### How to run
+<commands>
+
+### Test results
+<pasted output of the acceptance commands and `make aep-lint && make aep-test`>
+
+### Known limitations and next steps
+- <honest list>
+```
+
+---
+
+## 6. Handing a work package to an agent
+
+A prompt that works, for one work package at a time:
+
+```text
+You are implementing one work package in the repository at <path>.
+
+Work package: WP-<id>, in docs/implementation/<milestone file>.
+
+1. Read docs/implementation/00-plan.md sections 3 and 4.
+2. Read your work package in full, then every section listed under "Read first".
+3. Confirm the work packages listed under "Depends on" are merged by running their acceptance commands.
+4. Implement exactly the deliverables. Follow every rule in 00-plan.md section 3.
+5. Run the acceptance commands. Fix failures. Do not weaken a test to make it pass.
+6. Reply with the report template from 00-plan.md section 5, including real command output.
+
+If anything in the documents is contradictory, or a requirement cannot be met as written, stop and say so
+instead of working around it.
+```
+
+Review each pull request against the work package's acceptance list and, for the work packages in the left
+column of §1.2, with a second agent that has not seen the implementation and is given only the work package,
+the contract documents and the diff.
+
+---
+
+## 7. Definition of done
+
+**A work package** is done when: every deliverable exists; every named test exists and passes; acceptance
+commands pass; lint, types and import contracts pass; coverage holds; the report is written; any contract change
+is reflected in the documents.
+
+**A milestone** is done when: all its work packages are done; its exit criteria in the milestone file are
+demonstrated by an automated test; the stack starts from a clean checkout with the documented commands.
+
+**The platform foundation** is done (specification §22) when the checklist below is green — each line names the
+test or command that proves it.
+
+| Criterion | Proof |
+|---|---|
+| Runs locally from documented commands | `make stack-up && make local-build && make aep-up` on a clean checkout |
+| Registry is manifest-driven and versioned | `test_registry_lifecycle.py`; scenario T15 |
+| Understanding and routing are separate modules | Import contracts; `aep.intent` does not import `aep.routing` |
+| An intent can be declared without writing a rule, and a value can come from a system of record | `test_intent_without_patterns_routes_by_example`; `test_resolves_through_invoker_as_caller`; scenario S28 |
+| What users asked and were not understood can be reviewed and fed back | `test_review_collector.py`; `test_review_export.py`; scenario S29 |
+| A question about numbers is answered through a governed model, as the caller, with values checked against real data and what ran stated | `test_semantic_tools.py`; scenarios S30, S31 |
+| Weather request takes the direct path with no planner | Scenario T01 (`usage.model_calls == 0`) |
+| Knowledge request goes through ACL-filtered retrieval | Scenarios T02, T07 |
+| A knowledge answer contains only statements with a quote found in a passage the caller may read; an off-topic question is declined before generation; the keyword search stems words and tokenises the query as the index | `test_answer_verify.py`; `test_knowledge_calibration.py`; `test_knowledge_provider.py`; scenario S35 |
+| Documents can come from another system with their permissions, which can only narrow and cannot go stale silently | `test_knowledge_push.py`; scenarios S32–S34, S36, S37 |
+| A small multi-step plan is created, validated and executed | Scenario T03 |
+| The orchestrator, not the planner, controls execution | `test_core_is_pure`; scenarios T08, T09 |
+| A model-written plan cannot write, leave its catalogue or carry a value the request did not contain; an agent that repeats itself is stopped | `test_plan_validator.py`; `test_planned_path.py`; scenarios S39, S40, S41 |
+| A message that holds several requests has every part answered or accounted for, each authorised as the caller, and starts no write | `test_compound_requests.py`; scenarios T16, T17, S38, S42 |
+| Policy is enforced before every tool action | `test_gateway_denies_before_execution`; scenario S06 |
+| Tenant isolation and audit tests pass | Scenarios T13, S04, S05, S26 |
+| Traces and core metrics are available | `test_single_trace_spans_request`; Grafana dashboards load |
+| A sample extension installs with no core change | Scenario T15 |
+| HR, manufacturing and B2B2C are describable as packs | [usecases/03](../usecases/03-future-packs.md) |
+| Documentation covers architecture, contracts, extension guide, setup, tests, deployment, runbooks | `docs/` |

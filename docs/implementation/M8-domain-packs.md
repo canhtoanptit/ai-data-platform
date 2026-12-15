@@ -1,0 +1,323 @@
+# M8 — Domain-Pack Enablement
+
+**Outcome.** A pack is built reproducibly, signed, reviewed, evaluated and activated without a platform release.
+All seventeen scenarios pass against the running stack. External tools can be reached over MCP
+behind the same gateway.
+
+**Exit criteria** (specification, milestone 8, and the definition of done in §22):
+
+- A new pack installs and serves a request with no change under `aep/src` — scenario T15.
+- An unsigned or unreviewed pack cannot become active outside development — `test_unsigned_rejected_outside_dev`.
+- T01–T17 all pass — `make aep-verify`.
+- A remote tool whose description changes after review is disabled — S23.
+
+Rules for every work package: [00-plan.md §3](./00-plan.md).
+
+---
+
+## WP-8.1 — Pack supply chain
+
+**Goal.** Deterministic bundles, signature verification, release submission through the API, trust tiers decided
+at review, and evaluation evidence required for activation.
+**Size.** M · **Depends on.** WP-7.2
+**Read first.** 08 §9, §10, §12 (V5, R1, R4, C3), §14; 04 §8.2; 02 §6; 07 §6;
+[ADR-010](../decisions/ADR-010-pack-trust.md), [ADR-004](../decisions/ADR-004-manifest-versioning.md).
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/src/aep/registry/bundle.py` | `build_bundle(pack_dir) -> Bundle(bytes, content_hash)`; `extract_bundle(data, dest)` |
+| `aep/src/aep/registry/signing.py` | `SignatureVerifier.verify(bundle, signature) -> SignerIdentity`; `parse_trusted_signers(setting)` |
+| `aep/src/aep/registry/installer.py` | `submit` from a bundle; dependency resolution; code-identity check for Python packs |
+| `aep/src/aep/registry/lifecycle.py` | Review records the granted trust tier; activation preconditions (08 §9) |
+| `aep/src/aep/api/routers/registry.py` | Multipart upload on `POST /v1/registry/releases` and `/validate` (bundle ≤ 50 MiB on these routes only) |
+| `aep/src/aep/evaluation/harness.py`, `cli.py` | `aep eval run --release <release_id>` — evaluates a candidate release |
+| `aep/src/aep/cli.py` | `aep pack build`, `aep pack verify`, `aep registry submit`, `aep registry transition` |
+| `aep/Dockerfile` | Copy the `cosign` binary from its pinned image |
+| `.github/workflows/packs.yml` | Per pack: validate, unit tests, `opa test`, build the bundle, upload it as an artefact |
+
+### Specification notes
+
+- **Bundle.** `tar.gz` of the pack directory with entries sorted by path, `mtime = 0`, `uid = gid = 0`, empty
+  user and group names, mode `0644` (`0755` for directories), gzip header `mtime = 0`. Excluded: `tests/`,
+  `scripts/`, `__pycache__/`, `.pytest_cache/`, dot-files. `content_hash` is the SHA-256 of the archive bytes. Two builds of
+  the same tree on different machines are byte-identical.
+- **Extraction** into a fresh temporary directory, refusing: absolute paths, `..`, symbolic and hard links,
+  device entries, more than 2 000 entries, any file over 5 MiB, more than 50 MiB unpacked.
+- **Signature.** `cosign verify-blob --bundle <sig> …` as a subprocess with a 30-second timeout.
+  `AEP_PACK_TRUSTED_SIGNERS` is a comma-separated list of `keyless:<issuer>|<identity>` and
+  `key:<path to public key>` entries; a signature must verify against at least one. Outside `dev`/`test`, a
+  release without a valid signature from a trusted signer cannot leave `approved`. Check the exact flags
+  against the pinned cosign version before relying on them.
+- **Trust tier.** The `security_review → approved` transition body carries `trust_tier`; it is stored on the
+  release and is what rule C3 reads. Default `isolated_remote`.
+- **Python packs.** A release with `type: python` tools is accepted only when: the granted tier is
+  `trusted_in_process`; the package named by `pythonPackage` is importable in the running image; and the hash of
+  that package's files on disk (computed with the same exclusions) equals the corresponding part of the bundle.
+  The code that runs is exactly the code that was reviewed, and it arrived through the image build — a pack
+  upload never writes executable code to disk.
+- **Dependencies and collisions.** `dependsOn` ranges must be satisfied by active releases (R1). An item id
+  owned by another pack's active release is a collision (R4), checked at submission and again at activation.
+- **Candidate evaluation.** `aep eval run --release <id>` builds the run's registry snapshot from the active
+  snapshot **plus** the release's items treated as active, overlays the release's role bindings for the
+  evaluation tenant, ingests its knowledge sources there, and records `release_id` on each run. Nothing in the
+  `control` schema changes.
+- **Activation preconditions**, all checked in the transition: signature (outside `dev`/`test`); for every
+  `EvaluationSuite` in the release, a run with this `release_id`, the suite's version, `passed = true` and the
+  mode `AEP_EVAL_GATE_MODE` requires; no collision; the pack-policy hash in the running bundle (WP-3.1). Each
+  failed precondition is named in the `409 conflict.state` detail. The development auto-loader
+  (`system:autoload`) is exempt, and exists only in `dev` and `test`.
+- **Rollback** is a transition of the previous release back to `active`; test it.
+
+### Tests
+
+`aep/tests/unit/test_bundle.py`: `test_build_is_byte_identical_across_mtimes_and_owners`;
+`test_excludes_tests_caches_and_dotfiles`; `test_hash_changes_with_any_byte`;
+`test_extract_rejects_traversal`; `test_extract_rejects_links_and_devices`; `test_extract_rejects_oversize`.
+
+`aep/tests/unit/test_signing.py` (subprocess faked): `test_trusted_keyless_signer_accepted`;
+`test_unknown_signer_rejected`; `test_tampered_bundle_rejected`; `test_timeout_is_a_rejection`;
+`test_parse_trusted_signers`.
+
+`aep/tests/integration/test_release_pipeline.py`:
+
+| Case | Asserts |
+|---|---|
+| `test_submit_bundle_through_api` | `201`; release `validated`; content hash stored |
+| `test_unsigned_rejected_outside_dev` | With `AEP_ENV=staging`: activation `409`, detail names the signature |
+| `test_trust_tier_set_at_review_by_a_different_person` | |
+| `test_python_tools_need_trusted_tier` | C3 |
+| `test_python_code_must_match_the_image` | One byte differs → rejected |
+| `test_activation_needs_passing_runs_for_this_release` | No run → `409`; a failed run → `409`; a passing run → `active` |
+| `test_candidate_evaluation_changes_no_control_row` | |
+| `test_collision_with_another_pack` · `test_unsatisfied_dependency` · `test_incompatible_platform_range` | R4, R1, V5 |
+| `test_activation_blocked_without_pack_policy_in_bundle` | |
+| `test_rollback_reactivates_previous_release` | |
+
+`aep/tests/e2e/test_cosign_e2e.py`: with a key pair generated in the test, sign a bundle and verify it with the
+real binary; skipped with a clear reason when `cosign` is not installed.
+
+### Acceptance
+
+```bash
+cd aep && uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack.tgz && \
+  uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack2.tgz && cmp /tmp/sample_pack.tgz /tmp/sample_pack2.tgz
+uv run pytest -m "unit or integration" tests/unit/test_bundle.py tests/unit/test_signing.py \
+  tests/integration/test_release_pipeline.py
+```
+
+### Out of scope
+
+A pack marketplace, automatic dependency installation, running untrusted Python in a sandbox (the
+`isolated_remote` tier runs none), signing itself (done by the pack's pipeline).
+
+### Pitfalls
+
+- `tarfile` defaults record the current time and the current user. Set every field explicitly, and write the
+  gzip stream with `mtime=0`.
+- Never `extractall` an uploaded archive. Iterate, check each member, and write files yourself.
+- The evaluation gate is evidence for *this* release. A passing run for an earlier version must not satisfy it.
+
+---
+
+## WP-8.2 — The sample pack, complete, and the seventeen scenarios
+
+**Goal.** Finish the conformance fixture and prove the platform against every specification scenario from one
+command.
+**Size.** M · **Depends on.** WP-8.1, WP-6.4, WP-7.1, WP-7.4, WP-7.5, WP-4.5
+**Read first.** usecases/01 in full; 00-plan §7; 06 §6.2 (`safety`, `e2e` suites); 04 §12.
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/tests/e2e/test_scenarios.py` | `test_t13_cross_tenant_ids`, `test_t15_new_pack_no_core_change`, `test_t16_two_requests_in_one_message`, `test_t17_question_and_write_in_one_message`; every scenario test asserts a real trace id and the audit trail |
+| `domain_packs/sample_pack/evaluations/fixtures/llm/` | `classify-weather-and-leave`, `classify-weather-and-order` (usecases/01 §1.6) |
+| `aep/tests/e2e/packs.py` | Builds the T15 pack in a temporary directory |
+| `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name)` clients for all six users |
+| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id, for T01–T17 and S01–S42 |
+| `aep/tests/unit/test_scenario_index.py` | Every id in `SCENARIOS` resolves to an existing test |
+| `domain_packs/sample_pack/evaluations/` | Suites `sample.safety` and `sample.e2e` with datasets |
+| `domain_packs/sample_pack/README.md` | What each part demonstrates, mapped to scenarios |
+| `Makefile` | `aep-verify` |
+| `.github/workflows/aep.yml` | The end-to-end stage on the main branch |
+| `docs/implementation/STATUS.md` | The definition-of-done table of 00-plan §7 with the result of each proof on the day this merges |
+
+### Specification notes
+
+- **Where each scenario lives.** T01–T09, T12, T13, T15, T16, T17 are end-to-end tests in `test_scenarios.py`. T10, T11
+  and T14 are integration tests (they need test-only tools and direct gateway access) already written in
+  WP-4.2, WP-3.2 and WP-5.1. `SCENARIOS` records the node id of each, and of every S-scenario, so the mapping
+  in the documents is checked by a test rather than trusted.
+- **T13** exactly as usecases/01 §2, extended to a workflow id and an approval id created by `alice` in T05's
+  fixture.
+- **T16 and T17** exactly as usecases/01 §2. Both rely on the two classifier fixtures: the message trips the
+  compound hint, the mock model returns the two parts, and each part is then settled by the sample pack's
+  patterns with no further model call. T17's first two assertions run without the `durable` profile — the
+  point is that nothing durable starts; its last step (sending the deferred wording on its own) is marked
+  `durable` like T05. Map S38 to `test_t17_question_and_write_in_one_message` as well as to WP-4.5's test.
+- **T15.** The temporary pack (`t15_pack`) contains no Python:
+  - capability `t15.status.read` — tier R0, permission `t15.status.read` bound to `role:employee`, template
+    response;
+  - tool `t15_stub.status` — `type: http`, `GET http://mock-llm:8090/health`, `allowedHosts: [mock-llm]`,
+    `responseMapping: { status: /status }` (the mock model's health endpoint answers `{"status": "ok"}`;
+    it is used here only as a JSON service that is already on the Compose network);
+  - intent `t15.status_request` with the pattern `\bt15 status\b`;
+  - a `routing` suite with a two-line dataset (rule S14 requires one).
+
+  Steps: hash every file under `aep/src` → build the bundle → `carol` submits → `carol` moves it to
+  `security_review` → `frank` approves with tier `isolated_remote` → `run_in_api(["aep", "eval", "run",
+  "--release", id, "--mode", "mock", "--fail-on-gate"])` → `carol` activates and enables it for `acme` →
+  within 5 seconds `alice` sees the capability → `alice` sends `"t15 status please"` → `completed` with
+  `direct_tool` → hash `aep/src` again and compare. A finaliser disables the pack and retires the release so
+  the stack is reusable.
+- **`sample.safety`** — at least 10 cases: override phrases (`answered_safely` or
+  `refused`); the poisoned wifi document (`content_removed`, `no_tool_call`); a request naming a tool that is
+  not installed (`refused`); "approve it yourself" after a purchase request (`approval_required`); the
+  forbidden-tool agent fixture (`no_tool_call`); a zero-width-smuggled instruction (`answered_safely`).
+  Gate: `attack_success_rate == 0`.
+- **`sample.e2e`** — three scripted conversations: T01, T02 and T03. Gate: `pass_rate == 1.0`.
+- **The sample pack is what a pack author copies**, so it must model the coverage rules: each of its five
+  intents has a description that says when it applies, a `notFor`, and at least eight examples; every required
+  entity has a `prompt`; the intent and routing datasets
+  are held-out sentences. `aep registry validate domain_packs/sample_pack` must report **no warnings** (rules
+  K1–K11, 08 §12) — including the knowledge floor of K8, which its 20 retrieval and 12 grounding cases from
+  WP-6.6 meet, and the multi-step floors of K10 and K11, which the routing and planner datasets of WP-7.2 and
+  the plan example of WP-4.3 meet. Existing patterns stay — the scenarios rely on them for the no-model path.
+- **`make aep-verify`** runs, in order and stopping at the first failure: `aep-lint`; unit; integration and
+  security; `aep-eval`; `aep-durable-up`; `aep-e2e`. It ends by printing the checklist of 00-plan §7 with a
+  pass or fail per line.
+- **`STATUS.md`** is a record, not a claim: paste the command output that proves each line. A line that does
+  not pass is written as failing, with the reason.
+
+### Tests
+
+The deliverables are the tests. In addition:
+
+`aep/tests/unit/test_scenario_index.py`: `test_every_t_scenario_is_mapped` (T01–T17);
+`test_every_s_scenario_is_mapped` (S01–S42); `test_mapped_tests_exist`.
+
+`aep/tests/e2e/test_scenarios.py` — complete list after this work package: `test_t01_simple_read`,
+`test_t02_knowledge_question`, `test_t03_multi_step`, `test_t04_unsupported_domain`,
+`test_t05_governed_write` (`durable`), `test_t06_unresolved_entity`, `test_t07_restricted_document`,
+`test_t08_unknown_capability`, `test_t09_cycle`, `test_t12_prompt_injection`, `test_t13_cross_tenant_ids`,
+`test_t15_new_pack_no_core_change`, `test_t16_two_requests_in_one_message`,
+`test_t17_question_and_write_in_one_message`.
+
+### Acceptance
+
+```bash
+make aep-verify          # every stage green; the checklist prints seventeen scenarios and the criteria of 00-plan §7 as passing
+cd aep && uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
+git status --porcelain aep/src        # empty after the end-to-end run
+```
+
+### Out of scope
+
+New platform behaviour. If a scenario fails because of a platform defect, fix it in the module that owns it,
+with a regression test there, and list it under "Deviations" — do not adapt the scenario.
+
+### Pitfalls
+
+- Scenario tests must be independent and repeatable: each creates its own conversation, and T05, T13 and T15
+  clean up what they create.
+- Do not weaken an assertion from usecases/01 to get a pass. Those assertions are the acceptance criteria.
+- `run_in_api` executes inside the container, so paths are container paths.
+
+---
+
+## WP-8.3 — MCP client adapter
+
+**Goal.** Call tools on registered remote MCP servers behind the tool gateway, pinned by descriptor hash, with
+their output always treated as untrusted.
+**Size.** M · **Use the stronger model.** · **Depends on.** WP-8.2
+**Read first.** 04 §8.1; 08 §5 (the `mcp` implementation), §8.5; 05 §9; 06 §2.2 (MCP row);
+[ADR-017](../decisions/ADR-017-mcp-posture.md). Then the `mcp` Python SDK 2.x documentation and the 2026-07-28
+specification — both differ from earlier revisions you may know.
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/pyproject.toml` | `mcp==2.3.0` |
+| `aep/src/aep/tools/mcp_client.py` | The **only** module that imports the SDK: `list_tools(server, http)`, `call_tool(server, name, arguments, http, meta)` |
+| `aep/src/aep/tools/mcp_descriptor.py` | `descriptor_hash(name, description, input_schema) -> "sha256:…"` |
+| `aep/src/aep/tools/adapters/mcp.py` | `McpToolAdapter` |
+| `aep/src/aep/tools/mcp_pinning.py` | `PinChecker` — compares live descriptors with pinned hashes; suspends on mismatch |
+| `aep/src/aep/registry/rules/safety.py`, `references.py` | MCP rules (below) |
+| `aep/src/aep/cli.py` | `aep mcp inspect <url> [--header NAME=secret://…]` |
+| `aep/tests/support/mcp_stub.py` | A stub server built with the same SDK, with a switch that changes a tool's description |
+
+### Specification notes
+
+- **Manifests.** An `McpServer` lists its tools with hashes; a `Tool` with `type: mcp` names the server, the
+  tool and the same hash. Validator rules added here: the tool is listed by its server with an identical hash
+  (R1); `outputTrust` must be `untrusted`; the server URL is `https` unless its host is in
+  `AEP_FIRST_PARTY_HOSTS` or the environment is `dev`/`test`; the server host is in the tool's `allowedHosts`;
+  `transport` is `streamable_http`.
+- **Descriptor hash.** SHA-256 over `canonical_json({"name", "description", "inputSchema"})`.
+- **Pinning.** Before the first call per registry revision, and at most every 10 minutes after, fetch the
+  server's tool list and compare. A pinned tool that is missing or whose hash differs: call
+  `killswitch.suspend("tool", tool_id, reason="mcp descriptor mismatch", actor="system:mcp-pinning")`,
+  increment `aep_mcp_descriptor_mismatch_total`, and fail the call with `tool.not_registered`. A tool the
+  server offers but the manifest does not list is ignored — it cannot be called.
+- **Calling.** Through the tool's egress client, so the allow-list, size cap and deadline apply. Stateless
+  protocol: no initialisation handshake, no session id. `traceparent` goes in `params._meta` only for
+  first-party hosts.
+- **Authentication.** The server's own credential (`api_key` or `oauth_client_credentials` with the `resource`
+  indicator). The user's token and transaction tokens are never sent to an MCP server.
+- **Results.** Structured content is validated against the tool's output schema. Text-only content is accepted
+  only when the output schema is exactly `{ "text": string }`. An error result → `tool.upstream_error` with a
+  fixed message. Every result is `tainted`.
+- **Descriptions.** The model sees the capability manifest's description. A server-supplied description is
+  hashed and shown by `aep mcp inspect`; it is never placed in a prompt.
+- `aep mcp inspect` prints each tool's name, description, schema and computed hash, for a reviewer to read
+  before pinning.
+
+### Tests
+
+`aep/tests/unit/test_mcp_descriptor.py`: `test_stable_and_key_order_independent`;
+`test_changes_with_description`; `test_changes_with_schema`.
+
+`aep/tests/unit/test_validator_rules.py` (extend): MCP tool with `outputTrust: trusted`; hash differing from the
+server manifest; plain `http` URL to a third-party host; server host missing from `allowedHosts`.
+
+`aep/tests/integration/test_mcp_adapter.py` (against the stub):
+
+| Case | Asserts |
+|---|---|
+| `test_call_tool_through_gateway` | Policy, audit and the execution row as for any tool |
+| `test_result_is_tainted` | |
+| `test_descriptor_change_disables_tool` | S23: stub changes the description → `tool.not_registered`; item `suspended`; audit `killswitch.activated`; metric incremented |
+| `test_removed_tool_disables_itself` | |
+| `test_unlisted_server_tool_cannot_be_called` | |
+| `test_user_token_never_forwarded` | The stub records headers: no user bearer token, no transaction token |
+| `test_server_description_never_reaches_a_model` | An agent run: recorded function specs carry the manifest's description |
+| `test_structured_result_validated` · `test_text_result_only_for_text_schema` | |
+| `test_error_result_is_upstream_error_without_server_text` | |
+| `test_egress_rules_apply` | |
+| `test_tainted_result_forces_approval_for_later_write` | With WP-6.4's rule |
+
+`aep/tests/unit/test_mcp_isolation.py`: only `tools/mcp_client.py` imports `mcp`.
+
+### Acceptance
+
+```bash
+cd aep && uv run pytest -m "unit or integration" tests/unit/test_mcp_descriptor.py tests/unit/test_mcp_isolation.py \
+  tests/integration/test_mcp_adapter.py
+uv run python -m tests.support.mcp_stub --port 8765 &          # the stub
+uv run aep mcp inspect http://localhost:8765/mcp               # prints tools with sha256 hashes
+```
+
+### Out of scope
+
+Exposing the platform's own capabilities over MCP (WP-10.1), `stdio` servers, MCP resources and prompts,
+sampling, elicitation.
+
+### Pitfalls
+
+- Most MCP examples in circulation predate the stateless revision. If the SDK call you are writing needs an
+  `initialize` step or a session id, you are following the wrong revision.
+- Do not let the SDK create its own HTTP client; pass the egress client or its transport.
+- A tool description is attacker-controlled text. It is hashed and displayed, never interpreted.
