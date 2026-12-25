@@ -98,8 +98,8 @@ Database, authentication, any business endpoint, telemetry export.
 
 **Goal.** Add the platform's subsystems to Docker Compose so `make aep-up` brings them up healthy with no credentials.
 **Size.** L · **Depends on.** WP-0.1
-**Read first.** 07 §2–§4 (the Compose file, init script and LiteLLM configuration are given there); 04 §2 (realm design);
-01 §5.
+**Read first.** 07 §2–§4 (the Compose file, init script and LiteLLM configuration are given there); 04 §2 (realm design)
+and §3.8 (machine callers); 01 §5.
 
 ### Deliverables
 
@@ -109,6 +109,7 @@ Database, authentication, any business endpoint, telemetry export.
 | `deploy/compose/aep.yml` | As 07 §2.3, without `temporal` and `aep-worker` (added in WP-5.2) and with `aep-migrate` running `aep version` until WP-0.3 |
 | `deploy/postgres/init-aep.sh` | As 07 §3.1 |
 | `deploy/keycloak/aep-realm.json` | Realm per 04 §2.1–§2.4 |
+| `deploy/keycloak/bootstrap.py` | Applies through the admin REST API, idempotently, what the export does not carry (07 §3.4): each organization's groups, the realm role assigned to each group, each user's organizations and groups, the service client `kb-sync-acme` with its own roles mapper. Standard library and `httpx` only. `make aep-up` runs it after Keycloak is healthy |
 | `deploy/litellm/config.mock.yaml`, `config.live.yaml` | As 07 §3.2, §3.3 |
 | `aep/src/aep/devtools/mock_llm.py` | A minimal OpenAI-compatible server: `GET /health`; `POST /v1/chat/completions` → HTTP 422 `{"error":{"message":"no fixture matched"}}`; `POST /v1/embeddings` → HTTP 501. Completed in WP-2.2. |
 | `aep/src/aep/devtools/dev_keys.py` | Generates an RSA-2048 key pair into `.dev/` if absent |
@@ -125,13 +126,43 @@ Database, authentication, any business endpoint, telemetry export.
   console or `kcadm.sh` following 04 §2, then export
   (`/opt/keycloak/bin/kc.sh export --realm aep --users realm_file --file /tmp/aep-realm.json`) and commit the
   result. Then prove it by dropping the `keycloak` database and starting from the file alone.
-- The realm must: enable Organizations; define organizations `acme` and `globex` with their members; declare
-  `team` and `department` as managed user-profile attributes; set the organization membership mapper's
-  `addOrganizationId` to true; contain the six users of 04 §2.4 with password `password`; contain the
-  dev-only `aep-dev-cli` client with direct access grants.
+- The realm must: enable Organizations; define organizations `acme` and `globex`; give each organization one
+  group per role of 04 §2.3 that its users need, with that realm role assigned **to the group**, and the
+  groups `/teams/early_stage` and `/teams/late_stage` in `acme`; assign no realm role to any user directly;
+  set the organization membership mapper's `addOrganizationId` to true and add the organization group
+  membership mapper to the same scope with *Add group role mappings* on; put **no** roles or attribute mapper
+  on the `aep` client scope; contain the eight users of 04 §2.4 with password `password` — `heidi` a member
+  of both organizations with different groups in each; contain the dev-only `aep-dev-cli` client with direct
+  access grants; contain the confidential client `kb-sync-acme` with a service account holding
+  `knowledge_publisher`, every user flow off, and a mapper that puts the service account's realm roles in
+  `roles`. Keep group self-service off and leave unmanaged user attributes disabled.
+- **Settle four facts about the pinned Keycloak by test, and record the answers in your report.** The design
+  rests on documentation that could not be exercised when it was written (deep dive 07 §9):
+  1. a role assigned to an organization's group appears at `organization.<alias>.realm_access.roles` of an
+     access token, and the group at `organization.<alias>.groups`, when the scope `organization` is requested;
+  2. which of organizations, their groups, group role assignments and memberships survive
+     `kc.sh export` / import — whatever does not is `bootstrap.py`'s job, and say which;
+  3. a client-credentials token of `kb-sync-acme` carries a `client_id` claim equal to its `azp`; whether a
+     person's token carries a `client_id` claim at all (the platform tells people from machines by which
+     list `azp` is on, so it works either way — but if people's tokens carry it, the refusal of "a person's
+     token obtained through a service client" rests on that client's user flows being off, and 04 §3.8 must
+     say so); and whether
+     it carries an `organization` claim when the service account is made a member of `acme` (the platform
+     works either way — 04 §3.8 — but the answer goes in 04 §3.8 and deep dive 07 §9);
+  4. a signed-in user cannot add themselves to a group or change which groups they are in through the
+     account console or the account REST API.
+  If (1) is false in the pinned version, stop and report: the fallback is to bind permissions to
+  `group:` principals and leave roles empty (04 §2.3), which changes the seed and the packs' defaults and
+  must be decided, not improvised. Access tokens must carry `auth_time` — the
+  platform refuses a high-impact approval decision from a sign-in older than the tenant's limit (02 §13.3
+  rule 7). Keycloak sets the claim from the session; confirm it is present in access tokens of both the
+  browser client and the direct-grant client, and add an `auth_time` protocol mapper to the `aep` client
+  scope if it is not. Each `make aep-token` call starts a new session, so its `auth_time` is the present.
 - `make aep-token USER=alice` posts to
   `http://localhost:8180/realms/aep/protocol/openid-connect/token` with `grant_type=password`,
-  `client_id=aep-dev-cli`, `scope=openid organization aep` and prints `access_token`.
+  `client_id=aep-dev-cli`, `scope=openid organization aep` and prints `access_token`. `ORG=<alias>` replaces
+  the scope `organization` with `organization:<alias>` — `heidi` needs it. `CLIENT=<client id>` returns a
+  client-credentials token of that client instead (secret from `.env`).
 - If a health check in 07 §2.3 cannot work because the image lacks the binary it calls, remove that health
   check, change dependants to `service_started`, and note it in the report and in 07.
 - The existing stack must be unaffected: `make stack-up` alone still starts only `postgres`, `api`, `web`.
@@ -142,9 +173,14 @@ Database, authentication, any business endpoint, telemetry export.
 
 | Case | Asserts |
 |---|---|
-| `test_databases_and_roles_exist` | `aep`, `aep_test`, `keycloak`, `litellm` exist; the five `aep_*` roles and `cube_reader` exist; `aep_ops` has `rolbypassrls`, the others do not; `vector` is installed in `aep` |
-| `test_keycloak_token_shape` | For `alice`: `iss` is `http://localhost:8180/realms/aep`; `aud` contains `aep-api`; `roles` contains `collections_analyst`; `team == "early_stage"`; `organization` has the single key `acme` |
+| `test_databases_and_roles_exist` | `aep`, `aep_test`, `keycloak`, `litellm` exist; the six `aep_*` roles (`aep_purge` among them) and `cube_reader` exist; `aep_ops` has `rolbypassrls`, the others do not, and none of `aep_app`, `aep_control`, `aep_purge` is a member of another role; `vector` is installed in `aep` |
+| `test_keycloak_token_shape` | For `alice`: `iss` is `http://localhost:8180/realms/aep`; `aud` contains `aep-api`; `organization` has the single key `acme`; `organization.acme.realm_access.roles` contains `collections_analyst`; `organization.acme.groups` contains `/teams/early_stage`; `auth_time` is an integer within 60 seconds of now |
+| `test_no_realm_wide_role_or_attribute_claims` | For `alice` and `heidi`: the token has no `roles`, `realm_access`, `team` or `department` claim at its top level |
 | `test_dave_is_in_globex` | `organization` has the single key `globex` |
+| `test_member_of_two_organizations_gets_each_ones_roles_only` | `heidi` with `ORG=acme`: roles `["employee"]`, no `hr_staff`. With `ORG=globex`: roles include `hr_staff`. With both organizations requested: two keys in `organization` |
+| `test_user_cannot_change_own_groups` | As `alice`, with her own token, every account-API call that could add or remove a group membership is refused; her next token has the same groups |
+| `test_service_client_token_shape` | `CLIENT=kb-sync-acme`: `client_id == azp == "kb-sync-acme"`; `roles` contains `knowledge_publisher`; record whether `organization` is present |
+| `test_bootstrap_is_idempotent` | Running `bootstrap.py` twice changes nothing the second time |
 | `test_opa_answers` | `POST /v1/data/aep/authz/decision` returns `result.allow == false` |
 | `test_litellm_live` | `GET /health/liveliness` is 200 |
 | `test_litellm_routes_to_mock` | A chat completion for `general-reasoning` with the master key fails with an upstream error mentioning the mock's message — proving the route |
@@ -172,7 +208,11 @@ Kubernetes.
   `keycloak:8080`. Both are intended (04 §3.1).
 - `LITELLM_MASTER_KEY` must begin with `sk-`. Never change `LITELLM_SALT_KEY` after the first start.
 - An existing `pgdata` volume will not re-run image init scripts — that is why `db-init` is a job, not an init script.
-- Custom user attributes are dropped silently unless declared in the user profile. The token-shape test catches it.
+- The group mapper reports nothing unless it sits in the same client scope as the membership mapper and has
+  *Add group role mappings* on. The symptom is a token whose organization entry has an `id` and no roles —
+  and, later, a platform in which nobody may do anything.
+- Do not add a realm-roles or user-attribute mapper to the `aep` scope "to make a test pass". A role at the
+  top of a person's token is the same in every organization they belong to; the design reads none (04 §2.1).
 
 ---
 
@@ -180,7 +220,8 @@ Kubernetes.
 
 **Goal.** Database access with enforced tenant isolation, the first migration, and the audit emitter.
 **Size.** L · **Use the stronger model.** · **Depends on.** WP-0.2
-**Read first.** 03 §1–§3, §9, §12; 04 §5, §11; [ADR-005](../decisions/ADR-005-tenant-isolation.md); 02 §16.2.
+**Read first.** 03 §1–§3, §9, §12; 04 §5, §11; [ADR-005](../decisions/ADR-005-tenant-isolation.md); 02 §16.2,
+§21.6 (`TENANT_DATA_MAP` only).
 
 ### Deliverables
 
@@ -190,12 +231,13 @@ Kubernetes.
 | `aep/alembic.ini`, `aep/migrations/env.py` | Synchronous Alembic using `AEP_DB_MIGRATIONS_URL` |
 | `aep/migrations/versions/0001_base.py` | 03 §3 and §9 verbatim via `op.execute`, the row-level-security pattern of §2.1 on each tenant-scoped table, the grant block of §12. First statement: assert the `vector` extension exists. |
 | `aep/src/aep/storage/engine.py` | `Engines` holding three async engines: runtime, control, ops |
-| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `ops_session(job_name)` — async context managers yielding an `AsyncConnection` inside a transaction |
+| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `ops_session(job_name)`, `purge_session(tenant_id)` — async context managers yielding an `AsyncConnection` inside a transaction. `purge_session` connects with `AEP_DB_PURGE_URL` (an engine created on first use and only by the purge command — add the setting; it has a default in `dev`/`test` only) and sets the tenant exactly as `tenant_session` does |
 | `aep/src/aep/storage/tables.py` | SQLAlchemy Core `Table` definitions matching the DDL (extended by each migration-bearing work package) |
-| `aep/src/aep/storage/repositories/tenants.py` | `get(tenant_id)`, `list()`, `create(...)`, `update_settings(...)` |
+| `aep/src/aep/storage/repositories/tenants.py` | `get(tenant_id)`, `list(include_system=False)`, `create(...)`, `create_system(tenant_id, display_name)` (`system = true`, status `active`, a zero budget — for the evaluation, containment and canary tenants, which are never provisioned), `update_settings(..., expected_version)`, `set_status(...)`, `exists_in_any_status(tenant_id)` |
+| `aep/src/aep/storage/tenant_data.py` | `Store`, `TENANT_DATA_MAP`, `RLS_EXEMPT`, `POLICY_EXCEPTIONS` (the policies that are not a tenant comparison, each with its reason, exactly as 03 §2.1 lists them: `tenant_admin` on `control.tenants`, and `auditor_read` — `for select to aep_auditor using (true)` — on `audit.audit_events` and on each runtime table that role is granted in 03 §12), `purge_order()`, `purge_grants() -> list[str]` (03 §12) with the tables of migration 0001. Every later work package that adds a tenant-scoped table adds its entry here in the same change (00-plan rule 4 allows the edit) and calls `purge_grants()` in its migration's grant step |
 | `aep/src/aep/observability/audit.py` | `AuditEmitter.emit(conn, event: AuditEvent)` implementing the chain of 03 §9.1; `verify_chain(conn, tenant_id)` |
 | `aep/src/aep/cli.py` | `aep db upgrade`, `aep audit verify --tenant`, `aep dev seed` |
-| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`; the platform role bindings of 04 §2.3 (`source='platform'`) for both |
+| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`, status `active`; the tenant-plane platform role bindings of 04 §2.3 (`source='platform'`) for both; the operator bindings (`platform_admin`, `registry_approver`) **for the operator tenant only** — and, so that scenario S66 has something to defeat, a `role:platform_admin` binding of `platform.killswitch` written straight into `globex`, which the resolver must ignore; the service client `kb-sync-acme` registered to `acme` |
 | `aep/src/aep/api/routers/health.py` | `ready` now checks the runtime database |
 | `deploy/compose/aep.yml` | `aep-migrate` runs `alembic upgrade head && aep dev seed` |
 | `aep/tests/integration/conftest.py` | `db` (session-scoped: migrate `aep_test`), per-test truncation, `tenant_session` helper |
@@ -204,11 +246,22 @@ Kubernetes.
 ### Specification notes
 
 - `tenant_session` begins a transaction, executes `select set_config('app.tenant_id', :t, true)`, yields, and
-  commits or rolls back. It validates the tenant-id pattern first and refuses `_platform`.
+  commits or rolls back. It validates the tenant-id pattern first and refuses `_platform`. Never
+  `set_config(..., false)`: a session-level setting survives on a pooled connection and becomes the next
+  request's tenant.
+- The runtime engine sets `statement_timeout` to `AEP_DB_STATEMENT_TIMEOUT_MS` on connect (add the setting,
+  default 10 000). The control and ops engines do not: migrations and sweeps run long.
+- Migration 0001 also asserts `server_version_num >= 160005` (03 §2.1 rule 4) with a message naming the
+  reason. No statement in `aep/src` or `aep/migrations` issues `SET ROLE`, `SET SESSION AUTHORIZATION` or
+  creates a `SECURITY DEFINER` function; a view over a tenant-scoped table is created
+  `with (security_invoker = true)`.
 - `control_session` uses the control engine. With a `tenant_id` it also sets the tenant setting (needed to write
   tenant-scoped control tables under row-level security); without one it can touch only global tables.
 - `ops_session(job_name)` uses the bypass role. `job_name` must be in `ALLOWED_OPS_JOBS` — a frozenset in the
   same module, initially `{"retention_sweep", "usage_rollup", "audit_export", "janitor"}`. Anything else raises.
+  A job that handles tenants one at a time lists them once through the ops session and then opens a
+  `tenant_session` for each; the bypass role is for the statement that has to span tenants, not for
+  convenience (04 §5 rule 2).
 - Use Core, not the ORM. Repositories return Pydantic models; no SQLAlchemy object crosses a module boundary.
 - `AuditEvent` is a Pydantic model with the columns of `audit.audit_events` minus `seq`, `prev_hash`,
   `event_hash`; `event_type` is validated against the catalogue (02 §16.2), kept as a `frozenset` in the module.
@@ -228,6 +281,15 @@ Kubernetes.
 | `test_runtime_role_cannot_write_control` | `aep_app` insert into `control.tenants` → permission denied |
 | `test_platform_tenant_cannot_be_used` | `tenant_session("_platform")` raises |
 | `test_ops_session_requires_allowed_job` | Unknown job name raises before any query |
+| `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison of `tenant_id` with `app.tenant_id`, alone or AND-ed with more, never with an OR (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep`; it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
+| `test_request_path_roles_cannot_bypass` | `aep_app`, `aep_control` and `aep_purge` are neither superuser nor `BYPASSRLS`, and `pg_auth_members` gives none of them a role that is |
+| `test_purge_role_matches_the_map` | The tables on which `aep_purge` holds DELETE are exactly the entries of `TENANT_DATA_MAP` that are not marked `keep` and not in `RLS_EXEMPT`; it holds INSERT or UPDATE on nothing; it holds nothing on a table without a row policy (`control.service_clients` among them) |
+| `test_purge_session_is_confined_to_its_tenant` | With `acme` made purgeable in the test (status `offboarding`, `purge_after` in the past, `purge_authorised` set now): in `purge_session("acme")`, `delete from runtime.conversations` removes `acme`'s rows and leaves `globex`'s; `select` shows no `globex` row; with no tenant set, a delete removes nothing |
+| `test_purge_role_can_touch_nothing_of_a_tenant_that_may_not_be_purged` | In `purge_session("acme")`, one condition missing at a time — `acme` is `active`; `purge_after` is in the future; `purge_authorised` is null; it is eight days old — `select count(*)` is 0 and a delete removes nothing, on a runtime table and on `audit.audit_events`. The role cannot update `control.tenants` to make it otherwise |
+| `test_only_the_purge_role_can_delete_audit_rows` | A delete on `audit.audit_events` fails for `aep_app`, `aep_control` and `aep_ops`; an update fails for all four, `aep_purge` included |
+| `test_no_definer_functions_and_views_run_as_caller` | No function in the five schemas is `SECURITY DEFINER`; a view whose base table has a `tenant_id` column has `security_invoker=true` |
+| `test_decider_constraints` | A `subject_locks` row lifted by its locker, an `admin_changes` row applied by its requester, and a `purge_authorised` whose requester and confirmer are the same, are rejected by the database |
+| `test_statement_timeout_on_runtime_pool` | `select pg_sleep(…)` beyond the limit fails on the runtime engine and not on the ops engine |
 
 `aep/tests/integration/test_audit.py`:
 
@@ -260,6 +322,19 @@ Any table beyond migration 0001. Retention jobs. Audit export.
 
 - `FORCE ROW LEVEL SECURITY` matters: without it the table owner bypasses the policy and tests run as the owner pass falsely.
   Run isolation tests as `aep_app`.
+- `control.service_clients` is the one table with a `tenant_id` and no tenant policy — it is read before a
+  tenant is known. It is in `RLS_EXEMPT` with that reason; do not add a second exception without one. For
+  the same reason the purge role is granted nothing on it.
+- The row-security pattern is two policies per table (03 §2.1): `tenant_isolation` for the request-path
+  roles and `tenant_purge` for the purge role, whose extra condition is the function
+  `control.purge_allowed`. Create that function in migration 0001, as an ordinary (invoker's rights) SQL
+  function, before the first policy that uses it; write a small helper, `rls(table, *, auditor_read=False)`,
+  that emits both policies — and, for the tables 03 §12 grants to `aep_auditor`, the `auditor_read` policy
+  that role needs to see anything under forced row security — and use it in every migration. The migration
+  that creates such a table passes `auditor_read=True`; the audit table's own variant (select, insert and
+  delete policies, 03 §9) is written out in migration 0001.
+- `control.tenants.status` defaults to `provisioning`. The seed and the test fixtures insert `active`
+  explicitly; a tenant left `provisioning` serves nobody, which is what a half-made tenant should do.
 - `set_config(..., true)` is transaction-local. Outside a transaction it has no lasting effect — always inside `begin()`.
 - `asyncpg` does not accept multiple statements in one `execute`; migrations use the synchronous driver, so
   `op.execute` with a multi-statement string is fine there only.

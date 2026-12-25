@@ -17,25 +17,27 @@ aep/src/aep/
   common/         ids, hashing, errors, settings, types, redaction, cache keys, i18n, clock
   storage/        engine, tenant session, repositories, outbox
   observability/  tracing, metrics, genai attribute names, audit emitter, logging
-  auth/           token verifier, tenant resolver, principal, transaction-token service
-  policies/       decision-point port, OPA client, permission resolution
+  auth/           token verifier, tenant resolver, principal, service-client registry, subject record and
+                  locks, transaction-token service
+  policies/       decision-point port, OPA client, permission resolution and scopes, binding and settings
+                  rules, held changes, replay, the access report
   models/         model-gateway port, LiteLLM client, fake gateway, profiles, prompts
   registry/       manifest models, validator, repository, lifecycle, installer, snapshot cache
-  guardrails/     guards, content marking, taint helpers
+  guardrails/     guard pipeline, text rules (markup, values), detectors, content marking, taint helpers, findings
   memory/         conversations, context window, preferences, retention jobs
   intent/         classifier port, rule classifier, example index, entity extractors, model classifier, composite
   knowledge/      provider port, pgvector provider, parsers, ingestion + ingestion API, chunking,
                   query planner, answerer, quote verification, calibration
   semantic/       semantic-model view, query validation, value matching, dates, verified queries, interpretation, Cube provider
   tools/          gateway, adapters (python, http, mcp, semantic), egress client, rate limiter
-  approvals/      service, payload hash
+  approvals/      service, payload hash, routes, rendering, confirmation replies, proposals
   agents/         agent-runtime port, LangGraph runtime, function-schema projection
   planning/       planner port, model planner, plan validator, workflow-manifest compiler
   orchestration/  core (pure), invoker, entity resolver, inline engine, temporal engine, engine selection
   routing/        discovery, entity resolution, decision table, clarification
   response/       template renderer, grounded summariser
-  runtime/        RequestService — the request pipeline that ties the above together
-  evaluation/     suites, runners, gates
+  runtime/        RequestService — the request pipeline that ties the above together; tenant lifecycle
+  evaluation/     suites, runners, gates, the containment check, the isolation check
   api/            FastAPI app, routers, middleware, error handlers, SSE
   worker/         Temporal worker entry point, background jobs
   devtools/       mock LLM server, dev key generation, seed scripts
@@ -55,7 +57,8 @@ aep/src/aep/
 | 1 Foundations | `common`, `sdk` |
 
 Modules in the **same** layer may import each other where this document shows one using another
-(`knowledge` uses `guardrails`; `tools` uses `semantic` in its semantic adapter; `registry` uses `policies` to
+(`knowledge`, `tools`, `agents` and `intent` use `guardrails` — the stages of 02 §20.1 and content
+marking; `tools` uses `semantic` in its semantic adapter; `registry` uses `policies` to
 check a pack's policy file) — write each layer
 with import-linter's `:` separator, which permits sibling imports. Sibling pairs that must stay apart are
 separate `forbidden` contracts:
@@ -63,8 +66,8 @@ separate `forbidden` contracts:
 | Must not import | Why |
 |---|---|
 | `planning` ↔ `orchestration` | Proposing and executing are different authorities; shared types live in `aep.common.plan` |
-| `agents` → `tools`, `knowledge`, `approvals` | An agent reaches capabilities only through the `CapabilityCaller` port |
-| `tools` ↔ `approvals` | The gateway sees approvals through the `ApprovalVerifier` port in `aep.common.ports` |
+| `agents` → `tools`, `knowledge`, `approvals` | An agent reaches capabilities only through the `CapabilityCaller` port, and hands proposed actions to the `ProposalSink` port |
+| `tools` ↔ `approvals` | The gateway sees approvals through the `ApprovalVerifier` port in `aep.common.ports`. The webhook notifier, which needs the egress client, therefore lives in `worker`, behind the `Notifier` port |
 | `intent` → `memory`, `knowledge`, `tools`, `agents` | Understanding a request never touches data or execution |
 | `semantic` → `tools`, `agents`, `knowledge`, `intent`, `memory` | The semantic logic is a library the gateway's adapter calls; it never executes anything by itself and reaches the network only through the `ToolContext` it is handed |
 | anything except `orchestration.invoker` → `tools.gateway` | One choke point (the composition root excepted) |
@@ -79,6 +82,18 @@ Three further contracts:
 `agents` and `orchestration` need each other at run time (an agent calls capabilities through the invoker; the
 invoker runs agents). The cycle is broken with a port: `agents` depends on a `CapabilityCaller` protocol defined
 in `aep.common.ports`; `orchestration.invoker` implements it and is injected at start-up.
+
+Three more ports keep the administration of 04 §4.7 inside the layering. `policies` needs facts the registry
+holds — which permissions the enabled packs declare, which are sensitive, which capability each permission
+opens, which tools act with a credential of their own — and `registry` already imports `policies`; so
+`policies` takes them through the `PermissionCatalogue` protocol in `aep.common.ports`, which the registry
+snapshot implements, and never imports `registry`. `auth` must be able to stop a locked subject's work, which
+lives two layers above it: `LockService` calls the `WorkflowCanceller` port (`cancel_for_subject`,
+`cancel_for_tenant`), implemented in `orchestration` and injected at start-up. And provisioning must run
+the isolation check for a new tenant, while the evaluation harness already builds the runtime's container:
+`runtime.tenant_lifecycle` depends on the `IsolationCheck` port (`check_new_tenant(tenant_id)`), the entry
+points bind it to `evaluation.isolation`, and `evaluation.isolation` takes what it needs as an
+`IsolationDeps` value and imports nothing from `runtime` (02 §21.7).
 
 **Dependency injection.** One composition root, `aep.runtime.container.build_container(settings) -> Container`,
 constructs every adapter once. FastAPI dependencies and worker activities read from it. Tests build a container
@@ -96,9 +111,32 @@ Outermost first: (1) correlation — create `request_id`, continue or start the 
 64 KiB for JSON; (3) authentication and tenant resolution → `Principal`; (4) rate limit per user and tenant;
 (5) route handler.
 
+Step 3 in full, each failing closed before the next (04 §3.1, §3.2, §3.7, §3.8; 02 §21.4, §21.5):
+
+1. Verify the token: the six checks.
+2. Classify it by the list its `azp` is on. In `AEP_AUTH_ALLOWED_CLIENTS` → a person. A registered service
+   client (`ServiceClientRegistry.lookup`) → a machine, and the token must be the client's own: a
+   `client_id` claim equal to `azp`. On neither → `401`.
+3. Resolve the tenant — from the organization claim for a person, from the registration for a machine — and
+   load it: it must exist, be `active`, and be one this cell can hold.
+4. Build the `Principal`: for a person, roles and groups from that organization's entry of the claim and
+   attributes from those groups; for a machine, its account's roles and the principal `service:<client id>`.
+5. `LockCheck.is_locked` → `403 auth.subject_locked`. A disabled service client is a lock. A process that
+   has never been able to load the tenant's locks answers `503 policy.unavailable`: no list is not an empty
+   list.
+6. Resolve permissions (02 §12.2), dropping operator permissions unless the tenant is the operator tenant.
+7. `SubjectRegistry.seen(principal)` — after the response is decided, never failing the request.
+
+An administrative write adds one check in its dependency: `auth_time` present and within
+`AEP_ADMIN_MAX_AUTH_AGE_S` for a person (`require_recent_sign_in`), and the tenant in the path equal to the
+caller's unless the route is an operator's (`require_own_tenant`). `acted_on_tenant(ctx, path_or_query)`
+returns the tenant an administrative call is about: the caller's own, or — for an operator with
+`platform.tenants.manage`, on the routes 02 §6 marks — the one named in the path or in `?tenant_id=`. Both live in `api/deps.py`, beside `require_permission`.
+
 ### 2.2 `POST /v1/requests` handler
 
-1. Validate the body (`RequestBody`). Exactly one of `input.text` and `invoke` drives the request.
+1. Validate the body (`RequestBody`). Exactly one of `input.text` and `invoke` drives the request; an `invoke`
+   carries either `capability_id` with `arguments`, or `proposal_id` alone.
 2. **Idempotency.** With an `Idempotency-Key`: compute `payload_hash = sha256(canonical_json(body))` and look up
    `requests` by (tenant, subject, key). Found with the same hash → return that request's current result
    (`200` or `202`). Found with a different hash → `409 conflict.idempotency_mismatch`. Not found → continue;
@@ -108,9 +146,23 @@ Outermost first: (1) correlation — create `request_id`, continue or start the 
 4. Resolve locale (body → `Accept-Language` → preference → tenant default) and timezone (validated with
    `zoneinfo`; invalid → tenant default).
 5. Load or create the conversation. A supplied `conversation_id` that is not the caller's → `404`.
-6. Build the `RequestContext` with the current registry and policy revisions and the effective budget.
-7. Insert the `requests` row (`received`), the user `messages` row, audit `request.received`.
-8. Run input guards (04 §7.3). A block ends the request as `refused` with `guard.blocked`.
+6. **A typed confirmation.** For a text message in an existing conversation: if the caller has a record
+   awaiting their confirmation in it, not expired, no request has been created in the conversation since that
+   record, and the folded message without trailing punctuation is in the locale's `confirm.words.yes` or
+   `confirm.words.no` — store the user `messages` row (`content_meta.confirmation_for`), call
+   `ApprovalService.confirm` with the stored hash and `via = "reply"` (02 §13.4), and return the current
+   result of the request being confirmed (`200` or `202`). No new request is created and nothing below runs.
+   In every other case continue; the record is left as it is.
+7. Build the `RequestContext` with the current registry and policy revisions, the effective budget, and
+   `origin` (02 §3.3). Insert the `requests` row (`received`), the user `messages` row, audit
+   `request.received`. With `invoke.proposal_id`, consume the proposal now (02 §13.7): take its capability
+   and arguments, set `ctx.taint` from it, store that taint as the request's `initial_taint`, and record this
+   request as the one that used it. The proposal is spent from this point, whatever the request's outcome.
+8. Run the `input` stage (02 §20.1): clean the text, redact secrets, score it. What is stored and everything
+   downstream use the cleaned, redacted text. A score of 0.80 or more adds `suspected_injection` to the
+   request's safety flags and stores a finding; the request runs. Only a tenant with
+   `guards.detection.user_input = "enforce"` refuses a request here — at or above its block score, as
+   `refused` with `guard.blocked`.
 9. Call `RequestService.handle(ctx, body)` under `asyncio.timeout(AEP_SYNC_TIMEOUT_S)` when the route is inline.
 10. Persist the result, the assistant message, usage; emit `request.completed`.
 
@@ -122,8 +174,29 @@ Token counts use the estimate `ceil(len(text) / 4)`; no tokenizer dependency is 
 
 Conversation history is passed to **only** the intent classifier (to resolve follow-ups such as "and by team?"),
 the retrieval query planner (to turn "and for part-time staff?" into a question that can be searched, §10.4),
-an agent whose manifest sets `memory.sessionMemory` (§8) and the response generator. The planner and the tools never receive it: the planner's goal is the
-classifier's stand-alone wording of the request (§3.4), which is how a follow-up reaches it complete.
+an agent whose manifest sets `memory.sessionMemory` (§8) and the response generator.
+
+**History can carry what a document said.** An assistant message written by a tainted request stores that
+taint in `content_meta.taint`; the summary stores it in `conversations.summary_taint` once it absorbs such a
+message. `ConversationContext` therefore carries `taint: Taint` — the union over the messages and summary it
+returns, with the single source `conversation:<conversation_id>`. Whoever puts history in a prompt wraps each
+tainted turn with content marking, and the summary always — a model wrote it. The user's own messages are
+never marked: they are the user's. What else happens depends on who reads it:
+
+- **An agent** starts its run tainted (§8).
+- **The classifier** cannot call anything, but it writes request text: the stand-alone wording that becomes
+  the planner's goal, and the parts of a compound request. When its window held a tainted turn and the
+  request goes on in text it wrote — `standalone_text` is set, or the request was split into parts — the
+  request, and each part, starts tainted with the source `conversation:<conversation_id>`. A follow-up that
+  is complete in the user's own words, and is routed on them, is not tainted: nothing a model wrote is being
+  acted on.
+- **The retrieval query planner** writes search texts. They are used to search, as the caller, and for
+  nothing else; its stand-alone question is shown as the interpretation and is never `Material` (02 §20.4).
+- **The response generator** writes text that passes the `output` stage.
+
+The planner and the tools never receive history: the planner's goal is the classifier's stand-alone wording
+of the request (§3.4), which is how a follow-up reaches it complete — and why that wording carries the taint
+of what the classifier read.
 
 ---
 
@@ -454,9 +527,11 @@ route_compound(ctx, message, result):                       # result.parts has �
 - **The guard on model-written text.** `TextGuard` (`aep.common.ports`) is `check(text, ctx) -> "allow" |
   "flag" | "block"` — the injection guard of 04 §7.3 behind a port, with a `NullTextGuard` (always `allow`)
   until the guard pipeline exists. A blocked part is refused without being classified; a blocked
-  `standalone_text` is discarded and the planner's goal is the message as typed. `flag` is advisory, as it is
+  `standalone_text` is discarded and the planner's goal is the message as typed. Whatever the guard says,
+  model-written request text carries the taint of the history the classifier read (§2.3). `flag` is advisory, as it is
   for the message itself (04 §7.3): the text is used and `suspected_injection` is added to the request's
-  safety flags.
+  safety flags. The port returns `block` only for a tenant whose `guards.detection.user_input` is `enforce`
+  (02 §20.3); for every other tenant the strongest answer is `flag`.
 - **Lookups** are resolved per part, under the per-request limit of three (§4.5) shared by all parts.
 - **What runs.** `compile_compound` (§5.3) builds the plan; the request service starts it like any other. The
   first `needs_input` part that names a capability is written to `conversations.pending_clarification` after
@@ -652,13 +727,16 @@ Temporal code.
 | Data conversion | `temporalio.contrib.pydantic.pydantic_data_converter` on the client and worker. |
 | Sandbox | Workflow module imports `aep.orchestration.core` and the Pydantic models inside `with workflow.unsafe.imports_passed_through():`. |
 | Determinism | Workflow code calls only the core, `workflow.now()`, `workflow.random()` and `workflow.uuid4()`. All I/O is in activities. |
-| Activities | `load_execution`, `preflight_task`, `execute_task`, `create_approval`, `expire_approval`, `persist_state`, `finalize_request`. Each is idempotent. `finalize_request` runs once the core reports a terminal status: it builds the plan result (02 §9.2), renders the response and completes the `requests` row — the same function the API calls after an inline run. |
+| Activities | `load_execution`, `preflight_task`, `execute_task`, `create_approval`, `expire_approval`, `mark_outcome_unknown` (§6.8), `persist_state`, `finalize_request`. Each is idempotent. `finalize_request` runs once the core reports a terminal status: it builds the plan result (02 §9.2), renders the response and completes the `requests` row — the same function the API calls after an inline run. |
 | Activity retries | `maximum_attempts=1` for `execute_task` and `preflight_task` — business-level retry is the core's decision (02 §10.5) so both engines behave identically. Infrastructure activities (`persist_state`, `load_execution`) use Temporal's retry policy with 5 attempts. |
 | Timeouts | `start_to_close_timeout` = the tool's `timeoutSeconds` + 5 s for `execute_task`; 30 s for the others. Long tools heartbeat. |
 | Approval | An **Update** handler `approval_decided(task_id, decision)` with a validator that rejects an unknown task or an already-decided approval. The workflow waits with `workflow.wait_condition(..., timeout=expiry)`; a timeout raises `asyncio.TimeoutError`, which becomes `ApprovalExpired`. |
 | Cancellation | A **Signal** `cancel(reason)` feeds `CancelRequested` to the core; running activity handles are cancelled. |
 | Tracing | `temporalio.contrib.opentelemetry.TracingInterceptor` on client and worker so one trace spans the API call and the worker. |
 | Tenant in activities | Every activity starts by opening a tenant session from the `tenant_id` argument. There is no ambient tenant in a worker. |
+| Who the work is for, now | `rebuild_context` runs the six steps of 04 §3.5 before every task: the tenant is `active`; the subject is not locked (`LockCheck.is_locked_now`, read from the table in the task's transaction — no cache on a path that may write); the authorization window is open; the snapshot's roles and groups are intersected with the subject's latest seen ones and its attributes replaced by them, when the subject was seen after the snapshot; permissions are re-resolved from current bindings; then policy. A refusal at the first three is a stored decision with reason `tenant.suspended`, `subject.locked` or `authz.expired`, and the task fails before any tool is called |
+| One tenant's share | `TemporalEngine.start` counts the tenant's non-terminal rows of `runtime.workflow_runs` — the platform's own table, not the engine's eventually consistent listing — under a per-tenant transaction advisory lock, in the transaction that inserts the new run, and refuses a start beyond `budget.max_concurrent_workflows` with `429 rate_limit.exceeded` (04 §9.4). Where the server has task-queue fairness enabled, workflows and activities are started with the tenant id as their fairness key; where it has not, the option is not sent. Fairness is the engine's and probabilistic; the count is the platform's and exact |
+| Request facts in activities | `rebuild_context` reads `origin`, `confirm_requested` and `initial_taint` from the workflow's `requests` row every time it builds a context, and `load_execution` returns the initial taint so the core starts with it (`initial_state(..., taint=…)`). Without this a workflow resumed in a worker would see the defaults — `origin = "text"`, no taint — ask a form's user to confirm, and lose the taint of the run that proposed the action |
 
 Workflow loop, in outline:
 
@@ -707,9 +785,117 @@ never downgrades a write to the non-durable engine.
 A workflow step may declare `compensation` (a capability and its inputs; `PlanTask.compensation`, 02 §9.2). When
 a workflow fails after one or more side-effecting tasks succeeded, the core appends the compensations of those
 tasks as new tasks named `undo_<task_id>`, chained so they run one at a time in reverse completion order, and
-runs them under the same policy and audit rules. The workflow's final status is still `failed`. A compensation that itself fails
-leaves the workflow `failed` with `details.compensation_incomplete = true` and raises an alert — a human must
-reconcile. Compensations are never retried automatically unless their capability is idempotent.
+runs them through the same preflight, permission check and audit as any task. The workflow's final status is
+still `failed`. A compensation that itself fails leaves the workflow `failed` with
+`details.compensation_incomplete = true` and raises an alert — a human must reconcile. Compensations are never
+retried automatically unless their capability is idempotent.
+
+Two rules set an undo apart from an action (04 §6.2):
+
+- **It carries no confirmation or approval obligation.** The engine marks the preflight and the `ToolCall`
+  of an `undo_` task with `compensation = true`; whoever confirmed or approved the step was shown how it is
+  undone. A failed workflow does not wait half-reversed for a person. The prefix `undo_` is reserved: no
+  workflow step and no plan task may use it (08 §12 rule C6; 02 §9.3 check 2), so only a task the core
+  created can carry the flag. The capability must declare under `risk.undoes` the capability it reverses, may
+  not be of a higher tier, and may bind only to the output of the step it reverses (rule S24).
+- **Nothing is undone around an action that may have happened.** When the task that failed the workflow ended
+  with `tool.outcome_unknown` (§6.8), no compensation is appended: the workflow fails as it stands, with
+  `error.details.unknown_outcome = { task_id, tool_execution_id }`. An *optional* task with an unknown outcome
+  does not fail the workflow at all; its row is settled like any other and the result carries the warning.
+
+### 6.7 Confirmation and approval at a step
+
+Files: `approvals/service.py`, `approvals/routes.py`, `approvals/rendering.py`, `approvals/replies.py`,
+`worker/notifier.py`, `worker/jobs/approval_sweeper.py`, `worker/jobs/notification_sender.py`.
+The records and rules are 02 §13; this is where they meet the engine.
+
+```mermaid
+stateDiagram-v2
+    [*] --> awaiting_confirmation: confirmation required
+    [*] --> pending: approval only
+    awaiting_confirmation --> pending: requester confirms, approval needed
+    awaiting_confirmation --> approved: requester confirms, no approval needed
+    awaiting_confirmation --> cancelled: requester cancels, or a newer request supersedes
+    awaiting_confirmation --> expired: 15 minutes
+    pending --> approved: enough approvals
+    pending --> rejected: one rejection
+    pending --> expired: lifetime passed
+    pending --> cancelled: payload changed, or the workflow was cancelled
+    approved --> [*]: gateway verifies, the tool runs
+```
+
+1. **Preflight** (§7) returns `PreflightNeedsApproval` with an `ApprovalSpec` when the policy decision carries
+   either obligation and no record satisfies it. The spec holds: the rendered summary and consequences, the
+   payload hash, `confirmation_required`, the selected route (approver principals, the number of approvals,
+   escalation — `select_route`, 02 §13.5) or `min_approvals = 0` when only confirmation is needed, the
+   resolved evidence, the acknowledgements, `step_up` (tier R3 or a tainted run), the undo title, the titles
+   of later side-effecting steps, the taint sources and the approval lifetime.
+2. **Creation.** `ApprovalService.create` inserts the record `awaiting_confirmation` when confirmation is
+   required, `pending` otherwise — or returns the open record that already exists for the same workflow, task
+   and payload hash, in either status, so a retried activity never makes a second one. It cancels a record of
+   another workflow awaiting the same requester's confirmation in the conversation, queues
+   `approval.requested` for the approvers only when the record starts `pending`, and
+   emits `confirmation.requested` or `approval.requested` on the progress stream. The task is
+   `waiting_approval` either way.
+3. **Decisions** arrive through the API (02 §5.7) or, for a confirmation, as a typed reply (§2.2 step 6). The
+   engine is signalled once, when the record reaches `approved` or `rejected`; a cancelled or lapsed
+   confirmation cancels the workflow instead, with the reason as its error.
+4. **The sweeper** (worker job `approval_sweeper`, every 30 s) expires records whose current stage has
+   lapsed, sends the one reminder, applies the one escalation, and re-signals a decided record whose task is
+   still waiting. The workflow's own timer is only a backstop, set to the longest the record can live
+   (`AEP_CONFIRMATION_TTL_S` plus the approval lifetime, plus a minute).
+5. **Preflight again.** With the decided record attached, policy sees `context.confirmation = "given"` and,
+   when approvals were needed, `context.approval`; both obligations clear and the task runs. If policy still
+   demands something the record does not carry — a setting changed while it waited — the task fails with
+   `approval.required` and the requester asks again; a record is never upgraded in place.
+6. **A later step of the same workflow** is evaluated with `context.confirmation = "inherited"`: the
+   requester confirmed the run once, at its first side effect, having been shown the steps that follow.
+   Approval is still demanded per step, on that step's own payload. Both the invoker and the gateway get
+   that answer from `ApprovalVerifier.confirmation_state`, which reads the workflow's records (02 §13.3);
+   neither takes it from the other.
+
+Notifications are an outbox (`runtime.notifications`) drained by the worker job `notification_sender`; the
+`Notifier` port has a null implementation and a signed-webhook one (02 §13.6). The approval service never
+calls a network endpoint inside its transaction.
+
+### 6.8 A write whose outcome is unknown
+
+The contract is 02 §11.7. What each component does:
+
+| Component | Behaviour |
+|---|---|
+| Egress client (§9) | For a side-effecting tool, a read timeout, a connection lost after the request was written, or a 5xx raises `tool.outcome_unknown`; a failure before anything was sent stays `tool.upstream_unavailable` |
+| Gateway step 10 | For a side-effecting tool, its own timeout, `tool.timeout` from the tool and any non-`ToolError` exception end the row `unknown`. A stale `running` row of a side-effecting tool is marked `unknown`, not `timeout` |
+| Engine | An activity that times out or dies while executing a side-effecting task: first set that task's `running` execution rows to `unknown` (activity `mark_outcome_unknown`), then report `TaskFailed(tool.outcome_unknown)`. Without the first step the retry of an idempotent task would meet a `running` row and fail with `conflict.state`, and a non-idempotent one would never appear among the outcomes to settle |
+| Worker job `unknown_outcomes` | Every minute: mark `running` rows of side-effecting tools older than their timeout plus 30 s as `unknown` (a process that died with no engine watching it), and set the open-outcomes gauge |
+| Core | Retries with the same key when the task is idempotent; schedules up to three reconcile attempts when it is reconcilable; otherwise fails the task, and the workflow without compensation (02 §10.5) |
+| Invoker | On an attempt whose latest execution row for the key is `unknown`: an idempotent capability goes to the gateway as usual; a reconcilable one calls the lookup instead (below) |
+| Response | `fail.outcome_unknown`, warning `outcome_unknown`; never "it failed, please try again" |
+
+**The reconcile attempt.** The invoker resolves the `reconcile.input` map (`$args.<path>` from the write's
+resolved arguments, `$ctx.idempotency_key` = the write's key) and invokes the lookup capability through the
+gateway as the same subject, with an idempotency key derived from the task id suffixed `#reconcile<n>` so each
+lookup really runs; `n` is the task's persisted `reconcile_attempts` — 1, 2 or 3. Then:
+
+- `found: true` → validate `output` against the write capability's output schema, store it, set the `unknown`
+  row to `succeeded` with `resolution = 'reconciled_done'`, and return a `ToolResult` with status
+  `reconciled`. The task succeeds; later steps bind to the output as if the write had answered.
+- `found: false` on the first or second lookup → raise `tool.outcome_unknown` again; the core schedules the
+  next.
+- `found: false` on the third → set the row to `failed` with `resolution = 'reconciled_absent'` and raise
+  `tool.upstream_unavailable` with `details.reconciled = "absent"`. The action did not happen; the workflow
+  fails in the ordinary way and earlier steps are undone.
+- The lookup itself fails, or `found: true` with an output that does not validate → `tool.outcome_unknown`;
+  it counts as one of the three.
+
+A lookup that says "not found" five seconds after a timeout may be reading a system that has not caught up,
+which is why there are three, two minutes apart at the end, and why a write is never re-sent on the strength
+of one.
+
+**Left to a person.** A row still `unknown` when its task has failed is counted by
+`aep_tool_unknown_outcomes_open`, pages the on-call (06 §8), and is listed by
+`GET /v1/admin/unknown-outcomes`. The runbook (07 §7) says what to check in the system of record and how to
+record the answer.
 
 ---
 
@@ -731,19 +917,26 @@ class CapabilityInvoker:
 1. Resolve the capability version: the pinned one if the call carries it, else the active one. Retired or
    suspended → `capability.revoked`.
 2. Resolve arguments: literals plus bound outputs loaded from `task_outputs`, then the capability's
-   `inputDefaults` for any argument still absent. If any bound output is tainted, set `ctx.taint`.
+   `inputDefaults` for any argument still absent. If any bound output is tainted, set `ctx.taint`. Add
+   the task id of every bound output that is `contained` to `ctx.taint.contained`. If that list is not empty
+   — from this step's bindings or handed down by the agent or workflow that is calling — and the capability
+   being invoked is external (02 §20.8), turn taint on with the source `contained:<task id>`: a bounded value
+   is not sent outside unseen, directly or by way of another step (02 §20.7).
 3. Validate the arguments against the input schema → `tool.input_invalid` on failure.
-4. Build the policy input (subject or snapshot, actor chain, `acting_agent`, taint, approval if any,
-   `arguments_summary`) and evaluate `capability.invoke`.
-5. Deny → `PreflightFailed(policy.denied)`. Approval obligation unmet → `PreflightNeedsApproval` with an
-   `ApprovalSpec` (summary and consequences rendered from the manifest templates, payload hash, approver
-   principals, expiry). Otherwise → `PreflightPassed` with the resolved arguments and the idempotency key.
+4. Build the policy input (subject or snapshot, actor chain, `acting_agent`, taint, origin, whether this is
+   a compensation, the confirmation state and the approval if a record exists, `arguments_summary`) and
+   evaluate `capability.invoke`. `resource.external_communication` is the capability's declaration or
+   `is_external` for its tool's hosts (02 §20.8) — a capability whose tool can reach outside is external even
+   if its manifest forgot to say so.
+5. Deny → `PreflightFailed(policy.denied)`. A confirmation or approval obligation unmet →
+   `PreflightNeedsApproval` with an `ApprovalSpec` (§6.7). Otherwise → `PreflightPassed` with the resolved
+   arguments and the idempotency key.
 
 `invoke` dispatches on `executionType`:
 
 | Type | Dispatch | Result |
 |---|---|---|
-| `tool` | `ToolGateway.execute` | Tool output |
+| `tool` | `ToolGateway.execute` — or, when the latest execution row for the key is `unknown` and the capability declares `reconcile`, the lookup of §6.8 | Tool output |
 | `retrieval` | `KnowledgeAnswerer.answer` | `RagAnswer` |
 | `agent` | `AgentRuntime.run` with the agent pushed onto the actor chain | The agent's validated output |
 | `workflow` | **Not dispatched by the invoker in the first release.** A workflow capability is started from a request: the request service compiles its manifest to a plan and hands it to an engine (§5.3). The plan validator rejects a workflow capability used as a task (02 §9.3 check 4), and the invoker raises `capability.unavailable` if one reaches it. | — |
@@ -755,6 +948,20 @@ child executions are added.
 
 Afterwards it validates the result against the capability output schema, stores it in `task_outputs` with its
 classification and taint, and returns a `CapabilityResult(output, output_ref, tainted, usage)`.
+
+**Taint of a result.** A tool result is tainted as the gateway reports (`ToolResult.tainted`, 02 §11.3); a
+retrieval answer when any passage came from a source that is not trusted in the tenant (02 §20.7); an
+agent's result when its run was tainted. One exception: when the capability declares `risk.boundedOutput`,
+the result — which has just been validated against a closed schema — is stored and returned as **not**
+tainted, with `task_outputs.contained = true` when the step had in fact read untrusted content, and the
+invoker emits the audit event `taint.contained` with the sources the step read and increments
+`aep_taint_contained_total` (02 §20.7). The invoker returns the validated output of a bounded capability and
+nothing beside it: `interpretation`, artifacts, citations and `cited_calls` are dropped, because each is a
+place where text the step read could travel with the value. Nothing else clears or withholds taint.
+
+**Containment of a result.** An output that is not tainted is stored `contained` when the capability was
+bounded and read untrusted content, or when `ctx.taint.contained` was not empty for the step — the mark
+follows a bounded value through every step that was given it.
 
 ---
 
@@ -798,7 +1005,9 @@ resolves the arguments (`$input.<property>` from the agent input) and calls `Cap
 the `tools` node would — same policy check with `acting_agent`, same audit, counted in `tool_calls_made`. Each
 result is serialised (ceiling `AEP_AGENT_CONTEXT_MAX_CHARS`, 12 000; wrapped with content marking when tainted)
 and appended to the first user message as `<context capability="…">…</context>`. A context call that fails
-ends the run with its error: an agent that could not load its context would only guess. Context calls have no
+ends the run with its error: an agent that could not load its context would only guess. For a tenant with
+`guards.detection.content = "enforce"`, a context result the gateway `flagged` ends the run the same way,
+with `guard.blocked`. Context calls have no
 tool-call id, so they cannot appear in `cited_calls`. This is retrieve-then-generate made a property of the
 manifest: the analyst agent starts with the semantic model's description, the matched values and the nearest
 verified queries already in front of it, and its first model turn is a query, not a request for metadata.
@@ -816,7 +1025,18 @@ Otherwise `CapabilityCaller.invoke`. Results and errors go back as tool messages
   is partial. Any other result is cut at 6 000 characters. The artifact shown to the user is always the full
   result;
 - an error is the `ErrorInfo` as JSON, so the model can correct an argument and try again — but
-  `policy.denied` is returned *without* its reason codes.
+  `policy.denied` is returned *without* its reason codes;
+- a result the gateway `flagged` (02 §20.3) is used like any tainted result by default; for a tenant with
+  `guards.detection.content = "enforce"` the model is not shown it — the tool message is
+  `{"error": {"code": "guard.blocked"}}` and the call cannot be cited.
+
+**The run's own taint.** It starts as the request's taint, joined with the conversation's when the agent is
+given history (§2.3). It turns on with the first tainted context or tool result. From then on policy refuses
+any call to a capability that communicates outside the enterprise (`agent.external_after_untrusted`,
+04 §4.3): the model receives `policy.denied` with no reason, like any other denial. Calls made *before* the
+first untrusted read are unaffected — what an agent sent out before it read anything cannot have been
+shaped by what it read. The run's taint is what proposals carry (below) and what the capability's result
+reports, unless the capability is bounded (§7).
 
 **Repeated calls.** Before invoking, the `tools` node computes a key from the capability id and the canonical
 JSON of the arguments. A call whose key matches one that already **succeeded** in this run is not invoked
@@ -845,7 +1065,24 @@ itself and are never re-typed by the model. Where a capability sets `response.nu
 guard checks that every number in the answer text occurs in the cited evidence (within rounding) and flags the
 answer otherwise. Differences, percentage changes and shares are therefore computed by the tool and returned as
 columns (02 §11.6): a figure the model worked out itself has no evidence and is flagged. When a cited output
-has a top-level string `interpretation`, the generator copies it to `output.interpretation` (02 §5.2).
+has a top-level string `interpretation`, the generator copies it to `output.interpretation` (02 §5.2) — not
+for a bounded capability, whose result is its output and nothing else (§7).
+
+**Proposed actions.** When the manifest lists `mayPropose` (08 §6), the `final_answer` function gains one
+optional parameter that is not part of the agent's output schema: `proposed_actions`, an array of at most
+three `{ "capability": <function-style name, an enum of the mayPropose entries>, "arguments": object }`. The
+platform preamble adds: "You cannot change anything. If the user would want one of the listed actions taken,
+propose it with values taken from their request or from your tool results. Never invent a value." The
+`finalize` node removes the parameter before validating the output, and hands the candidates to the
+`ProposalSink` port (`aep.common.ports`; implemented by `aep.approvals.proposals`, which runs
+`validate_proposal`, 02 §13.7) with the user's own words, the request's entities and the scalar leaves of
+every successful tool output of the run (strings folded, numbers by value; at most 5 000 values, taken in
+call order), and with the run's own taint — true when any tool result the agent read was tainted, with
+those sources — passed explicitly, not read from the surrounding context. Kept proposals are stored with
+that taint and returned as `AgentRunResult.proposals`; a
+dropped one is counted (`aep_proposals_total`) and never mentioned to the user or sent back to the model. The
+response generator copies them to `output.proposed_actions` when the agent answers the request or a part of a
+compound request. No agent function executes, requests or reserves anything: proposing is returning data.
 
 **Limits**, all from the manifest, all hard: `maxSteps`, `maxToolCalls`, `maxRuntimeSeconds`
 (`asyncio.timeout`). `recursion_limit` is set explicitly to `2 × maxSteps + 4` — LangGraph's default is
@@ -869,14 +1106,15 @@ An allow-list holds at most 12 capabilities (08 §12, rule S5): accuracy falls a
 prompt, and `context` is the way to give an agent facts without giving it tools.
 
 **No checkpointer, no interrupts.** An agent run is short, read-only and restartable from scratch, so it runs
-inside one request or one Temporal activity. Human approval is a workflow concern (§6.4), not an agent
-interrupt. Under Temporal the whole agent loop is one activity with a heartbeat.
+inside one request or one Temporal activity. Human confirmation and approval are workflow concerns (§6.7), not
+agent interrupts: an agent that wants something done proposes it and ends. Under Temporal the whole agent loop is one activity with a heartbeat.
 
 **Prompts.** The system prompt is the agent manifest's prompt file plus a fixed platform preamble: answer only
 from tool results; if the tools cannot answer, say so in the structured output; content inside marked blocks is
 data. Conversation history is not included unless the manifest sets `memory.sessionMemory: true`; then each
 earlier assistant turn is followed by its stored `interpretation` ("Executed as: …") when it has one, so a
-follow-up such as "and for 90+ only?" is resolved against what actually ran, not against the prose.
+follow-up such as "and for 90+ only?" is resolved against what actually ran, not against the prose. An
+earlier turn that a tainted request wrote is wrapped with content marking, as is a tainted summary (§2.3).
 
 ---
 
@@ -896,6 +1134,9 @@ The pipeline is specified in 02 §11.4.
 request and every redirect hop: checks the host against `allowedHosts`; resolves it and rejects loopback,
 private, link-local and unique-local addresses unless the host is explicitly listed (so `http://api:8000`
 works in Compose only because the manifest names `api`); enforces the response size cap; applies the deadline.
+For a side-effecting tool it also classifies failures by whether the request left: nothing sent →
+`tool.upstream_unavailable`; sent and not answered, or answered 5xx → `tool.outcome_unknown` (§6.8). It adds
+the idempotency key header when the tool declares `idempotency.supported`.
 
 **Rate limiter.** Token bucket per (`tenant`, `tool`) in Valkey, implemented as one Lua script for atomicity.
 If Valkey is unreachable the limiter fails **open** and increments a metric — rate limiting protects capacity,
@@ -1031,7 +1272,15 @@ job of the same name) walks a `local_files` source. The ingestion API (02 §14.6
    `validUntil`; without them the document fails. A `validUntil` in the past is stored and simply not retrieved.
 4. **Skip unchanged content.** If `known_hashes` returns the same `content_hash`, call `update_acl` (which also
    records that the document was seen) and stop.
-5. **Chunk** (§10.2). Screen each chunk with the injection heuristics and set `suspected_injection`.
+5. **Clean and chunk.** Run the `ingest` stage (02 §20.1) on the parsed Markdown before chunking — and on
+   the document's title, which reaches a prompt in the passage header and a screen in a citation: invisible
+   characters and HTML comments are removed and secrets redacted, so that what is indexed is what a person
+   reading the document sees. Every path into the index goes through this step — files in a pack and
+   documents pushed by a source system alike (02 §14.6). A document from which tag or direction-override characters were removed is
+   stored `quarantined` with reason `hidden_text` — it is not retrieved until its owner releases it (§10.5).
+   Chunk (§10.2). Score each chunk — its heading path with its text — with the detectors (02 §20.3) and set
+   `suspected_injection` at 0.80 or more; a title that scores as high flags every chunk of the document.
+   Each quarantine and each flagged chunk is a stored finding with the document's id.
 6. **Add context**, when the source sets `chunking.contextualize: true` (§10.2).
 7. **Embed** the index texts in batches of 64 through `ModelGateway.embed(…, input_type="document")` with the
    source's embedding profile. Assert the vector length equals `AEP_EMBEDDING_DIM`.
@@ -1107,7 +1356,7 @@ with vec as (
     where c.tenant_id = :tenant
       and c.source_id = any(:sources)
       and c.acl_principals && :principals
-      and not c.suspected_injection
+      and (not c.suspected_injection or c.screening_released)
     order by c.embedding <=> :qvec
     limit :candidates
 ),
@@ -1125,7 +1374,7 @@ lex as (
     where c.tenant_id = :tenant
       and c.source_id = any(:sources)
       and c.acl_principals && :principals
-      and not c.suspected_injection
+      and (not c.suspected_injection or c.screening_released)
       and numnode(q.query) > 0
       and c.tsv @@ q.query
     order by ts_rank_cd(c.tsv, q.query) desc
@@ -1188,7 +1437,9 @@ fusion keep that from mattering much; if the retrieval suite shows otherwise, th
    *the question* means `standalone` when the planner ran and the message otherwise.
 3. **Search.** Embed the search texts in one call (`input_type="query"`). Run §10.3 for each, concurrently.
    Fuse the lists by reciprocal rank (constant 60, summing over texts), keep the best `similarity` seen for
-   each chunk, and keep the top `candidates` [50]. Mark the run tainted. Audit `knowledge.searched`.
+   each chunk, and keep the top `candidates` [50]. Mark the run tainted, with source `knowledge:<source_id>`,
+   for each candidate source that is not `trusted` — and for every source when the tenant sets
+   `guards.strict_sources` (02 §20.7). Audit `knowledge.searched`.
 4. **No candidates** → outcome `insufficient` with the localised template `knowledge.nothing_found`, which
    names the `contact` of the first of the capability's sources that declares one — read from the manifest,
    not from what this caller may read, so the reply does not vary by caller. No model call. The reply is identical whether no document
@@ -1222,8 +1473,9 @@ fusion keep that from mattering much; if the retrieval suite shows otherwise, th
    `tool_choice="none"`, `data_classification` = the highest classification among the passages.
 10. **Verify** every quote and compute the outcome (02 §14.4). With `verify: quotes_and_judge`, run the judge
     and recompute.
-11. **Assemble** `RagAnswer`; add the warning `partial_answer` for a partial outcome; run the output guards
-    (04 §7.3); audit `knowledge.answered`; record the metrics of 02 §17.3 from the `AnswerTrace`.
+11. **Assemble** `RagAnswer`; add the warning `partial_answer` for a partial outcome; run the `output` stage
+    (02 §20.1) on the answer text with `Material` = the user's message as typed, the passages offered and
+    their documents' `uri` — not the planner's stand-alone question, which a model wrote; audit `knowledge.answered`; record the metrics of 02 §17.3 from the `AnswerTrace`.
 
 The model that reads documents has no tools and cannot search again. A question that needs several searches
 is several capability calls, decided by a plan or by an agent that holds the retrieval capability.
@@ -1246,12 +1498,19 @@ must look at before a source serves users:
 | Readers | Each principal with the number of documents it can read, widest first; documents readable tenant-wide or by a broad principal | — |
 | Freshness | Documents expired or expiring within 30 days; for a push source, the age of the last synchronisation | An expired approved answer; a stale source |
 | Approved answers | Each with its verifier, date and expiry | — |
-| Parsing and chunks | Parser warnings; documents that produced one chunk or an oversized chunk; chunks flagged for injection | — |
+| Parsing and chunks | Parser warnings; documents that produced one chunk or an oversized chunk | — |
+| Screening | The source's `trusted` setting and its `trustBasis`; documents quarantined for hidden text; documents with flagged chunks, each with the chunk's heading and score; documents an owner released, with who, when and why | A document kept out by screening that nobody has decided on |
 | Test coverage | Documents named by the pack's suites that do not exist; documents no case refers to (count) | A case naming a document that does not exist |
 | Calibration | The stored thresholds for each capability over this source and the profile versions they were made for | A capability with no row for the profile versions in use |
 
 `aep knowledge calibrate` is specified in 02 §14.7. Both commands only read documents the given tenant holds;
 `calibrate --apply` writes one row.
+
+`aep knowledge release --tenant <id> --source <id> --document <external_id> --reason "<text>"` and
+`aep knowledge quarantine …` with the same arguments record a source owner's decision on one document
+(02 §14.6). A release is the answer to a false alarm — a security policy that quotes an attack reads like
+one. A quarantine is the first move when someone suspects a document: it takes effect at once and does not
+wait for the source system. Both are audited; a release lasts until the document's content changes.
 
 ---
 
@@ -1271,7 +1530,10 @@ Rules:
 - **Nothing is promoted silently.** No code path copies conversation content into preferences or knowledge.
 - **Rolling summary.** When a conversation's unsummarised messages exceed 6 000 estimated tokens, a worker job
   summarises the oldest half with `general-reasoning` into `conversations.summary`. The summary prompt forbids
-  carrying over instructions; the summary is treated as untrusted content when it is later placed in a prompt.
+  carrying over instructions. When any summarised message carries taint, the job sets
+  `conversations.summary_taint`; a tainted summary is content-marked wherever it is later placed in a prompt
+  and taints an agent run that reads it (§2.3). A summary of the user's own words and of untainted answers is
+  not.
 - **Deletion** removes messages and the summary immediately and is audited.
 - **Agent long-term memory does not exist in the first release.** An agent manifest that sets
   `memory.longTermMemory: true` fails validation.
@@ -1380,9 +1642,34 @@ Chosen per capability by `spec.response.mode`:
 
 | Mode | Behaviour | Model call |
 |---|---|---|
-| `template` | Jinja2 in a sandboxed environment with autoescape off and no globals, rendering the validated output. One template file per answer (`weather-current.md.j2`), in English. A file with a locale suffix (`weather-current.<locale>.md.j2`) would be preferred for that locale; none ships. | None |
+| `template` | Jinja2 in a sandboxed environment with no globals, rendering the validated output. Every interpolated value is escaped for Markdown (below). One template file per answer (`weather-current.md.j2`), in English. A file with a locale suffix (`weather-current.<locale>.md.j2`) would be preferred for that locale; none ships. | None |
 | `passthrough` | `output.data` only; the channel renders it | None |
 | `llm_summary` | `general-reasoning`, no tools, the validated output as marked data, instructed to state figures exactly and add nothing | One |
+
+**Whatever wrote the text, it passes the same stage.** A template is trusted; the values it interpolates
+are not — a customer's name or a note returned by a tool is text someone outside wrote. So:
+
+- There is one place that builds a template environment, `aep.common.templates.template_environment(kind)`,
+  and two kinds. Both install a `finalize` function, so every interpolated value is treated without the
+  template author doing anything. A number, a boolean or `None` is printed as it is; anything else — a
+  string, or a list or object interpolated whole — is turned into a string first and then treated:
+  - `markdown` — for response templates, whose output a channel renders as Markdown. The value is cleaned
+    (`sanitize_text`), its line breaks become spaces, and the characters that can open a Markdown construct
+    anywhere in a line — `` \ ` * _ [ ] < > | `` — are backslash-escaped, as is a leading `#`, `>`, `-`, `+`
+    or digit-and-dot. A value cannot become a link, an image, emphasis, a heading, a list or a table row.
+    The one exception is the `url` filter, for a value used as a link target: it accepts only an absolute
+    `http` or `https` URL, percent-encodes spaces, parentheses and angle brackets, and renders an empty
+    string otherwise.
+  - `plain` — for approval, confirmation and proposal templates, whose output a channel shows as plain text
+    (02 §5.10). The value is cleaned and its line breaks become spaces; nothing is escaped, because nothing
+    will be interpreted — an approver must read `2027-01-05`, not `2027\-01\-05`.
+  No filter turns this off, and a template that tries fails validation (08 §12, rule C13).
+- `ResponseGenerator` runs the `output` stage (02 §20.1) on the finished `output.text`, on each part's text
+  and on `output.interpretation`, in every mode, with the `Material` of 02 §20.4: for a template the rendered
+  output and the template's source; for a summary the outputs summarised; for an agent every result of its
+  run. Images and raw HTML go; a link stays only if its host is allow-listed and the run was given that URL;
+  a contact detail or identifier stays only if the run read it (02 §20.5). `passthrough` has no text, and its
+  `data` is plain text to a channel (02 §5.10).
 
 Planned multi-step requests use `llm_summary` over the outputs of the plan's leaf tasks unless the plan's final
 capability declares `template`. For a plan summary the result is shortened with `fit_result` (§8: whole rows
@@ -1413,6 +1700,12 @@ separate the sentences from the quotes that were checked against them.
 The principle from the specification: do not call a model to format a deterministic result when a template will
 do. A weather answer, a KPI tile and an approval notice are templates.
 
+The texts around a governed action are all templates, in `locales/<lang>.yaml`: `confirm.prompt` (the summary,
+the consequences, whether it can be undone, who approves next, and how to answer), `confirm.cancelled`,
+`confirm.expired`, `approval.pending_notice`, `approval.rejected` (with the approver's reason),
+`approval.expired`, `fail.outcome_unknown`, and `propose.heading` above an answer's proposed actions. The word
+lists `confirm.words.yes` and `confirm.words.no` live in the same file.
+
 ---
 
 ## 14. Failure modes
@@ -1420,7 +1713,14 @@ do. A weather answer, a KPI tile and an approval notice are templates.
 | Failure | Detection | Behaviour |
 |---|---|---|
 | Identity provider key set unreachable | JWKS fetch error | Cached keys are used until they expire; then `401`. Readiness reports it. |
+| A token carries no roles inside its organization's entry | `Principal.roles` is empty | The caller has no permissions; every capability is `404`. Closed — and the first thing to check after a change to the realm's mappers (04 §2.1) |
+| The lock list cannot be refreshed | Database error in `LockCheck` | The last known set of locks stays in force and the refresh is retried; a lock is never dropped because the list could not be read. A process with no last set — it has never loaded this tenant's locks — refuses the request with `503 policy.unavailable`. Durable steps read the lock directly and fail their task if they cannot |
+| The subject record cannot be written | Database or Valkey error in `SubjectRegistry.seen` | The request is served; the record is written on a later request. A mover's running work may keep an old role until it is |
+| A durable task starts for a locked subject, a suspended tenant or a closed window | `rebuild_context` | The task fails with `policy.denied` before any tool is called; the workflow fails; nothing is undone because nothing was done |
+| A tenant is at its workflow ceiling | `TemporalEngine.start` | `429 rate_limit.exceeded` for that tenant; others unaffected |
 | Policy decision point unreachable | Timeout or connection error | `503 policy.unavailable`. Nothing executes. |
+| The external detector is slow, down or answers nonsense | Timeout, connection error or a malformed body from `POST /v1/detect` | The built-in patterns score the text alone; `aep_guard_detector_errors_total` counts it; nothing is blocked or delayed beyond the timeout. Detection is a sensor (02 §20.3) |
+| A guard rule raises | Exception inside `sanitize`, `secrets`, `markup` or `values` | Fail closed, per stage (02 §20.1): the input is refused, the document quarantined, the tool string replaced, the answer replaced by the template `fail.output_guard`. Logged with the guard's name |
 | Model gateway unavailable during classification | `model.unavailable` | The rules' result is used; failing that, a unanimous similarity match; failing that, the request is refused as unsupported. Always with `degraded = true` (§3.5). |
 | Embedding profile unavailable | `model.unavailable` or `model.policy_violation` from `embed` | The example index is skipped: candidates come from the rules and a word-overlap filter; rebuilt after 60 seconds (§3.6) |
 | A `lookup` search fails, is denied or times out | Resolver returns `NotFound(failed)` | The user is asked for the value as if nothing matched; reason code `entity_lookup_failed`; the cause is never shown (§4.5) |
@@ -1443,11 +1743,15 @@ do. A weather answer, a KPI tile and an approval notice are templates.
 | A part of a compound request fails | Task `failed`, `optional` | That part reports the failure; the other parts are returned |
 | An agent repeats a call | Call key seen before (§8) | The duplicate is not executed; the run ends `no_progress` on the second |
 | Structured output invalid twice | Validation | `model.output_invalid`; never passed to execution |
-| Tool timeout or upstream 5xx | Gateway step 10 | Retry per the tool's policy; final state recorded accurately (scenario T10) |
+| Tool timeout or upstream 5xx on a read | Gateway step 10 | Retry per the tool's policy; final state recorded accurately (scenario T10) |
+| A write is sent and not answered | Gateway step 10; egress client; activity timeout | Recorded `unknown`. Replayed with the same key, or looked up, or — with neither — the workflow stops without undoing anything and a person is paged (§6.8, scenario T18). Never reported as a plain failure |
+| The requester does not confirm, or cancels | Sweeper; the confirmation endpoint or a typed reply | The workflow is cancelled with `confirmation.expired` or `confirmation.declined`; nothing was changed; approvers were never asked (§6.7) |
+| No approver is told | Notification rows `failed` or `skipped` | The inbox still lists the request; `aep_notifications_total{outcome="failed"}` alerts; the reminder and escalation are further attempts |
+| An agent proposes an action with an invented value | `validate_proposal` | The proposal is dropped and counted; the answer is returned without it (§8) |
 | Tool returns malformed output | Gateway step 11 | `tool.output_invalid`; the task fails; no fabricated success (scenario T11) |
 | Valkey unavailable | Connection error | Rate limiting fails open with a metric; caches miss |
 | Postgres unavailable | Connection error | `503`; readiness fails; inline executions fail; Temporal activities retry |
-| Worker crash mid-task | Temporal activity timeout | The core re-drives the task with the same idempotency key; the gateway dedupes a completed side effect |
+| Worker crash mid-task | Temporal activity timeout | A read is re-driven. A write is reported `tool.outcome_unknown`: an idempotent one is re-driven with the same key and the gateway dedupes a completed side effect; any other follows §6.8 |
 | `aep-api` crash during an inline execution | Janitor job finds `running` inline rows older than `2 × AEP_SYNC_TIMEOUT_S` | Marked `failed` with `internal.error`. Safe because inline executions are read-only. |
 | Registry changed mid-flight | Version pinned in the plan | Deprecated versions still run; retired or suspended → `capability.revoked` |
 | Budget exceeded | Core counters, gateway check | The current task fails with `budget.exhausted` and nothing further is released. The workflow fails — unless every failed task is optional, as in a compound request, where the remaining parts fail with that code and the request completes with the parts that were answered |

@@ -32,6 +32,9 @@ isolation, platform policy, audit or safety limits.
 - Lifecycle: `draft → validated → security_review → approved → active`, with separation of duties — the
   submitter cannot approve; activation needs evaluation gates to pass.
 - Activation makes a pack available; a tenant administrator must still enable it per tenant.
+  *Note, 2026-12-25:* [ADR-024](./ADR-024-identity-administration-isolation.md) makes enabling a pack for a
+  tenant the operator's act — it connects the tenant to the pack's systems of record — and leaves disabling
+  it, switching a capability off and suppressing a seeded binding to the tenant.
 - A kill switch suspends a pack or any item in it within seconds.
 
 ## Alternatives

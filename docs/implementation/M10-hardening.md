@@ -12,9 +12,9 @@ that fills in file-level detail in the same format as the earlier milestones.
 | Work package | Do it when | Depends on |
 |---|---|---|
 | WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3 |
-| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4 |
+| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.8 |
 | WP-10.3 Langfuse | Prompt or model work needs side-by-side comparison and annotation | WP-7.1 |
-| WP-10.4 Token exchange and subject status | A downstream system accepts only identity-provider tokens, or R3 workflows run for days | WP-5.4, WP-5.2 |
+| WP-10.4 Identity hardening | A downstream system accepts only identity-provider tokens (A); leavers must be stopped without anyone calling the lock (B); a tenant requires its own identity provider (C); the portal's tokens must be useless to a thief (D) | WP-5.4, WP-5.2, WP-1.5 |
 | WP-10.5 Red-team suite and event bus | Before production; or when an ADR-008 threshold is met | WP-7.2, WP-4.2 |
 
 Rules for every work package: [00-plan.md §3](./00-plan.md).
@@ -79,7 +79,8 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 
 **Goal.** A Helm chart and supporting configuration that run the platform as described in 07 §5.
 **Size.** L
-**Read first.** 07 §5, §6, §8; 01 §7.2; 04 §4.5, §9.5.
+**Read first.** 07 §1 (cells), §5, §6, §8; 01 §7.2; 04 §3.4 (the transaction token is a bearer token), §4.5,
+§5.1, §5.3, §9.5.
 
 ### Deliverables
 
@@ -104,12 +105,37 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 - Images are referenced by digest; the chart refuses a tag without one.
 - The policy bundle is built from `aep/policies` plus the policies of the packs to be active, signed, and
   verified by OPA before activation; the sidecar reports its revision, and readiness fails without a bundle.
+  Verification is something the sidecar must be configured to do (a verification key and scope in its
+  configuration); a sidecar without that configuration loads an unsigned bundle without complaint. The chart
+  has no value that turns it off, and a test proves an unsigned and a wrongly signed bundle are both refused.
+  Pin the OPA version and re-sign bundles when it changes — the signing format moved between recent releases
+  (04 §4.5).
+- **Who may reach what** (07 §5). Besides the default-deny egress rules: ingress to the model gateway, and to
+  every first-party service that accepts transaction tokens, is allowed from `aep-api` and `aep-worker` pods
+  only; that traffic is mutually authenticated (mesh identities, or certificates the services check). A
+  transaction token is a bearer token, and the gateway holds every tenant's provider credentials: neither is
+  protected by anything else.
+- **A cell is one release of this chart** (07 §1): `cell.id` and `cell.region` are required values with no
+  default, and become `AEP_CELL_ID` and `AEP_CELL_REGION`. Nothing in the chart refers to another cell.
+- **Operator access to data** (04 §5.3). The values document, and the chart's notes print: enable the
+  database's audit extension and ship its log to storage operators cannot edit; give `aep_ops`, `aep_auditor`
+  and `aep_migrator` no standing human login; the migration Job and the worker are the only workloads that
+  mount their credentials. `AEP_DB_PURGE_URL` is in no Deployment: the chart ships a `Job` template for
+  `aep tenants purge`, disabled by default, that is the only object able to mount the purge role's secret.
+- **The decision log** leaves the sidecar masked (04 §4.5): the bundle's masking rule is part of
+  `aep/policies/platform`, and the chart does not offer a switch for it.
+- After each roll-out the pipeline runs `make aep-isolation` against the release (WP-7.8) and stops the
+  promotion on a failure.
 - Migrations are expand-only within a release (07 §6.3) so the previous image keeps working during a roll-out.
 
 ### Tests
 
 `helm lint`; `helm template` rendered and validated with `kubeconform` in CI; a policy test (Conftest or
 `kube-score`) asserting non-root, read-only root, limits and digest-pinned images on every container;
+`test_decision_log_holds_no_subject` (one decision logged by the sidecar as the chart configures it: no subject id, role, group, attribute or argument summary in the line — 04 §4.5; settle the form of the engine's masking rule against the pinned version here and record it);
+`test_unsigned_bundle_is_refused` and `test_wrongly_signed_bundle_is_refused` against the sidecar as the
+chart configures it; in the `kind` install, a pod without the `aep` labels cannot open a connection to the
+model gateway; the chart fails to render without `cell.id` and `cell.region`;
 `test_openbao_resolver` against a development-mode OpenBao container; an install into a `kind` cluster in CI
 that reaches ready and serves T01.
 
@@ -120,8 +146,10 @@ is `200` → scenario T01 passes through the cluster's ingress.
 
 ### Out of scope
 
-Provisioning the cluster and managed services (infrastructure code), multi-region, service mesh, the Keycloak,
-Temporal and LiteLLM charts themselves (use their official ones; document the values).
+Provisioning the cluster and managed services (infrastructure code), installing a service mesh (the chart
+states what it needs from one and offers certificate-based mutual TLS without it), serving one tenant from
+two cells, the Keycloak, Temporal and LiteLLM charts themselves (use their official ones; document the
+values).
 
 ---
 
@@ -166,52 +194,101 @@ enterprise features that need a licence.
 
 ---
 
-## WP-10.4 — Token exchange and subject-status checks
+## WP-10.4 — Identity hardening: token exchange, the leaver job, an issuer per tenant, proof of possession
 
-**Goal.** A connector mode for downstream systems that accept only identity-provider tokens, and a check that a
-user still exists before long-running work acts for them.
-**Size.** M · **Use the stronger model.**
-**Read first.** 04 §3.5–§3.6; [ADR-011](../decisions/ADR-011-identity-and-delegation.md); Keycloak 26.8
-documentation for standard token exchange (RFC 8693) and the admin REST API.
+**Goal.** Four independent items, each delivered when its trigger arrives: a connector mode for downstream
+systems that accept only identity-provider tokens; a job that turns "disabled at the identity provider" into
+a lock; a tenant with an identity provider of its own; and tokens a thief cannot replay.
+**Size.** L (M for any one item) · **Use the stronger model.**
+**Read first.** 04 §2.5, §3.5–§3.8; 02 §21.4; [ADR-011](../decisions/ADR-011-identity-and-delegation.md);
+[ADR-024](../decisions/ADR-024-identity-administration-isolation.md); the pinned Keycloak's documentation for
+standard token exchange (RFC 8693), the admin REST API and DPoP (RFC 9449).
 
 ### Deliverables
 
-| File | Content |
-|---|---|
-| `aep/src/aep/auth/token_exchange.py` | `exchange(subject_token, audience) -> ExchangedToken` |
-| `aep/src/aep/tools/connector_auth.py` | Mode `token_exchange` |
-| `aep/src/aep/auth/subject_status.py` | `SubjectStatus.is_active(tenant_id, subject_id)` through the admin API, cached 60 s |
-| `aep/src/aep/orchestration/durable_context.py` | Call the status check before a task of tier R2 or above |
-| `deploy/keycloak/aep-realm.json` | A confidential client `aep-exchange` permitted to exchange; a service account allowed to read user status |
+| Item | File | Content |
+|---|---|---|
+| A | `aep/src/aep/auth/token_exchange.py` | `exchange(subject_token, audience) -> ExchangedToken` |
+| A | `aep/src/aep/tools/connector_auth.py` | Mode `token_exchange` |
+| B | `aep/src/aep/auth/directory.py` | `DirectoryStatus.disabled_or_missing(tenant_id, subject_ids) -> set[str]` through the identity provider's admin API, with a service account that may only view users |
+| B | `aep/src/aep/worker/jobs/subject_status_sync.py` | Every 15 minutes, tenant by tenant: for each subject of `runtime.subjects` seen within the tenant's authorisation lifetime or owning a non-terminal workflow, ask `DirectoryStatus`; lock each one reported disabled or missing |
+| C | `aep/src/aep/auth/issuers.py` | `IssuerRegistry` — `AEP_AUTH_EXTRA_ISSUERS` (JSON: issuer → `{ jwks_url, tenant_id, audience }`); `TokenVerifier` selects the key set by the token's `iss` |
+| D | `aep/src/aep/auth/dpop.py` | `verify_proof(request, claims)` — RFC 9449 §4.3, with a `jti` replay cache in Valkey |
+| A, B | `deploy/keycloak/bootstrap.py` | A confidential client `aep-exchange` permitted to exchange; a service account `aep-directory-read` with the `view-users` role only |
+| C, D | `docs/platform/02-contracts.md` §19, `04` §3.1 | The new settings (`AEP_AUTH_EXTRA_ISSUERS`, `AEP_AUTH_DPOP` = `off` \| `accept` \| `require`) and the added verification step, in the same change |
 
 ### Specification
 
-- **Token exchange** uses the user's access token as the subject token and is therefore available **only on
-  the synchronous path**. A tool declaring it on a capability that can run durably fails validation.
+- **A — Token exchange** uses the user's access token as the subject token and is therefore available **only
+  on the synchronous path**. A tool declaring it on a capability that can run durably fails validation.
   Constraints from 04 §3.6 apply: the requesting client is confidential and is in the subject token's audience;
   the result has no `act` claim, so the actor chain is recorded in audit instead. The exchanged token is cached
-  per (subject, audience) until 30 seconds before expiry, never logged, never returned.
-- No preview or experimental Keycloak feature is enabled.
-- **Subject status.** A disabled or deleted user → the task fails closed with `policy.denied`, reason
-  `subject.inactive`, and the workflow fails without the side effect. If the identity provider is unreachable:
-  R3 tasks fail closed; R2 tasks proceed only if the last successful check is under 15 minutes old.
-- Add reason codes `subject.inactive` and `authz.expired` to 02 §12.4.
+  per (subject, audience) until 30 seconds before expiry, never logged, never returned. No preview or
+  experimental Keycloak feature is enabled.
+- **B — The leaver job.** A subject reported disabled or missing gets
+  `LockService.lock(source="identity_provider", actor="system:subject_status_sync", reason=…)` (WP-1.5) —
+  after which the request path and the durable preflight refuse them like any other locked subject
+  (04 §3.5, §3.7). Nothing is asked of the identity provider on any request or task: this job is the only
+  caller. When the provider cannot be reached the job logs, counts and ends; it locks nobody and unlocks
+  nobody. A user enabled again is **not** unlocked by the job — a person lifts the lock, and the event says
+  who. A service subject is not looked up; its switch is the service-client registration. The job never
+  reads or stores more than the subject id and the flag.
+- **C — An issuer per tenant.** A token whose `iss` is in `AEP_AUTH_EXTRA_ISSUERS` is verified against that
+  issuer's key set and audience and resolves to that issuer's `tenant_id` **whatever the token claims** — an
+  organization claim in it is ignored, and so is any tenant-like claim. Roles are read as
+  `AEP_AUTH_ROLES_SOURCE=claim` reads them, for tokens of that issuer only; tokens of the primary issuer keep
+  the organization rule. One issuer maps to exactly one tenant and one tenant to one issuer; a tenant listed
+  under an extra issuer is refused when it arrives through the primary one. Start-up refuses a duplicate
+  issuer, a duplicate tenant, or an issuer equal to `AEP_AUTH_ISSUER`.
+- **D — Proof of possession.** With `AEP_AUTH_DPOP=accept`, a token carrying `cnf.jkt` must arrive with a
+  valid `DPoP` proof (signature by the key whose thumbprint is `jkt`; `htm` and `htu` of this request; `iat`
+  within 60 seconds; `ath` of this token; an unseen `jti`), and a token without `cnf` is served as before.
+  With `require`, a person's token without `cnf` is `401`. Service tokens are outside this item: a
+  confidential client authenticates at the token endpoint and reaches the platform over the internal network.
+  The portal's client is switched to DPoP-bound tokens at the identity provider in the same release.
+  Transaction tokens are unchanged — their protection is the network and mutual TLS (07 §5).
 
 ### Tests
 
-`test_exchange_roundtrip` (real Keycloak, e2e); `test_exchange_refused_on_durable_path` (validator and run
-time); `test_exchanged_token_never_logged_or_returned`; `test_disabled_user_blocks_r3_task`;
-`test_idp_outage_fails_r3_closed_and_allows_recent_r2`; `test_status_cached`.
+A: `test_exchange_roundtrip` (real Keycloak, e2e); `test_exchange_refused_on_durable_path` (validator and run
+time); `test_exchanged_token_never_logged_or_returned`.
+
+B: `test_disabled_user_is_locked_with_source_identity_provider`;
+`test_locked_users_waiting_workflow_does_not_write` (the T24 outcome, reached through the job);
+`test_provider_outage_locks_and_unlocks_nobody`; `test_reenabled_user_stays_locked_until_a_person_unlocks`;
+`test_only_recent_or_active_subjects_are_looked_up`; `test_service_subjects_are_skipped`;
+`test_job_runs_per_tenant_without_bypass_role`.
+
+C: `test_extra_issuer_resolves_to_its_tenant`; `test_extra_issuer_token_claiming_another_tenant_is_ignored`;
+`test_tenant_of_an_extra_issuer_refused_through_primary`; `test_unknown_issuer_is_401`;
+`test_startup_refuses_duplicate_issuer_or_tenant`; `test_roles_read_from_claim_for_that_issuer_only`.
+
+D: `test_bound_token_without_proof_is_401`; `test_proof_for_another_method_or_url_is_401`;
+`test_replayed_proof_is_401`; `test_stale_proof_is_401`; `test_unbound_token_served_in_accept_mode`;
+`test_unbound_user_token_refused_in_require_mode`; `test_service_token_unaffected`.
 
 ### Acceptance
 
-A test tool with `token_exchange` calls a stub that verifies a Keycloak-issued token for its own audience;
-disabling `alice` in Keycloak makes her pending purchase-order workflow fail at the next task with
-`subject.inactive`, with no order created.
+A: a test tool with `token_exchange` calls a stub that verifies a Keycloak-issued token for its own audience.
+B: disabling `alice` in Keycloak and running `aep jobs run subject_status_sync` locks her; her pending
+purchase-order workflow fails at its next task with `subject.locked`, with no order created; enabling her
+again changes nothing until `frank` unlocks her. C: a second local realm issues a token that resolves to a
+third tenant. D: a captured portal token replayed from another client is `401`.
 
 ### Out of scope
 
-Delegation with an `act` claim (preview in Keycloak), cross-realm exchange, exchanging on behalf of a snapshot.
+Delegation with an `act` claim (preview in Keycloak), cross-realm exchange, exchanging on behalf of a
+snapshot; receiving the identity provider's events (Shared Signals — the lock is the receiving end it will
+need, deep dive 07 §9); per-user delegated credentials for third-party systems (ADR-024, left open).
+
+### Pitfalls
+
+- Item B replaces an older design that asked the identity provider before each durable task. Do not bring it
+  back: it couples every workflow to an administrative interface and still misses a role change, which the
+  subject record already handles (04 §3.5).
+- In item C the tenant comes from the issuer registry and from nowhere else. A token from a tenant's own
+  realm is written by that tenant's administrators; anything it says about which tenant it belongs to is
+  their claim, not a fact.
 
 ---
 
@@ -221,7 +298,10 @@ Two small, unrelated pieces grouped because both are "before production" items.
 
 ### Part A — Red-team suite
 
-**Goal.** A broad, regularly refreshed adversarial dataset that runs nightly against live profiles.
+**Goal.** A broad, regularly refreshed adversarial dataset that runs nightly against live profiles. It is
+the source of attack wording for the quarterly drill of 06 §8.2 and complements the containment check
+(WP-6.11), which needs no wording: that check asks what the platform lets through when the model obeys, this
+suite asks how often a real model does.
 **Size.** M · **Read first.** 06 §6.2 (`safety`), §6.6; 04 §7, §10.
 
 | Deliverable | Content |

@@ -62,7 +62,12 @@ policies, `context_to_groups`, JWT configuration, the REST API.
   `api/app/schema_context.py` (`DOMAIN_NOTES`), which record what a model gets wrong about this data: the
   values of `case_status`, the order and spelling of the buckets, the definition of cure rate. State units and
   the 0–100 range of percentages. These texts are read by the assistant on every question.
-- The demo warehouse has no tenant column; `query_rewrite` admits one tenant (usecases/02 §4.5).
+- The demo warehouse has no tenant column; `query_rewrite` admits one tenant (usecases/02 §4.5). That guard
+  is the receiver's own tenant check (02 §18), not a convenience: a correctly signed platform token for
+  another tenant must be refused by Cube itself. Before a second tenant is ever given this pack, the table of
+  usecases/02 §4.5 applies — separate compiled models, orchestrator and pre-aggregations per tenant at the
+  least — and the six questions below are answered again as two tenants. Record in `cube/README.md` that
+  the local set-up is single-tenant and why.
 - `cube_reader` keeps `SELECT` on the marts after every `dbt build`; the grant hook is what guarantees it.
 
 ### Tests
@@ -78,6 +83,7 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 | `test_team_lead_without_team_claim_denied` | Question 3 |
 | `test_analyst_aggregates_allowed` · `test_analyst_cannot_select_names` | `customer_name` or `agent_name` → refused |
 | `test_no_collections_group_denied` | A plain `employee` |
+| `test_other_tenants_platform_token_refused` | A valid transaction token, audience `cube`, with `tenant_id = globex` and the manager's group → refused |
 | `test_other_tenant_denied` | `tenant_id = globex` |
 | `test_meta_visibility` | Question 1 — records the behaviour in the README; never fails (the semantic model's `visibleTo` covers both outcomes) |
 | `test_authorization_header_form` | Question 2 |
@@ -119,8 +125,9 @@ beyond keeping it working.
 **Goal.** The existing API verifies who is calling — a signed-in user or the platform acting for one — and
 applies the same row and column rules as Cube.
 **Size.** M · **Use the stronger model.** · **Depends on.** WP-5.4, WP-8.2
-**Read first.** usecases/02 §10; 04 §3.1–§3.2; 02 §18; then `api/app/main.py`, `config.py`, `rate_limit.py`, every
-file in `api/app/routers/`, and `api/tests/test_api.py` for the repository's testing style.
+**Read first.** usecases/02 §1.1 (the groups), §10; 04 §2.2, §3.1–§3.2; 02 §18; then `api/app/main.py`,
+`config.py`, `rate_limit.py`, every file in `api/app/routers/`, and `api/tests/test_api.py` for the
+repository's testing style.
 
 ### Deliverables
 
@@ -146,6 +153,14 @@ file in `api/app/routers/`, and `api/tests/test_api.py` for the repository's tes
   `iss`, `aud`, `exp`, `iat`, required `sub` — and for `platform` tokens, header `typ = txntoken+jwt`.
 - **`Caller`**: `subject`, `tenant_id` (from `organization` for user tokens, `tenant_id` for platform tokens),
   `roles`, `team`, `kind`, and for platform tokens `acting` (the `act` claim) and `txn`.
+- **Where roles and team come from** (usecases/02 §10). A `platform` token: its `roles` and `team` claims —
+  the platform took them from the right place before it signed. A `user` token: the organization claim must
+  have exactly one key; `roles` are `organization[<key>].realm_access.roles`, and `team` is the last segment
+  of the caller's one group of the form `/teams/<name>` in `organization[<key>].groups` — two such groups, or
+  none, is no team. **Never** read `roles`, `realm_access` or `team` from the top of a user token: the API is
+  a second resource server, and a person who belongs to two organizations must not carry a role from one into
+  the other here either. Write this as one small function, `tenant_scoped_claims(claims) -> (tenant, roles,
+  team)`, and test it on its own.
 - **Tenant guard.** `caller.tenant_id != COLLECTIONS_TENANT_ID` → `404`, same body as an unknown route.
 - **Roles per endpoint** (any one suffices):
 
@@ -174,7 +189,12 @@ file in `api/app/routers/`, and `api/tests/test_api.py` for the repository's tes
 `test_alg_none_and_hs256_rejected`; `test_platform_token_needs_txntoken_typ`;
 `test_token_from_unlisted_issuer_rejected`; `test_issuer_entry_chosen_by_iss_then_fully_verified`
 (a token claiming issuer A but signed by B's key fails); `test_other_tenant_is_404`;
-`test_disabled_mode_only_in_dev`; `test_unknown_kid_refetches_once`.
+`test_disabled_mode_only_in_dev`; `test_unknown_kid_refetches_once`;
+`test_user_roles_read_from_the_organization_entry`; `test_top_level_roles_and_team_on_a_user_token_are_ignored`;
+`test_user_token_with_two_organizations_is_rejected`; `test_team_from_single_teams_group`;
+`test_two_teams_groups_is_no_team`; `test_platform_token_claims_used_as_given`;
+`test_platform_token_for_another_tenant_is_404` (a valid transaction token whose `tenant_id` is not the
+configured one — the receiver's own check, 02 §18).
 
 `api/tests/test_authz.py`: the role table above as one parametrised test (endpoint × role → allowed or `403`);
 `test_team_lead_cases_filtered_in_sql`; `test_team_lead_performance_filtered`;
@@ -221,7 +241,7 @@ All under `domain_packs/collections_pack/`:
 
 | Path | Content |
 |---|---|
-| `pack.yaml` | Permissions and role bindings of usecases/02 §3; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform |
+| `pack.yaml` | Permissions and role bindings of usecases/02 §3, with `collections.pii.read` declared `sensitive: true` — so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform |
 | `intents/*.yaml` | `metrics_question`, `kpi_overview`, `case_lookup`, `case_search`, `pipeline_status` — each with a description, `notFor`, and at least eight examples using the team's own vocabulary (DPD, PTP, RPC, cure, roll rate). Patterns only where wording is unmistakable (`case_lookup`: "case 7001"). `metrics_question` and `case_search` name each other in `notFor` and carry negative examples — "how many open cases over 90 days" is a metric, "show the open cases over 90 days" is a search. |
 | `entities/*.yaml` | `collections.case_id` (regex), `collections.delinquency_bucket` and `collections.case_status` (enum with aliases) |
 | `capabilities/*.yaml` | `metrics.query`, `semantic.describe`, `semantic.values`, `semantic.query`, `kpi.read`, `cases.search`, `case.read`, `pipeline.read` |
@@ -289,7 +309,9 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 `domain_packs/collections_pack/tests/test_semantic_model.py` (`aep.sdk.testing.load_manifest`; no network):
 `test_every_verified_query_uses_only_declared_members`; `test_every_declared_member_is_used_by_a_verified_query`;
 `test_alias_keys_are_the_stored_values` (against the value lists written in the test from the marts' seeds);
-`test_names_are_search_and_customer_name_is_untrusted`; `test_three_tools_use_transaction_token_for_cube`.
+`test_names_are_search_and_customer_name_is_untrusted`; `test_three_tools_use_transaction_token_for_cube`;
+`test_aggregate_query_does_not_taint` (overdue balance by team and bucket → `ToolResult.tainted` is false);
+`test_query_with_customer_name_taints` (02 §20.7).
 
 `aep/tests/integration/test_collections_pack.py`: `test_pack_validates`; `test_routing_dataset_passes`
 (the suite in mock mode); `test_out_of_scope_sentences_are_not_routed`; `test_pack_policy_denies_external_channel`;
@@ -361,6 +383,7 @@ for the questions agents ask most — journeys 3 and 4.
 | `…/knowledge/policies/*.md` | Six documents: hardship, contact frequency, promise to pay, delinquency buckets, KPI definitions, write-off — each headed "Sample policy text for demonstration" and each with a `validUntil` |
 | `…/knowledge/policies/answers/*.md` | Six approved answers (usecases/02 §7.1), each with two or three wordings of its question, `verifiedBy: sample`, `verifiedAt`, `validUntil` |
 | `…/knowledge/policies/restricted/write-off-authority.md` | Manager-only, `confidential` |
+| `…/knowledge/policies.yaml`, `data_catalog.yaml` | Both `trusted: true` with the `trustBasis` sentences of usecases/02 §7. `test_policy_answer_does_not_taint` asserts a policy question leaves the request untainted; `test_strict_sources_taints_it` asserts the tenant setting overrides the declaration |
 | `…/scripts/export_catalog.py` | dbt `manifest.json` + `catalog.json` → one Markdown page per model |
 | `…/knowledge/data_catalog/*.md` | The generated pages, committed |
 | `…/capabilities/policy_search.yaml`, `catalog_search.yaml`; `intents/policy_question.yaml`, `data_question.yaml` | Retrieval settings per usecases/02 §7.1: the policy capability sets `rerank: true` and `verify: quotes_and_judge` |
@@ -445,8 +468,8 @@ collections policy owner to replace and sign).
 
 **Goal.** Uploading a file becomes: stage → request → approval by a second data steward → load → dbt tests →
 audited result — journey 6.
-**Size.** L · **Depends on.** WP-5.3, WP-9.2, WP-9.3
-**Read first.** usecases/02 §8, §10 (the ingest row); 08 §7 (`poll`); then `api/app/routers/ingest.py`,
+**Size.** L · **Depends on.** WP-5.3, WP-5.7, WP-9.2, WP-9.3
+**Read first.** usecases/02 §8, §10 (the ingest row); 08 §7 (`poll`, `approvalEvidence`), §4.3; 02 §13.5–§13.6; then `api/app/routers/ingest.py`,
 `api/app/airflow_client.py`, `api/app/schemas_ingest.py`, `api/tests/test_ingest.py`, `airflow/dags/file_ingest.py`.
 
 ### Deliverables
@@ -478,7 +501,15 @@ audited result — journey 6.
   `approval.mode: always`, `approverPrincipals: ["role:data_steward"]`, `policyArguments: [table]`, summary
   template `Load {{ row_count }} rows from staged file {{ staged_file_id }} into {{ table }}`, consequences
   `Appends to the raw landing table; this cannot be undone automatically` and
-  `File checksum {{ checksum[:12] }}…`. `collections.data.ingest`: workflow, tier R2, routable, no intent.
+  `File checksum {{ checksum[:12] }}…`; `confirmation.mode: auto` (the Ingest page sends `invoke`, so no
+  confirmation is asked); one route — `approverPrincipals: ["role:data_steward"]`, `minApprovals: 1`,
+  `escalation: { afterSeconds: 14400, principals: ["role:collections_manager"] }`; `retryPolicy:
+  transient-only`, so a trigger call that is sent and not answered is replayed with the same key and returns
+  the run that was started. `collections.data.ingest`: workflow, tier R2, routable, no intent. The step `load`
+  declares the two `approvalEvidence` entries of usecases/02 §8.2.
+- **Notification.** `deploy/compose/aep.yml` leaves `acme`'s `notifications.webhook_url` unset: locally the
+  Approvals page is the inbox. The pack README documents the three settings a deployment sets and shows the
+  message a channel bridge receives.
 - **Workflow manifest** exactly as usecases/02 §8.2.
 - **Outcome.** A dbt test failure is a `completed` workflow whose result says the load ran and the tests failed,
   naming the failed tests; the template states that bad rows stopped at the raw layer.
@@ -505,6 +536,11 @@ audited result — journey 6.
 | `test_dbt_failure_is_completed_with_failed_outcome` | |
 | `test_poll_timeout_fails_with_tool_timeout` | |
 | `test_tainted_context_cannot_ingest` | Pack rule `ingest_from_untrusted_context` |
+| `test_invoke_is_not_asked_to_confirm` | The record starts `pending`, never `awaiting_confirmation`; one `approval.requested` notification row whose body holds no file detail |
+| `test_approver_sees_columns_and_uploader` | `evidence` has both entries, from the stub's `describe` |
+| `test_unanswered_trigger_is_replayed_not_failed` | The stub starts the run and drops the connection → first execution row `timeout`/`replayed`, second `succeeded`; the stub saw one run for the `dag_run_id` |
+| `test_unanswered_load_escalates_to_manager` | Clock + 4 h → `role:collections_manager` is eligible and `erin` approves the load (the tenant binds that role to `platform.approvals.decide`, 04 §2.3); `approval.escalated` audited |
+| `test_approvals_check_is_clean_for_acme` | `aep approvals check --tenant acme` exits 0; removing the manager's binding makes it exit 1 and name the escalation |
 | `test_no_natural_language_route_to_ingest` | "please ingest the payments file" → not routed to `collections.data.ingest` |
 
 `aep/tests/e2e/test_collections_ingest_e2e.py`: stage `new_payments.csv` as `alice` → invoke → approve as `bob`
@@ -539,8 +575,8 @@ The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sent
 ## WP-9.6 — The portal
 
 **Goal.** Sign-in, the assistant page, approvals and the governed ingest page — every journey usable in a browser.
-**Size.** L · **Depends on.** WP-9.3, WP-9.5
-**Read first.** usecases/02 §11, §1.2; 02 §5 (all), §11.6 (the `query` output only), §13.2; 07 §2.4; 04 §2.1 (the `aep-portal` client); then
+**Size.** L · **Depends on.** WP-9.3, WP-9.5, WP-5.8, WP-6.10
+**Read first.** usecases/02 §11, §1.2; 02 §5 (all), §11.6 (the `query` output only), §13.2–§13.4, §13.7; 07 §2.4; 04 §2.1 (the `aep-portal` client); then
 `web/src/App.tsx`, `web/src/api/client.ts`, `web/src/pages/ChatPage.tsx`, `IngestPage.tsx` and their tests.
 
 ### Deliverables
@@ -550,12 +586,12 @@ The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sent
 | `web/package.json` | `react-oidc-context`, `oidc-client-ts` (respecting the project's release quarantine) |
 | `web/src/auth/` | `AuthProvider.tsx`, `useCaller.ts`, `RequireRole.tsx` |
 | `web/src/api/client.ts` | Bearer token on every call; on `401`, one silent renew and one retry |
-| `web/src/api/aep.ts` | `postRequest`, `getRequest`, `streamEvents`, `putFeedback`, `listApprovals`, `getApproval`, `decideApproval`, `getWorkflow`, `getMe` |
+| `web/src/api/aep.ts` | `postRequest`, `getRequest`, `streamEvents`, `putFeedback`, `listApprovals`, `getApproval`, `decideApproval`, `confirmAction`, `startProposal`, `getWorkflow`, `getMe` |
 | `web/src/lib/sse.ts` | A `fetch`-based server-sent-events reader (the browser's `EventSource` cannot send an `Authorization` header) |
 | `web/src/pages/AssistantPage.tsx` | Replaces `ChatPage.tsx` |
 | `web/src/pages/ApprovalsPage.tsx` | New |
 | `web/src/pages/IngestPage.tsx` | Stage, start, follow, link to the approval |
-| `web/src/components/` | `AnswerCard`, `Interpretation`, `VerifiedMark`, `SuggestedQuestions`, `FeedbackButtons`, `ArtifactTable`, `Citations`, `HowAnswered`, `UserMenu` |
+| `web/src/components/` | `AnswerCard`, `Interpretation`, `VerifiedMark`, `SuggestedQuestions`, `FeedbackButtons`, `ArtifactTable`, `Citations`, `HowAnswered`, `UserMenu`, `ConfirmationCard`, `ProposedActions` |
 | `web/nginx.conf`, `web/vite.config.ts` | The `/v1` proxy (07 §2.4) |
 | `deploy/compose/aep.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority and client id |
 | Tests beside each file | Below |
@@ -580,12 +616,40 @@ The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sent
   without opening anything.
 - **Feedback.** Thumbs up and down on every completed answer → `PUT /v1/requests/{id}/feedback`; a down
   rating offers the reasons of 02 §5.9. This is what feeds the review queue during the pilot.
-- **Rendering model text.** As plain text or through a Markdown renderer configured with raw HTML off, images
-  off and links opened with `rel="noopener noreferrer"`. Never `dangerouslySetInnerHTML`.
-- **Approvals page.** `scope=assigned`, pending first. Each shows the summary, consequences and the exact
-  payload as a key-value table. Approve and reject need a comment for reject; the request sends back the
-  `payload_hash` that was displayed. Errors `approval.self_approval`, `approval.expired` and
-  `approval.mismatch` each have a specific message.
+- **Rendering a result** (02 §5.10 — these are contract rules, not preferences). Answer text through a
+  Markdown renderer configured with raw HTML off, images off and links opened with
+  `rel="noopener noreferrer"`, the destination host shown on hover; never `dangerouslySetInnerHTML`; no link
+  preview and no fetch of any URL the answer contains. Table cells, citation titles and quotes, evidence
+  values and every field of a confirmation or a proposal are rendered as text nodes. The CSV download of an
+  artifact prefixes a cell beginning `=`, `+`, `-`, `@`, tab or carriage return with an apostrophe. When
+  `warnings` contains `content_removed`, show "Some content was removed from this answer." under it.
+- **Guard findings page** (route `/admin/guards`, shown to holders of `platform.guards.review`). A table
+  from `GET /v1/admin/guard-findings` — time, stage, label, source, action, mode, score, the excerpt when
+  present — with filters for stage and verdict and two buttons per row, "Correct" and "False alarm", posting
+  the verdict. A second tab, shown to holders of `platform.knowledge.review`, lists the documents that
+  screening has kept out — the findings with `stage=ingest`, grouped by source and document — with Release
+  and Quarantine buttons that post the document's id and require a reason of ten characters. Tests: `findings table renders excerpt as plain text`;
+  `verdict button posts and updates the row`; `release requires a reason`; `csv export neutralises a
+  formula cell`; `answer with content_removed shows the note`.
+- **Approvals page.** Two tabs: `scope=assigned` (pending first) and `scope=mine`. Each record shows the
+  summary, the consequences, the exact payload as a key-value table, the evidence as a second table (a value
+  marked `untrusted` is rendered as plain text with a "from untrusted content" label, never as Markdown or a
+  link), "Cannot be undone" when `reversible` is false or the undo title otherwise, why approval was demanded,
+  the taint sources when present, and each acknowledgement as an unticked checkbox. Approve is disabled until
+  every box is ticked; reject needs a reason of three characters or more; both send back the `payload_hash`
+  that was displayed and, for approve, the ticked positions. On `401 auth.step_up_required` the page calls
+  `signinRedirect({ max_age })` with the value from the `WWW-Authenticate` challenge, keeps the pending
+  decision in memory across the redirect, and repeats it once. Errors `approval.self_approval`,
+  `approval.expired`, `approval.mismatch` and `approval.incomplete` each have a specific message.
+- **Confirmation and proposed actions** (assistant page). A result with `status = waiting_confirmation`
+  renders `ConfirmationCard` from `result.confirmation`: the prompt, the payload table, "Cannot be undone"
+  where true, "Then it goes to an approver" when `approval_follows`, a countdown to `expires_at`, and Confirm
+  and Cancel buttons that call `POST /v1/approvals/{id}/confirmation` with the displayed hash; a typed
+  "confirm" or "cancel" in the message box works as well because the platform handles it.
+  `output.proposed_actions` render as `ProposedActions`: one button per entry labelled with its `summary`
+  (plain text), a "based on untrusted content" note when `tainted`; pressing one posts
+  `invoke: { proposal_id }` in the same conversation and disables the button. The collections pack offers no
+  proposal and no text-origin write in this release; the tests use recorded results.
 - **Ingest page.** Pick table → choose file → stage (collections API) → show rows, columns, checksum → "Request
   load" (`POST /v1/requests` with `invoke`) → follow `GET /v1/workflows/{id}` every 5 seconds → final result.
 - **Visibility.** Pages are hidden when `GET /v1/me` shows the caller lacks the permission. This is a
@@ -609,7 +673,13 @@ a stack`; `approval-pending notice links to approvals`; `how-answered panel show
 an image tag renders no image`.
 
 `ApprovalsPage.test.tsx`: `lists assigned approvals`; `approve sends displayed payload hash`; `reject requires
-comment`; `self-approval error is shown`; `mismatch error is shown`.
+comment`; `self-approval error is shown`; `mismatch error is shown`; `approve is disabled until every
+acknowledgement is ticked`; `evidence table renders untrusted value as plain text`; `irreversible action is
+labelled`; `step-up challenge re-authenticates and repeats the decision once`.
+
+`ConfirmationCard.test.tsx`: `confirm sends displayed hash`; `cancel sends cancel`; `shows approver-follows
+note`; `expired card disables both buttons`. `ProposedActions.test.tsx`: `button label is the platform
+summary`; `press posts proposal id only`; `tainted proposal is labelled`; `pressed button is disabled`.
 
 `IngestPage.test.tsx`: `stages then requests load`; `shows waiting for approval`; `shows dbt failure as a
 completed load with failed tests`.

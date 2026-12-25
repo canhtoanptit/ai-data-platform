@@ -26,6 +26,14 @@ A **shared database, shared schema ("pool") model** with isolation enforced inde
 A tenant that needs stronger separation gets a **silo**: its own database, model deployment or data source,
 selected by tenant in configuration. No code changes — every interface already carries the tenant.
 
+*Note, 2026-12-25.* [ADR-024](./ADR-024-identity-administration-isolation.md) withdraws the paragraph above:
+no part of the design routed a tenant to its own database by configuration, and a database alone would not
+separate the workers, the gateway, the cache or the signing key. Stronger separation, and a region, is a
+**cell** — one complete deployment — and a tenant lives in one. ADR-024 also adds what this record lacked:
+the separation is audited from the database's catalogue and attempted between two canary tenants every day,
+cached values carry their owner, operators administer tenants without reading them, and a tenant has a
+defined life from provisioning to a purge with a report.
+
 ## Alternatives
 
 | Option | Why not as the default |
@@ -49,6 +57,6 @@ separately (S04, S05, T13). The bypass role is the main residual risk; its calle
 
 ## Revisit when
 
-- A tenant has a contractual or regulatory requirement for physical separation (use the silo option).
+- A tenant has a contractual or regulatory requirement for physical separation (a cell of its own — ADR-024).
 - One tenant's volume dominates and needs its own partitions or instance.
 - Tenant count makes per-tenant metric labels or the shared connection pool impractical.

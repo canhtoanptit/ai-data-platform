@@ -572,9 +572,10 @@ agent and one authored workflow, and the report in §3.17 is what would show a r
 
 ## 9. Left open
 
-- **A write as the last step of a model-written plan.** Excluded here. To be examined with approvals and
-  governed writes, where confirmation of the whole plan by the user can be designed alongside approval of the
-  payload.
+- **A write as the last step of a model-written plan.** Excluded here. Examined on 2026-12-15 with approvals
+  and governed writes ([deep dive 05 §3.12](./05-governed-actions.md), ADR-022): it stays excluded. An agent
+  may return a *proposed action*, which its user starts as a governed request of their own; no plan is
+  confirmed as a whole.
 - **Replanning after a failure**, using error codes only. Not built; wait for failures it would fix.
 - **A part that depends on the previous one, run automatically.** Possible where the first part's capability
   has a typed output and the second has a matching input. Not built; the follow-up is the safer default.

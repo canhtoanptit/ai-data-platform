@@ -32,7 +32,7 @@ runs a pipeline whose stages are ports.
 | `aep/src/aep/api/routers/requests.py` | `POST /v1/requests`, `GET /v1/requests/{id}` |
 | `aep/src/aep/api/routers/conversations.py` | The five endpoints of 02 §5.5 |
 | `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter |
-| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key |
+| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key; `TenantCache.get(tenant_id, namespace, *parts)` / `.set(..., value, ttl)` — the only way to read or write a cached value. A value is stored as `{"t": tenant_id, "v": value}`; `get` returns a miss, and increments `aep_cache_tenant_mismatch_total{namespace}`, when the stored `t` is not the tenant the key was built for (04 §5). Counters and rate-limit buckets, which hold no tenant data, use `key` with the raw client. Unit tests: `test_roundtrip`; `test_value_with_another_tenant_is_a_miss_and_counted` (scenario S74 — plant `{"t": "globex", …}` under an `acme` key); `test_unreadable_value_is_a_miss`; `test_no_other_module_calls_the_client_get_or_set` (an import-and-AST check over `aep/src`) |
 | `aep/src/aep/common/budget.py` | `BudgetTracker` (per-request counters for model calls, tool calls, tokens, cost), `budget_scope(budget)` context manager, `current_budget()` accessor |
 | `aep/src/aep/common/text.py` | Add `normalise_input(text)` — NFKC, strip control and zero-width characters, collapse whitespace (the file exists from WP-1.2, which put `fold` there) |
 | `aep/src/aep/common/i18n.py` | `resolve_locale(...)`, `resolve_timezone(...)`, `t(key, locale, **vars)` reading `aep/src/aep/locales/<locale>.yaml` and falling back to `en` — the only file that ships |
@@ -45,7 +45,18 @@ runs a pipeline whose stages are ports.
 
 ### Specification notes
 
-- Follow the ten steps of 05 §2.2 in order.
+- Follow the ten steps of 05 §2.2 in order. Two of them depend on things built in milestone 5, so this work
+  package defines the ports and wires fail-closed placeholders. The ports go in `aep/src/aep/common/ports.py`,
+  not in `runtime` — they are implemented later by `aep.approvals`, a lower layer that may not import
+  `runtime`: `ConfirmationReplies.pending_for(tenant_id, conversation_id, subject_id) -> None` always (step 6
+  then never fires), and `ProposalStore.consume(...)`, which raises `resource.not_found` — so
+  `invoke.proposal_id` is accepted by the schema and answers `404` until WP-5.8 supplies the store.
+- **Origin.** `build_request_context` sets `ctx.origin` exactly as 02 §3.3 (`service` for a service principal;
+  else `proposal`, `invoke` or `text` from the body) and `ctx.confirm_requested` from `options.confirm`, and
+  the repository stores `requests.origin`, `requests.confirm_requested` and `requests.initial_taint` (the
+  taint the context starts with — empty here; a proposal sets it in WP-5.8). The durable engine reads all
+  three back (WP-5.2), so they must be on the row before any workflow starts. `RequestBody` rejects (`422 request.invalid`) an `invoke` that has
+  both `proposal_id` and either of `capability_id` and `arguments`, or neither form.
 - `RequestService` composes four ports. In this work package the container wires **null implementations**:
   `NullRouter` returns `refuse_or_escalate` with `capability.not_found` and reason `unknown_intent` for every
   request. That is the truthful behaviour of a platform with no routing yet, and it lets the whole HTTP path,

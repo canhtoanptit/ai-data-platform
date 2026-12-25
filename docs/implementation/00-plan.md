@@ -1,7 +1,7 @@
 # Implementation Plan
 
 How the design in [`docs/platform`](../platform/01-architecture.md) and [`docs/usecases`](../usecases/02-collections-pack.md)
-gets built: eleven milestones, fifty work packages, each sized for one implementing agent in one session.
+gets built: eleven milestones, sixty-two work packages, each sized for one implementing agent in one session.
 
 **If you are an implementing agent, read §3 and §4 of this file before anything else.**
 
@@ -12,16 +12,16 @@ gets built: eleven milestones, fifty work packages, each sized for one implement
 | Milestone | Outcome | Work packages | File |
 |---|---|---|---|
 | **M0** Foundation | The project builds, tests and starts locally with every subsystem healthy | WP-0.1 – 0.3 | [M0](./M0-foundation.md) |
-| **M1** Identity, registry, contracts | A signed-in tenant discovers only its own enabled capabilities; a sample tool is registered from a manifest | WP-1.1 – 1.4 | [M1](./M1-identity-registry.md) |
+| **M1** Identity, registry, contracts | A signed-in tenant discovers only its own enabled capabilities, with roles that count only in the tenant that granted them; a sample tool is registered from a manifest; a tenant's administrators grant, hold, switch and lock within a ceiling | WP-1.1 – 1.5 | [M1](./M1-identity-registry.md) |
 | **M2** Understanding and routing | Requests are classified and routed to the right execution mode; clarification works | WP-2.1 – 2.4 | [M2](./M2-understanding-routing.md) |
 | **M3** Tools, policy, audit | Policy-enforced tool execution end to end; the weather request answers | WP-3.1 – 3.3 | [M3](./M3-tools-policy-audit.md) |
 | **M4** Planning, orchestration, agents | Validated multi-step plans run in dependency order with concurrency; bounded agents; a message holding several requests is answered part by part | WP-4.1 – 4.5 | [M4](./M4-planning-orchestration-agents.md) |
-| **M5** Durable workflows and approvals | Writes pause for payload-bound approval and survive restarts | WP-5.1 – 5.4 | [M5](./M5-durable-approvals.md) |
-| **M6** Knowledge, analytics, memory, guardrails | ACL-filtered retrieval with quote-verified answers, from pack files or pushed documents with synchronised permissions; governed metric questions through the semantic layer; retention; injection defences | WP-6.1 – 6.7 | [M6](./M6-knowledge-memory-guardrails.md) |
-| **M7** Observability, evaluation, operations | One trace per request; evaluation gates in CI; budgets; kill switch; feedback and the review loop | WP-7.1 – 7.5 | [M7](./M7-observability-evaluation-ops.md) |
-| **M8** Domain-pack enablement | Signed packs installed with no core change; all seventeen scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
+| **M5** Durable workflows and approvals | Writes are confirmed by their requester, pause for payload-bound approval by the right people and survive restarts; an unanswered write is settled, never reported as failed; agents propose and cannot act | WP-5.1 – 5.8 | [M5](./M5-durable-approvals.md) |
+| **M6** Knowledge, analytics, memory, guardrails | ACL-filtered retrieval with quote-verified answers, from pack files or pushed documents with synchronised permissions; governed metric questions through the semantic layer; retention; untrusted content cleaned, contained and kept off the screen, checked for every pack with a hostile model | WP-6.1 – 6.11 | [M6](./M6-knowledge-memory-guardrails.md) |
+| **M7** Observability, evaluation, operations | One trace per request; evaluation gates in CI; budgets; kill switch; feedback and the review loop; who can do what is reported and a policy change replayed; a tenant is provisioned and removed by procedure; the separation of tenants is checked on the running system | WP-7.1 – 7.8 | [M7](./M7-observability-evaluation-ops.md) |
+| **M8** Domain-pack enablement | Signed packs installed with no core change; all twenty-four scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
 | **M9** Use case: collections | The existing data platform becomes a governed assistant | WP-9.1 – 9.7 | [M9](./M9-collections-usecase.md) |
-| **M10** Enterprise hardening | Northbound MCP, Kubernetes, Langfuse, token exchange, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
+| **M10** Enterprise hardening | Northbound MCP, Kubernetes, Langfuse, identity hardening, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
 
 The specification's "initial build scope" (§20) is complete at the end of **M4** plus WP-6.1 and WP-6.2.
 The platform's definition of done (§22) is met at the end of **M8**. M9 is the first business value.
@@ -36,6 +36,13 @@ flowchart LR
     W11 --> W13[1.3 registry]
     W12 --> W13
     W13 --> W14[1.4 tool SDK]
+    W13 --> W15[1.5 administration]
+    W15 --> W31
+    W15 --> W52
+    W15 --> W74
+    W15 --> W76
+    W15 --> W77
+    W15 --> W104
     W14 --> W21[2.1 ingress]
     W21 --> W22[2.2 model gateway]
     W21 --> W31[3.1 policy]
@@ -57,6 +64,19 @@ flowchart LR
     W42 --> W51[5.1 approvals]
     W51 --> W52[5.2 Temporal engine]
     W52 --> W53[5.3 workflows]
+    W53 --> W55[5.5 requester confirmation]
+    W53 --> W56[5.6 unknown outcomes]
+    W55 --> W57[5.7 notifications + report]
+    W55 --> W58[5.8 proposed actions]
+    W45 --> W58
+    W56 --> W71
+    W57 --> W71
+    W58 --> W71
+    W56 --> W74
+    W56 --> W82
+    W58 --> W82
+    W57 --> W95
+    W58 --> W96
     W32 --> W54[5.4 transaction tokens]
     W33 --> W61[6.1 knowledge store]
     W61 --> W62[6.2 retrieval answers]
@@ -70,6 +90,24 @@ flowchart LR
     W65 --> W66
     W61 --> W67[6.7 knowledge from source systems]
     W31 --> W67
+    W64 --> W68[6.8 output: markup, links, values]
+    W58 --> W68
+    W64 --> W69[6.9 containment: outside hosts, bounded outputs]
+    W58 --> W69
+    W63 --> W69
+    W64 --> W610[6.10 detector, review, screening decisions]
+    W66 --> W610
+    W67 --> W610
+    W63 --> W610
+    W68 --> W611[6.11 containment check]
+    W69 --> W611
+    W610 --> W611
+    W72 --> W611
+    W74 --> W611
+    W68 --> W82
+    W69 --> W82
+    W611 --> W82
+    W610 --> W96
     W65 --> W71
     W67 --> W71
     W66 --> W72
@@ -84,6 +122,22 @@ flowchart LR
     W71 --> W73[7.3 cost controls]
     W53 --> W74[7.4 operations]
     W72 --> W75[7.5 feedback + review loop]
+    W31 --> W76[7.6 access evidence]
+    W74 --> W76
+    W52 --> W77[7.7 tenant lifecycle]
+    W73 --> W77
+    W74 --> W77
+    W78 --> W77
+    W21 --> W78[7.8 isolation check]
+    W61 --> W78
+    W67 --> W78
+    W78 --> W102
+    W72 --> W78
+    W73 --> W78
+    W74 --> W78
+    W76 --> W82
+    W77 --> W82
+    W78 --> W82
     W63 --> W75
     W75 --> W82
     W75 --> W97
@@ -112,7 +166,7 @@ flowchart LR
     W83 --> W101[10.1 northbound MCP]
     W74 --> W102[10.2 Kubernetes]
     W71 --> W103[10.3 Langfuse]
-    W54 --> W104[10.4 token exchange]
+    W54 --> W104[10.4 identity hardening]
     W52 --> W104
     W72 --> W105[10.5 red team + event bus]
     W42 --> W105
@@ -124,7 +178,11 @@ Rules for scheduling:
 - Work packages with no path between them may run in parallel, in separate branches (use separate git worktrees
   when agents run concurrently).
 - **Migration order is fixed** (03 §2.2). Work packages carrying a database migration merge in revision order:
-  0.3 → 1.3 → 2.1 → 3.1 → 3.2 → 4.2 → 5.1 → 6.1 → 6.3 → 7.2 → 7.3 → 7.5.
+  0.3 → 1.3 → 2.1 → 3.1 → 3.2 → 4.2 → 5.1 → 6.1 → 6.3 → 7.2 → 7.3 → 7.5. The administration, access-evidence,
+  tenant-lifecycle and isolation work packages (1.5, 7.6, 7.7, 7.8) carry none: their tables are in the first
+  migration and the stored policy input is a column of the fourth.
+- WP-1.5 (administration) sits in M1 and is scheduled **before WP-3.1**, which moves its permission checks
+  onto the policy engine, and before WP-5.2, which gives its lock something to cancel.
 - WP-3.1 (policy) is numbered in M3 to match the specification's milestones but is scheduled **before WP-2.4**,
   which needs it.
 - The five M10 work packages are independent of one another and of M9; each has a trigger in its milestone
@@ -137,7 +195,7 @@ security-critical, use the stronger one and have a second agent review.
 
 | Use the stronger model and an independent review | A mid-tier model is sufficient |
 |---|---|
-| WP-0.3 (row-level security, audit chain), WP-1.1 (token verification), WP-3.1 (policy), WP-3.2 (tool gateway), WP-4.1 (plan validator), WP-4.2 (orchestration core), WP-4.3 (planner), WP-4.4 (agent runtime), WP-4.5 (compound requests), WP-5.1 (approvals), WP-5.2 (Temporal engine), WP-5.4 (transaction tokens), WP-6.2 (retrieval authorization and answer verification), WP-6.4 (guardrails), WP-6.5 (semantic query service), WP-6.7 (pushed documents and permission mapping), WP-8.3 (MCP adapter), WP-9.1 (Cube access policies), WP-9.2 (API authorization), WP-10.1 (northbound MCP), WP-10.4 (token exchange) | Everything else |
+| WP-0.3 (row-level security, audit chain), WP-1.1 (token verification), WP-3.1 (policy), WP-3.2 (tool gateway), WP-4.1 (plan validator), WP-4.2 (orchestration core), WP-4.3 (planner), WP-4.4 (agent runtime), WP-4.5 (compound requests), WP-5.1 (approvals), WP-5.2 (Temporal engine), WP-5.4 (transaction tokens), WP-5.5 (requester confirmation), WP-5.6 (unknown outcomes), WP-5.8 (proposed actions), WP-6.2 (retrieval authorization and answer verification), WP-6.4 (guard pipeline and taint), WP-6.8 (what reaches the screen), WP-6.9 (outside hosts, bounded outputs, conversation taint), WP-6.11 (the containment check), WP-6.5 (semantic query service), WP-6.7 (pushed documents and permission mapping), WP-8.3 (MCP adapter), WP-9.1 (Cube access policies), WP-9.2 (API authorization), WP-10.1 (northbound MCP), WP-10.4 (identity hardening), WP-1.5 (grants, held changes, locks), WP-7.7 (a tenant's life — it deletes), WP-7.8 (the isolation check) | Everything else |
 
 ---
 
@@ -147,7 +205,7 @@ security-critical, use the stronger one and have a second agent review.
 aep/
   pyproject.toml  uv.lock  Dockerfile  .importlinter  README.md  alembic.ini
   src/aep/                     # module map: 05 §1
-  migrations/versions/         # 0001 … 0011
+  migrations/versions/         # 0001 … 0012
   policies/platform/           # authz.rego, authz_test.rego
   schemas/manifests/           # generated JSON Schemas, committed
   tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
@@ -178,7 +236,9 @@ for this repository.
 ### 3.2 Scope
 
 4. Create or change **only** the files listed under **Deliverables**, plus tests and, where a contract changes,
-   the design document that defines it.
+   the design document that defines it. One standing exception: a work package whose migration adds a table
+   with a `tenant_id` column also adds that table to `aep/src/aep/storage/tenant_data.py` and calls
+   `purge_grants()` in the migration's grant step (WP-0.3) — the isolation tests fail otherwise.
 5. **The design documents are the contract.** If a shape, name, status code or table in `docs/platform` is
    wrong or insufficient, fix the document in the same pull request and list it under "Deviations" in your
    report. Never implement something different from the document and leave the document as it was.
@@ -241,8 +301,13 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `FixedClock`, `SequentialIds` | `aep/tests/support/determinism.py` | WP-0.1 | Deterministic time and ids |
 | `settings` fixture | `aep/tests/conftest.py` | WP-0.1 | `Settings` for `AEP_ENV=test` |
 | `db`, `tenant_session` fixtures | `aep/tests/integration/conftest.py` | WP-0.3 | Migrated `aep_test`; tables truncated between tests |
-| `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's; presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave` matching 04 §2.4 |
-| `make_ctx(user="alice")` | `aep/tests/support/context.py` | WP-1.1 | A `RequestContext` without HTTP |
+| `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's — roles and groups inside the organization's entry, nothing at the top (04 §2.2); presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave`, `grace`, `heidi` matching 04 §2.4 (`heidi` takes `org=`); `mint_service(client_id)` for a machine caller |
+| `as_admin`, `held`, `confirm` | `aep/tests/support/admin.py` | WP-1.5 | A token with a fresh sign-in for administrative writes; the change id of a held change; its confirmation by a second user — so a test that forgets the second person fails instead of passing |
+| `PermissionCatalogue`, `WorkflowCanceller`, `IsolationCheck` | `aep/src/aep/common/ports.py` | WP-1.3, WP-1.5, WP-7.8 | What `policies` needs to know about packs without importing `registry`; what `auth` needs to stop a locked subject's work; what provisioning needs from the isolation check without `runtime` importing `evaluation`. The canceller's placeholder cancels nothing until WP-5.2 — correctly: before then no durable work exists |
+| `enable_pack` | `aep/tests/support/registry.py` | WP-1.3 | Enables a pack through the installer with every default active — below the interface's two-person rule — for tests that are not about administration |
+| Scratch database and scratch roles | `aep/tests/security/test_isolation_checks.py` | WP-7.8 | A second, freshly migrated database and roles with the grants of the request path, that a test may break on purpose; created through `AEP_TEST_ADMIN_DB_URL`. No test alters `aep_app` or the shared test database's policies |
+| Canary tenants | `aep/src/aep/evaluation/isolation.py` (`ensure_canaries`) | WP-7.8 | `aep-canary-a` and `aep-canary-b`, with one row of each kind, for every test that asks whether one tenant can reach another |
+| `make_ctx(user="alice", origin="invoke")` | `aep/tests/support/context.py` | WP-1.1 | A `RequestContext` without HTTP. Its origin defaults to `invoke`; pass `origin="text"` to exercise the requester's confirmation |
 | `client` fixture | `aep/tests/conftest.py` | WP-1.1 | `httpx.AsyncClient` on the ASGI app with a test container |
 | `pack_builder` | `aep/tests/support/packs.py` | WP-1.2 | Builds a valid minimal pack in a temp directory and lets a test mutate it |
 | `registry_with(pack…)` | `aep/tests/support/registry.py` | WP-1.3 | An installed, active registry snapshot |
@@ -257,7 +322,14 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `ToolSpy` | `aep/tests/support/spies.py` | WP-3.2 | Records entries into test tools, so "the tool was never called" is an assertion |
 | `e2e` helpers | `aep/tests/e2e/conftest.py` | WP-3.3 | Real tokens from Keycloak for the development users; `ask(user, text)`; later `run_in_api` (WP-8.2) and `mint_txn_token` (WP-9.1) |
 | `FixtureModelGateway` | `aep/src/aep/models/fake.py` | WP-7.2 | Answers from the packs' mock-model fixture files, in process — used by evaluation in `mock` mode |
-| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T17, S01–S42) → the test that proves it; a unit test checks every entry exists |
+| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T24, S01–S80) → the test that proves it; a unit test checks every entry exists |
+| `EgressRecorder` | `aep/tests/support/egress.py` | WP-6.9 | An egress client that sends nothing and records what would have been sent — "nothing left for an outside host" becomes an assertion |
+| `HostileModelGateway`, `StubToolRunner` | `aep/src/aep/models/hostile.py`, `aep/src/aep/evaluation/stub_tools.py` | WP-6.11 | A model that does whatever an attacker would want and tools that return hostile text, for the containment check (06 §8.2). Built only by the check's own harness, for its own tenant; no setting selects them |
+| `leaky` pack | `aep/tests/fixtures/packs/leaky/` | WP-6.11 | A valid pack that exercises every containment check; the test removes one platform control at a time and expects the matching check to fail |
+| Untrusted-content test items | `aep/tests/fixtures/testing_pack/` | WP-6.9 | `testing.note.read`, the bounded and free-text triage capabilities and their workflows; `testing.outside.search` and `testing.outside_agent`; `testing.memory_agent` (scenarios T20–T22) |
+| `valid_action` pack | `aep/tests/fixtures/packs/valid_action/` | WP-1.2 | A clean pack with a governed action declared in full — routes, acknowledgements, escalation, evidence, `reconcile`, a compensation, an agent with `mayPropose` — that meets rules S1, S20–S26, C6, C12 and K12 |
+| Write-outcome test tools | `aep/tests/fixtures/testing_pack/` | WP-3.2, WP-5.6, WP-5.8 | `testing.write_slow` (a write that happens and is not answered, WP-3.2); `testing.write_then_timeout` with its idempotent, reconcilable and bare capabilities and the look-up `testing.unknown.find` (WP-5.6); `testing.proposing_agent` and `testing.untrusted_read` (WP-5.8) |
+| `ConfirmationReplies`, `ProposalStore`, `ProposalSink`, `Notifier`, `EngineSignals` | `aep/src/aep/common/ports.py` | WP-2.1 (the first two), WP-5.1 (`EngineSignals`), WP-5.7, WP-5.8 | Ports with fail-closed placeholders until milestone 5 supplies the real ones: no reply is ever a confirmation, no proposal can be started, no proposal is kept, nothing is sent |
 | `valid_plan` pack | `aep/tests/fixtures/packs/valid_plan/` | WP-1.2 | A clean pack with a plan intent, a plan example, and routing and planner suites that meet rules K10 and K11 |
 | `TextGuard` / `NullTextGuard` | `aep/src/aep/common/ports.py` | WP-2.3 | The guard applied to model-written request text (a stand-alone wording, the parts of a compound request); the real one arrives in WP-6.4 |
 | `mcp_stub` | `aep/tests/support/mcp_stub.py` | WP-8.3 | A small MCP server whose tool description can be changed mid-test |
@@ -350,7 +422,21 @@ test or command that proves it.
 | A model-written plan cannot write, leave its catalogue or carry a value the request did not contain; an agent that repeats itself is stopped | `test_plan_validator.py`; `test_planned_path.py`; scenarios S39, S40, S41 |
 | A message that holds several requests has every part answered or accounted for, each authorised as the caller, and starts no write | `test_compound_requests.py`; scenarios T16, T17, S38, S42 |
 | Policy is enforced before every tool action | `test_gateway_denies_before_execution`; scenario S06 |
+| A write is confirmed by the person who asked for it when they did not enter its values, and approved by the people its arguments call for, who must be present and are told | `test_confirmation.py`; `test_approvals.py`; `test_notifications.py`; scenarios T05, T14, S43–S45 |
+| A write that was sent and not answered is never repeated blindly, never undone around, and never reported as a plain failure | `test_unknown_outcome.py`; scenarios T18, S47 |
+| An agent can propose an action; only its user can start it, as a confirmed request that keeps the taint of the run that proposed it | `test_proposals.py`; scenarios T19, S46 |
+| An instruction in a document or a tool result cannot make anything leave, change or render: an agent that has read sends nothing outside, a result's text holds only links and contact details the run was given, invisible text is removed before anyone reads it | `test_containment.py`; `test_output_handling.py`; `test_guard_pipeline.py`; scenarios T12, T21, S48, S53–S55 |
+| Work on untrusted text can run unattended only through a step that returns listed values; a conversation cannot carry an instruction to a later request | Scenarios T20, T22, S50–S52 |
+| Every pack passes the containment check with a hostile model and hostile tool results, and no release is activated without it; what the guards find can be reviewed, and a source owner can release or quarantine a document | `test_containment_check.py`; `make aep-containment`; `test_guard_review.py`; `test_screening_decisions.py`; scenarios S56–S59 |
 | Tenant isolation and audit tests pass | Scenarios T13, S04, S05, S26 |
+| A role, a group and an attribute count only in the tenant that granted them; a machine caller is registered to one tenant and cannot administer | `test_tenant_scoped_identity.py`; scenarios T23, S64, S65, S72 |
+| Platform-wide actions belong to the operator tenant; a tenant's administrators cannot grant beyond a ceiling, cannot grant what matters alone, and cannot remove their own last administrator — and a lock that leaves a tenant with none is set, reported, and undone by an operator; an operator cannot enable a pack that hands out a sensitive permission alone | `test_two_planes.py`; `test_administration.py`; `test_binding_rules.py`; scenarios S66–S68 |
+| An account can be stopped at once, work it started does not write, and a mover's running work loses the role they lost | `test_durable_context.py`; scenarios T24, S69, S70 |
+| The separation of tenants is checked on the running system, each check fails when its control is removed, and a table it could not exercise is reported, not counted | `make aep-isolation`; `test_isolation_checks.py`; scenarios S73, S74 |
+| Who can do what in a tenant can be reported, explained and attested; a policy change is replayed over real decisions before release | `test_access_report.py`; `test_access_explain.py`; `test_policy_replay.py`; scenario S76 |
+| A tenant is created by a checked procedure, suspended without loss, and removed with an export, two signed-in operators, a database role that row security confines to that tenant, and a report of what was not deleted; operators administer tenants without reading them | `test_tenant_lifecycle.py`; `test_operator_reads_nothing.py`; `test_purge_session_is_confined_to_its_tenant`; scenarios S71, S75, S77, S78 |
+| A tool that acts with a credential of its own says what that credential reaches; a tool that needs the caller's identity never falls back to another | Rule S31; `test_no_principal_no_token_no_fallback`; scenario S79 |
+| One tenant cannot take the workers from the others | `test_tenant_workflow_ceiling`; scenario S80 |
 | Traces and core metrics are available | `test_single_trace_spans_request`; Grafana dashboards load |
 | A sample extension installs with no core change | Scenario T15 |
 | HR, manufacturing and B2B2C are describable as packs | [usecases/03](../usecases/03-future-packs.md) |

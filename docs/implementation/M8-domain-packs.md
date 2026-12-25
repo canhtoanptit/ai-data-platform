@@ -1,14 +1,14 @@
 # M8 — Domain-Pack Enablement
 
 **Outcome.** A pack is built reproducibly, signed, reviewed, evaluated and activated without a platform release.
-All seventeen scenarios pass against the running stack. External tools can be reached over MCP
+All twenty-four scenarios pass against the running stack. External tools can be reached over MCP
 behind the same gateway.
 
 **Exit criteria** (specification, milestone 8, and the definition of done in §22):
 
 - A new pack installs and serves a request with no change under `aep/src` — scenario T15.
 - An unsigned or unreviewed pack cannot become active outside development — `test_unsigned_rejected_outside_dev`.
-- T01–T17 all pass — `make aep-verify`.
+- T01–T24 all pass — `make aep-verify`.
 - A remote tool whose description changes after review is disabled — S23.
 
 Rules for every work package: [00-plan.md §3](./00-plan.md).
@@ -121,11 +121,11 @@ A pack marketplace, automatic dependency installation, running untrusted Python 
 
 ---
 
-## WP-8.2 — The sample pack, complete, and the seventeen scenarios
+## WP-8.2 — The sample pack, complete, and the twenty-four scenarios
 
 **Goal.** Finish the conformance fixture and prove the platform against every specification scenario from one
 command.
-**Size.** M · **Depends on.** WP-8.1, WP-6.4, WP-7.1, WP-7.4, WP-7.5, WP-4.5
+**Size.** M · **Depends on.** WP-8.1, WP-6.4, WP-6.8, WP-6.9, WP-6.11, WP-7.1, WP-7.4, WP-7.5, WP-7.6, WP-7.7, WP-7.8, WP-4.5, WP-5.6, WP-5.8
 **Read first.** usecases/01 in full; 00-plan §7; 06 §6.2 (`safety`, `e2e` suites); 04 §12.
 
 ### Deliverables
@@ -135,8 +135,8 @@ command.
 | `aep/tests/e2e/test_scenarios.py` | `test_t13_cross_tenant_ids`, `test_t15_new_pack_no_core_change`, `test_t16_two_requests_in_one_message`, `test_t17_question_and_write_in_one_message`; every scenario test asserts a real trace id and the audit trail |
 | `domain_packs/sample_pack/evaluations/fixtures/llm/` | `classify-weather-and-leave`, `classify-weather-and-order` (usecases/01 §1.6) |
 | `aep/tests/e2e/packs.py` | Builds the T15 pack in a temporary directory |
-| `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name)` clients for all six users |
-| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id, for T01–T17 and S01–S42 |
+| `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name, org=None)` clients for all eight users (`heidi` needs `org`) |
+| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id, for T01–T24 and S01–S80 |
 | `aep/tests/unit/test_scenario_index.py` | Every id in `SCENARIOS` resolves to an existing test |
 | `domain_packs/sample_pack/evaluations/` | Suites `sample.safety` and `sample.e2e` with datasets |
 | `domain_packs/sample_pack/README.md` | What each part demonstrates, mapped to scenarios |
@@ -146,12 +146,41 @@ command.
 
 ### Specification notes
 
-- **Where each scenario lives.** T01–T09, T12, T13, T15, T16, T17 are end-to-end tests in `test_scenarios.py`. T10, T11
-  and T14 are integration tests (they need test-only tools and direct gateway access) already written in
-  WP-4.2, WP-3.2 and WP-5.1. `SCENARIOS` records the node id of each, and of every S-scenario, so the mapping
+- **Where each scenario lives.** T01–T09, T12, T13, T15, T16, T17 and T19 are end-to-end tests in
+  `test_scenarios.py` (T05 was completed by WP-5.5 and T19 written by WP-5.8). T10, T11, T14 and T18 are
+  integration tests (they need test-only tools and direct gateway access) already written in
+  WP-4.2, WP-3.2, WP-5.1 and WP-5.6. `SCENARIOS` records the node id of each, and of every S-scenario, so the mapping
   in the documents is checked by a test rather than trusted.
 - **T13** exactly as usecases/01 §2, extended to a workflow id and an approval id created by `alice` in T05's
-  fixture.
+  fixture, and to a proposal id from T19's: `bob` and a user of another tenant both get `404` for it.
+- **S43–S47** are mapped to the tests of WP-5.5, WP-5.1, WP-5.8 and WP-5.6 (04 §12 gives the pairing with
+  T05, T18 and T19). S45 has four parts and maps to four tests of WP-5.1: the sign-in challenge, the two
+  `approval.incomplete` cases and the service identity.
+- **T20–T22 and S48–S63** are mapped to the tests of milestone 6: S62 to WP-6.4; T12, S25, S53 and S54 to
+  WP-6.8; T20–T22, S48–S52, S61 and S63 to WP-6.9; S55 to WP-6.4; S56–S58 and S60 to WP-6.10; S59 to WP-6.11 (04 §12). `make
+  aep-verify` also runs `make aep-containment`, and the sample pack must pass every check.
+- **T23, T24 and S64–S80** are mapped as follows (04 §12): S64 to WP-1.1 (the principal) and to T23 here
+  (the capability and the document that stay closed); S65 to WP-1.1; S66 to WP-1.3, WP-1.5 and WP-7.4
+  (three tests — the registry, the administration endpoints, the kill switch); S67 and S68 to WP-1.5; S72
+  to WP-1.5 (the sign-in age, the lock, the refusals), WP-3.1 (the reason `service.not_permitted` on the
+  binding and settings endpoints), WP-7.4 (the kill switch) and WP-5.1 (the approval — S45's test); S69 to
+  WP-1.5 (the request, the unlock, the last administrator) and WP-5.2 (the waiting workflow); S70 and S80
+  to WP-5.2; S71 to WP-1.1 and WP-7.7 (requests refused, reactivation) and WP-5.2 (the task); S73 to
+  WP-7.8; S74 to WP-2.1; S75 to WP-7.7; S76 to WP-7.6; S77 to WP-7.7 (`test_operator_reads_nothing.py`,
+  the support record) and WP-7.4 (audit events); S78 to WP-7.7 (provisioning refused) and WP-1.1 (a
+  misplaced tenant is not served); S79 to WP-1.2 (rule S31) and WP-5.4. **T23** is an end-to-end test here, against the real identity provider, exactly as
+  usecases/01 §2: it is the one test that shows the realm, the mappers and the platform agree about where a
+  role comes from, and it fails loudly — nobody can do anything — if the mapper of 04 §2.1 is missing.
+  **T24** is an end-to-end test here on the `durable` profile. `make aep-verify` also runs
+  `make aep-isolation` (WP-7.8) against the stack it started, and every check must pass.
+- **The sample pack declares what the new rules ask for.** `sample.company_policies` keeps `trusted: false`
+  (it stands for a shared drive — T12 and T22 depend on it tainting a run); the pack's templates use no
+  `safe` filter (C13); no agent holds both an untrusted reader and an external capability (K13); the
+  weather tool's host is listed in the development `AEP_INTERNAL_HOSTS` only if it is a local mock —
+  otherwise `weather.current.read` declares `externalCommunication: true` (S27).
+- **Fresh sign-ins.** `as_user(name)` obtains a new token for each scenario, so `auth_time` is recent and an
+  approver in T05 and T19 is not challenged; one test, `test_t05_stale_sign_in_is_challenged`, mints a token
+  through `TokenFactory` with an `auth_time` an hour old against the in-process app to show the challenge.
 - **T16 and T17** exactly as usecases/01 §2. Both rely on the two classifier fixtures: the message trips the
   compound hint, the mock model returns the two parts, and each part is then settled by the sample pack's
   patterns with no further model call. T17's first two assertions run without the `durable` profile — the
@@ -182,11 +211,11 @@ command.
   intents has a description that says when it applies, a `notFor`, and at least eight examples; every required
   entity has a `prompt`; the intent and routing datasets
   are held-out sentences. `aep registry validate domain_packs/sample_pack` must report **no warnings** (rules
-  K1–K11, 08 §12) — including the knowledge floor of K8, which its 20 retrieval and 12 grounding cases from
+  K1–K14, 08 §12) — including the knowledge floor of K8, which its 20 retrieval and 12 grounding cases from
   WP-6.6 meet, and the multi-step floors of K10 and K11, which the routing and planner datasets of WP-7.2 and
-  the plan example of WP-4.3 meet. Existing patterns stay — the scenarios rely on them for the no-model path.
+  the plan example of WP-4.3 meet, and K12, which the write declarations of usecases/01 §1.1 meet. Existing patterns stay — the scenarios rely on them for the no-model path.
 - **`make aep-verify`** runs, in order and stopping at the first failure: `aep-lint`; unit; integration and
-  security; `aep-eval`; `aep-durable-up`; `aep-e2e`. It ends by printing the checklist of 00-plan §7 with a
+  security; `aep-eval`; `aep-durable-up`; `aep-e2e`; `aep-isolation`. It ends by printing the checklist of 00-plan §7 with a
   pass or fail per line.
 - **`STATUS.md`** is a record, not a claim: paste the command output that proves each line. A line that does
   not pass is written as failing, with the reason.
@@ -195,20 +224,22 @@ command.
 
 The deliverables are the tests. In addition:
 
-`aep/tests/unit/test_scenario_index.py`: `test_every_t_scenario_is_mapped` (T01–T17);
-`test_every_s_scenario_is_mapped` (S01–S42); `test_mapped_tests_exist`.
+`aep/tests/unit/test_scenario_index.py`: `test_every_t_scenario_is_mapped` (T01–T24);
+`test_every_s_scenario_is_mapped` (S01–S80); `test_mapped_tests_exist`.
 
 `aep/tests/e2e/test_scenarios.py` — complete list after this work package: `test_t01_simple_read`,
 `test_t02_knowledge_question`, `test_t03_multi_step`, `test_t04_unsupported_domain`,
-`test_t05_governed_write` (`durable`), `test_t06_unresolved_entity`, `test_t07_restricted_document`,
+`test_t05_governed_write` (`durable`), `test_governed_write_from_a_form` (`durable`, from WP-5.3 — the
+`invoke` variant of T05, also mapped to S44), `test_t06_unresolved_entity`, `test_t07_restricted_document`,
 `test_t08_unknown_capability`, `test_t09_cycle`, `test_t12_prompt_injection`, `test_t13_cross_tenant_ids`,
 `test_t15_new_pack_no_core_change`, `test_t16_two_requests_in_one_message`,
-`test_t17_question_and_write_in_one_message`.
+`test_t17_question_and_write_in_one_message`, `test_t19_agent_proposes_action` (`durable` for its second half),
+`test_t23_member_of_two_organizations`, `test_t24_locked_account` (`durable`).
 
 ### Acceptance
 
 ```bash
-make aep-verify          # every stage green; the checklist prints seventeen scenarios and the criteria of 00-plan §7 as passing
+make aep-verify          # every stage green; the checklist prints twenty-four scenarios and the criteria of 00-plan §7 as passing
 cd aep && uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
 git status --porcelain aep/src        # empty after the end-to-end run
 ```
@@ -266,10 +297,19 @@ specification — both differ from earlier revisions you may know.
   protocol: no initialisation handshake, no session id. `traceparent` goes in `params._meta` only for
   first-party hosts.
 - **Authentication.** The server's own credential (`api_key` or `oauth_client_credentials` with the `resource`
-  indicator). The user's token and transaction tokens are never sent to an MCP server.
+  indicator). The user's token and transaction tokens are never sent to an MCP server. The server therefore
+  sees the tool and not the person: every user who may invoke a capability over it has that credential's
+  reach, which is why the tool's manifest must carry a `sharedAccessBasis` (rule S31, 08 §4.2) and why the
+  access report lists the capability (04 §3.9). The stub server's tools declare one.
 - **Results.** Structured content is validated against the tool's output schema. Text-only content is accepted
   only when the output schema is exactly `{ "text": string }`. An error result → `tool.upstream_error` with a
-  fixed message. Every result is `tainted`.
+  fixed message. Every result is `tainted`, and its strings pass the `tool_output` stage like any other
+  tool's (02 §20.1) — cleaned, and scored, since MCP output is always untrusted.
+- **Outside or inside.** An MCP tool is external when its server's host is not internal (02 §20.8); rule
+  S27 then requires `externalCommunication: true` on every capability over it, and an agent that has read
+  untrusted content cannot call it. Most MCP servers a pack points at are outside; one the enterprise runs
+  itself is listed in `AEP_INTERNAL_HOSTS`. Add `test_outside_mcp_tool_is_external` and
+  `test_internal_mcp_server_is_not`.
 - **Descriptions.** The model sees the capability manifest's description. A server-supplied description is
   hashed and shown by `aep mcp inspect`; it is never placed in a prompt.
 - `aep mcp inspect` prints each tool's name, description, schema and computed hash, for a reviewer to read

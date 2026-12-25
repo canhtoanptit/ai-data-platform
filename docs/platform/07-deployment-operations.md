@@ -16,6 +16,12 @@ when it breaks. Configuration variables are catalogued in [02-contracts.md](./02
 
 `AEP_ENV` selects behaviour. Dev-only switches are refused outside `dev` and `test` at start-up (02 §19).
 
+An environment holds one or more **cells** (04 §5.1). A cell is everything in §5 deployed once, in one
+region, named by `AEP_CELL_ID` and `AEP_CELL_REGION`; a tenant lives in exactly one. Most deployments are one
+cell. A second cell is how a tenant gets another region or stronger separation — its own database, workers,
+gateway, provider account, semantic layer and signing key — and it is a deployment, not a setting. Cells
+share nothing at run time; they may share an identity provider and the pipeline that builds them.
+
 ---
 
 ## 2. Local topology
@@ -313,6 +319,27 @@ volumes:
 `aep-worker` repeats the `aep-api` environment block; use a YAML anchor (`x-aep-env: &aep-env`) so the two
 cannot drift.
 
+**An optional detector.** The platform runs without one — the built-in patterns are always present and no
+control depends on detection (04 §7.3). A deployment that wants a classifier adds the reference service
+under its own profile and points the platform at it:
+
+```yaml
+  guard-detector:
+    build: ./deploy/guard-detector            # WP-6.10: a small HTTP server implementing POST /v1/detect
+    profiles: ["guards"]
+    environment:
+      DETECTOR_MODEL: ""                      # a text-classification model id; the operator's choice and licence
+    ports: ["8190:8190"]
+# and on aep-api and aep-worker:
+#   AEP_GUARD_DETECTOR_URL: http://guard-detector:8190
+#   AEP_INTERNAL_HOSTS: localhost,guard-detector
+```
+
+`AEP_INTERNAL_HOSTS` is also where a deployment states which of its tools' hosts are inside the enterprise:
+the ERP, the ticket system, an internal search. Anything not listed there or among the first-party hosts is
+outside, and a tool that can reach it is treated as a way to send data out (02 §20.8). Review this list as
+carefully as a firewall rule: adding a host to it removes an approval.
+
 ### 2.4 Routing in front of the services
 
 `web/nginx.conf` gains one location so the portal reaches the platform on the same origin:
@@ -379,6 +406,7 @@ ensure_role aep_app      aep_app      ""
 ensure_role aep_control  aep_control  ""
 ensure_role aep_ops      aep_ops      "bypassrls"
 ensure_role aep_auditor  aep_auditor  ""
+ensure_role aep_purge    aep_purge    ""          # a tenant's purge only; no service holds its URL outside dev
 ensure_role keycloak     keycloak     ""
 ensure_role litellm      litellm      ""
 ensure_role cube_reader  cube_reader  ""
@@ -514,9 +542,16 @@ client, which is why that is acceptable here.
 ### 3.4 `deploy/keycloak/aep-realm.json`
 
 Contains the realm, clients, client scopes with the mappers in 04 §2.1, realm roles, the two organizations
-(`acme`, `globex`) with their members, and the six development users (04 §2.4). Keycloak imports only when the
+(`acme`, `globex`) and the eight development users (04 §2.4). Keycloak imports only when the
 realm does not already exist — after editing the file, drop the `keycloak` database (`make aep-reset-identity`)
 or the change is silently ignored.
+
+`deploy/keycloak/bootstrap.py` then applies, through the administrative interface and idempotently, what the
+import file of the pinned version cannot hold or what WP-0.2 finds it does not import: each organization's
+groups, the role assigned to each group, each user's membership of organizations and groups — `heidi` in
+both — and the service client `kb-sync-acme`. It runs as the last step of `make aep-up`, after Keycloak is
+healthy. The same script, pointed at another realm, is the reference for how a production tenant's groups are
+built; production membership comes from the enterprise directory, never from a script.
 
 ---
 
@@ -528,7 +563,7 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 |---|---|
 | `aep-dev-keys` | Generates `.dev/txn_signing_key.pem` if absent (`.dev/` is git-ignored) |
 | `aep-policies` | `aep policies build` — assembles and tests the policy bundle into `aep/policies/build` |
-| `aep-up` | `aep-dev-keys`, `aep-policies`, then `$(COMPOSE_AEP) --profile aep up -d --wait` |
+| `aep-up` | `aep-dev-keys`, `aep-policies`, then `$(COMPOSE_AEP) --profile aep up -d --wait`, then `deploy/keycloak/bootstrap.py` (§3.4) |
 | `aep-durable-up` | `AEP_DURABLE_ENGINE=temporal $(COMPOSE_AEP) --profile aep --profile durable up -d --wait` |
 | `aep-down` | Stops and removes the `aep` and `durable` services; keeps volumes and the base stack |
 | `aep-reset-identity` | Drops and recreates the `keycloak` database, restarts Keycloak |
@@ -536,9 +571,12 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 | `aep-lint` | `ruff check`, `ruff format --check`, `mypy`, `lint-imports` |
 | `aep-test` | Unit tests only — no services needed |
 | `aep-test-int` | Integration and security tests — needs `postgres`, `opa`, `valkey` |
-| `aep-e2e` | End-to-end scenarios T01–T17 against the running stack |
+| `aep-e2e` | End-to-end scenarios T01–T24 against the running stack |
+| `aep-isolation` | `aep isolation audit` and `aep isolation check` against the running stack (04 §5.4) — needs `postgres`, `valkey` |
+| `aep-policies-replay` | `aep policies replay` of the built bundle over the stored decisions (04 §4.8) |
+| `aep-containment` | `aep guards containment` for every pack under `domain_packs/` (06 §8.2) — needs `postgres`, `opa`, `valkey` |
 | `aep-eval` | `aep eval run --all --mode mock --fail-on-gate` |
-| `aep-token USER=alice` | Prints an access token for a development user (password grant on `aep-dev-cli`) |
+| `aep-token USER=alice` | Prints an access token for a development user (password grant on `aep-dev-cli`). `ORG=<alias>` names the organization for a user who belongs to several; `CLIENT=<id>` prints a service client's token instead |
 | `aep-ask Q="…" USER=alice` | Sends a request and pretty-prints the result |
 | `aep-dashboards` | Posts the Grafana dashboards to the local Grafana |
 | `llmops-up` | Starts the Langfuse stack and the fan-out collector |
@@ -573,7 +611,17 @@ Kubernetes, one cluster per environment, namespaces as in 01 §7.2.
 
 Network: default-deny NetworkPolicies; `aep-*` may reach only Postgres, Valkey, OPA (localhost), Keycloak,
 LiteLLM, Cube, Temporal, the collector and the egress proxy. Tools reach external hosts only through the
-egress proxy, whose allow-list is generated from active tool manifests.
+egress proxy, whose allow-list is generated from active tool manifests. The reverse matters as much: only
+`aep-*` pods may reach the model gateway — it holds every tenant's provider credentials — and the first-party
+services that accept transaction tokens, and that traffic runs over mutual TLS (a mesh, or certificates the
+services check), because a transaction token is a bearer token (04 §3.4).
+
+Cross-tenant access by people (04 §5.3): the database's audit extension is on, its log leaves the cluster to
+storage the operators cannot edit, and the three cross-tenant database roles have no standing human login —
+a person obtains one through the operator's own elevation procedure, for a stated time. The purge role's
+credentials are in no deployment's environment: `AEP_DB_PURGE_URL` is given to the one-off job that runs an
+authorised purge (§7) and to nothing else. The policy sidecar's decision log is masked of who the subject
+was before it leaves the pod (04 §4.5).
 
 Secrets: External Secrets Operator synchronising from the secret store; mounted as files; rotated without
 redeploying where the consumer supports reload (signing keys, provider keys in LiteLLM).
@@ -624,7 +672,8 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
 | Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers | Yes |
 | Evaluation (mock) | `aep eval run --all --mode mock --fail-on-gate` | Yes |
 | Build | Image build, SBOM, scan, sign | Yes on critical findings |
-| End-to-end | Compose stack, T01–T17 | Yes on the main branch |
+| End-to-end | Compose stack, T01–T24, then `aep-isolation` | Yes on the main branch |
+| Containment | `make aep-containment`: a hostile model and hostile tool results against every pack | Yes |
 | Evaluation (live) | Nightly on staging | Alerts |
 
 ### 6.3 Releasing
@@ -634,7 +683,12 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
   previous image (expand, then contract in a later release).
 - **Domain packs**: built by their own pipeline into a signed bundle, submitted to the registry API, and moved
   through the lifecycle (08 §9). A pack release never requires a platform release.
-- **Policies**: bundle built and signed in CI; OPA sidecars pull it; the new revision is recorded on activation.
+- **Policies**: bundle built and signed in CI; a change to the platform's rules carries the output of
+  `aep policies replay` over recent decisions and the security owner's approval of it (04 §4.8); OPA sidecars
+  pull it and verify the signature — a deployment test proves an unsigned bundle is refused; the new revision
+  is recorded on activation.
+- **After every roll-out**: `aep isolation audit` and `aep isolation check` (04 §5.4). A failure stops the
+  promotion.
 - **Model profiles**: gateway configuration change + profile version bump + evaluation gate.
 
 Rollback: platform → previous image (migrations are backward-compatible). Pack → transition the previous
@@ -645,19 +699,24 @@ each is audited.
 
 ## 7. Runbooks
 
-Kept as Markdown under `docs/runbooks/` (WP-7.4 writes the full text). The first nine:
+Kept as Markdown under `docs/runbooks/` (WP-7.4 writes the full text). The first fourteen:
 
 | Runbook | Trigger | First actions |
 |---|---|---|
 | Policy decision point down | `policy.unavailable` rate > 0; readiness failing | Requests are failing closed by design. Check the sidecar, the bundle download and its signature. Do **not** enable any bypass — none exists. |
 | Stop a misbehaving capability | Unexpected side effects, cost spike, abuse report | `POST /v1/admin/kill-switch`. Confirm the registry revision moved. Cancel in-flight workflows. Review audit events for the capability. |
-| Approval backlog | Pending approvals ageing | Check approver role membership; extend expiry per tenant setting; expired approvals fail cleanly and can be re-requested. |
+| Approval backlog | Pending approvals ageing, expiring unanswered, or notifications failing | Check that notifications are being delivered (`aep_notifications_total`, the tenant's `notifications` settings, `AEP_NOTIFY_ALLOWED_HOSTS`) and that the approver roles have enough members; run `aep approvals check --tenant <id>` — a route naming a role that cannot decide looks exactly like approvers who never answer; add an `escalation` to the capability; extend expiry per tenant setting. Expired approvals fail cleanly and can be re-requested. Never approve on someone's behalf. |
+| A write with an unknown outcome | `aep_tool_unknown_outcomes_open` above zero; a user reports "it may have happened" | Do **not** repeat the action and tell the requester not to. `GET /v1/admin/unknown-outcomes` gives the capability, the redacted arguments and the idempotency key. Look the action up in the system of record with its owner. Record what was found with `POST /v1/admin/tool-executions/{id}/resolution`. If it happened, complete or undo the workflow's remaining steps by hand, following the workflow manifest; if it did not, the requester may ask again. Then ask why the capability has neither an idempotency key nor a `reconcile` lookup. |
 | Model provider outage | `model.unavailable` rate rising | Same-policy fallbacks inside the profile engage automatically. Rules-only classification keeps simple reads working. Never remap a profile to a provider with a looser data policy under pressure. |
 | Tenant budget exhausted | `budget.exhausted` for one tenant | Confirm with `usage_daily`; raise the virtual-key budget only on the tenant owner's request; look for a loop first. |
-| Suspected cross-tenant exposure | Report or anomaly | Page security. Suspend the capability. Pull audit events and policy decisions for the request ids. Verify row-level security is still forced on the affected tables. |
+| Suspected cross-tenant exposure | Report or anomaly; `aep_isolation_check_ok` at zero; `aep_cache_tenant_mismatch_total` rising | Page security. Run `aep isolation audit` and `aep isolation check` — they name the table, role or layer. Suspend the capability, or the tenant, that the exposure went through. Pull audit events and policy decisions for the request ids. A failed `audit.*` check after a deployment: roll the deployment back first, investigate after. |
+| Lock an account | A leaver, a compromised account, abuse by one subject | `POST /v1/admin/subjects/{subject_id}/lock` with a reason, and `cancel_running` when work must stop now and not at its next step. Confirm with `GET /v1/admin/subjects?locked=true`. It does not disable the person at the identity provider — do that too. `aep approvals check --tenant <id>` afterwards: approvals routed to a role may have lost a decider. Unlocking needs a different administrator, or an operator. A lock is never refused; if its answer says `leaves_no_administrator`, the tenant now has nobody who can administer it — the operator is ticketed, and either unlocks someone or has the identity team add an administrator. `aep subjects lock` and `unlock` are for when the API cannot be used. |
+| Offboard a tenant | A contract ends; a tenant asks for deletion | `POST /v1/admin/tenants/{tenant_id}/status` to `suspended`, then `offboarding`. `aep tenants export`; hand the export over and have its receipt confirmed. After `purge_after`, one operator asks for the purge (`POST /v1/admin/tenants/{tenant_id}/purge`) and a second confirms it. Then run `aep tenants purge` as a one-off job that is given `AEP_DB_PURGE_URL` — within seven days of the confirmation, or ask again. If the job is interrupted, run it again: it resumes. Give the tenant the purge report, including its list of what was not deleted and when that will expire. Remove the organization at the identity provider. Never reuse the id. |
+| Operator access to a tenant's data | A support case or an incident that cannot be handled from the tenant's side | First ask whether the tenant's own administrator or auditor can produce what is needed — usually they can. If not: `aep support open --tenant <id> --actor <name> --ticket <ref> --reason "…" --hours <n>`, then obtain the database role through the elevation procedure, for that time. Read, never change. Close the ticket with what was looked at. The tenant's auditor can see that it happened. |
 | Audit chain verification failed | Alert from `aep audit verify` | Page security. Preserve the database. Compare with the exported copy in write-once storage. |
 | Rotate a signing or provider key | Schedule or suspected leak | Publish new key → switch key id → retire old key after one token lifetime. For provider keys: update the secret, reload LiteLLM, verify, revoke the old key at the provider. |
 | A knowledge source has gone dark | `aep_knowledge_sync_age_seconds` past the source's limit; users report "nothing found" for a whole topic | By design: permissions older than the limit are not trusted. Check the pipeline that pushes the source and its service identity; a `409` on `sync` means the sweep was refused because it would delete more than 30 % — find out why before using `allow_mass_delete`. Do **not** raise `maxAgeHours` to bring it back without the data owner. |
+| Suspected poisoned content | A spike of findings from one source or tool; a user reports an answer that tells them to do something odd; a guard self-check failing | First contain, then look. `aep knowledge quarantine` the document — it stops being served at once — or kill-switch the tool. `aep guards report --tenant <id> --since 7d` shows which source and since when; `GET /v1/admin/guard-findings?source=…` lists the findings. Pull the audit events of requests that read the source in that window: for each, the result's warnings, any proposal offered and any approval raised show whether anything went further than an answer. Find how the text got into the source and close that; then release what was wrongly kept out. If the self-check is what failed, treat it as an outage of a control: a rule the design depends on is not running |
 
 ---
 
@@ -676,6 +735,11 @@ model to find platform limits and with real profiles to find provider limits.
 | Keycloak database | As PostgreSQL | Sign-in unavailable during restore; issued tokens stay valid until expiry |
 | Knowledge index | Rebuildable from sources; backed up with PostgreSQL | Re-ingestion is the fallback |
 | Valkey | None | Rebuilt empty |
+
+Backups hold every tenant's data, a purged tenant's included, until they age out: the backup retention
+period is therefore part of what a tenant is told at offboarding (04 §5.2) and belongs in the contract. A
+restore brings purged tenants' rows back; the rehearsal below ends by re-running the purge for every tenant
+whose row says `purged`.
 
 Disaster-recovery rehearsal twice a year: restore PostgreSQL to a new instance, run `aep audit verify` for every
 tenant, replay one pending approval workflow to completion.

@@ -44,6 +44,7 @@ Helper: `aep.common.ids.new_id(prefix: str) -> str`. IDs are opaque; never parse
 | `tex` | Tool execution | `evr` | Evaluation run |
 | `pdn` | Policy decision | `rel` | Pack release |
 | `aid` | Agent identity | `rtr` | Registry transition |
+| `slk` | Subject lock | `chg` | Administrative change |
 
 Other identifier formats:
 
@@ -55,6 +56,9 @@ Other identifier formats:
 | Tool id | same pattern | `weather-provider.current` is **invalid** (hyphen in first segment); use `weather_provider.current` |
 | Task id (inside a plan) | `^[a-z][a-z0-9_]{0,39}$` | `task_q2` |
 | Permission | `^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*){1,4}$` or the same ending in `.*` | `collections.metrics.read`, `collections.*` |
+| Binding principal | `role:<name>`, `group:<path within the organization>` or `service:<client id>` | `role:collections_analyst`, `group:/finance/collections-leads`, `service:kb-sync-acme` |
+| Service client id | The identity provider's client id, `^[a-z0-9][a-z0-9_-]{1,62}$` | `kb-sync-acme` |
+| Cell id | `^[a-z0-9][a-z0-9-]{1,30}$` | `eu-1` |
 | Idempotency key (derived) | `idem_` + 32 lower-case hex characters | §11.5 |
 
 > The specification's examples use `weather-provider.current`. This design normalises tool ids to the same
@@ -77,11 +81,11 @@ class Principal(BaseModel):
     username: str | None = None
     email: str | None = None
     email_verified: bool = False          # token `email_verified`; false when the claim is absent
-    roles: frozenset[str]                 # from the configured roles claim
-    groups: frozenset[str] = frozenset()
-    attributes: dict[str, str] = {}       # whitelisted claims only: team, department, region
+    roles: frozenset[str]                 # granted in THIS tenant: organization[<tenant>].realm_access.roles
+    groups: frozenset[str] = frozenset()  # organization[<tenant>].groups, paths relative to the organization
+    attributes: dict[str, str] = {}       # team, department, region — derived from those groups by prefix
     scopes: frozenset[str] = frozenset()
-    authorized_party: str | None = None   # token `azp`
+    authorized_party: str | None = None   # token `azp`: an allowed client, or a registered service client
     token_id: str | None = None           # token `jti`
     auth_time: datetime | None = None
     expires_at: datetime
@@ -92,11 +96,27 @@ class Principal(BaseModel):
 
         ['user:<sub>', 'email:<email>', 'role:<r>'..., 'group:<g>'..., 'tenant:<tenant_id>']
 
+        For a service subject the list starts with 'service:<client id>' in place of 'user:<sub>'.
+
         'email:<email>' (lower-cased) is present only when `email` is set and `email_verified` is true:
         documents synchronised from a source system often name readers by address (§14.5), and an
         unverified address must never match one.
         """
 ```
+
+**Every fact here was granted by the tenant the token is for.** A person can belong to several organizations;
+realm roles and user attributes are the same in all of them. `build_principal` therefore reads roles and
+groups only from the resolved tenant's entry of the organization claim, derives attributes from those groups
+(`AEP_AUTH_GROUP_ATTRIBUTES`: the last segment of the one group directly under the prefix; none or several →
+no value), and ignores any role or attribute claim at the top of a person's token (04 §2.2). A service
+subject is the exception that is none: its client is registered to exactly one tenant (§21.5), so its
+account's roles, read from `AEP_AUTH_ROLES_CLAIM`, cannot be used anywhere else; it has no groups and no
+attributes. `AEP_AUTH_ROLES_SOURCE=claim` reads people's roles and attributes from top-level claims, for an
+identity provider whose tokens are already scoped to one tenant.
+
+`subject_type` is `service` when the token's `azp` is a registered service client — and the token is then
+required to be that client's own — and `user` when `azp` is an application people sign in through (§21.5).
+The list decides; the token's shape does not.
 
 The raw bearer token is **not** a field. It is held in a separate `SecretStr` on the request scope
 (`aep.auth.context.current_token()`), never logged, never serialised, never placed in a workflow input.
@@ -120,6 +140,10 @@ class PrincipalSnapshot(BaseModel):
 A snapshot is an *input to policy*, not a credential. Every task re-evaluates policy with it, and the worker
 refuses to run a task after `workflow_runs.authz_expires_at` (default: 7 days after capture).
 
+A snapshot can only lose. Before each task its roles and groups are intersected with those of the subject's
+most recent token when one was seen after `captured_at`, and its attributes are replaced by that token's
+(`runtime.subjects`, §21.4); a locked subject or a tenant that is not `active` runs nothing (04 §3.5).
+
 ### 3.3 `RequestContext`
 
 Created once per request by the context middleware and passed explicitly to every service call. Never read
@@ -142,7 +166,17 @@ class RequestContext(BaseModel):
     budget: ExecutionBudget
     actor_chain: list[Actor]              # starts as [user, platform]; grows as agents and tools are entered
     taint: Taint = Taint()
+    origin: Literal["text", "invoke", "proposal", "service"] = "text"
+    confirm_requested: bool = False       # body `options.confirm` (§5.1)
 ```
+
+`origin` says who chose the values of the request, and is set once by the request handler: `service` when
+`principal.subject_type == "service"`; otherwise `proposal` when the body names a `proposal_id`, `invoke` when
+it carries `invoke`, and `text` when it carries `input.text`. `origin`, `confirm_requested` and the taint a
+request starts with (a proposal's, §13.7) are stored on the `requests` row and read back from it whenever a
+context is rebuilt on the durable path (05 §6.4) — a workflow resumed days later must not fall back to the
+defaults. `origin` is given to policy (§12.1): values a person entered in a form have been seen by that person;
+values extracted from a sentence or written by a model have not (04 §6.2).
 
 ### 3.4 `TenantSettings`
 
@@ -157,20 +191,36 @@ The `settings` column of `control.tenants`. Missing keys take the defaults shown
                      "max_runtime_seconds": 120, "max_model_calls": 12, "max_tool_calls": 20,
                      "max_tokens": 60000, "max_cost_usd": 0.50 },
     "daily_cost_usd": 50.0,
-    "monthly_cost_usd": 1000.0
+    "monthly_cost_usd": 1000.0,
+    "max_concurrent_workflows": 20
   },
   "rate_limits": { "requests_per_minute_per_user": 30, "requests_per_minute_per_tenant": 600 },
   "retention": { "conversation_days": 30, "request_days": 90, "task_output_days": 30 },
   "approvals": { "r2_requires_approval": false, "r3_dual_control": false,
-                 "default_expiry_seconds": 86400 },
+                 "default_expiry_seconds": 86400, "decision_max_auth_age_seconds": 900,
+                 "reminder_after_fraction": 0.5 },
+  "notifications": { "webhook_url": null, "secret_ref": null, "link_base": null, "include_summary": false },
   "planning": { "enabled": true },
   "content_capture": "metadata_only",
   "model_policy": { "max_classification_external": "internal" },
-  "guards": { "link_allowlist": [], "injection_block_score": 0.95 },
+  "guards": { "link_allowlist": [], "injection_block_score": 0.95,
+              "detection": { "user_input": "observe", "content": "observe" },
+              "values": { "email": "enforce", "phone": "observe", "identifier": "enforce" },
+              "strict_sources": false, "trusted_sources": [], "review_enabled": false },
   "routing": { "fallback_intent": null, "similarity_fast_accept": false, "compound_requests": "answer" },
-  "understanding": { "review_enabled": false, "review_sample_rate": 0.02 }
+  "understanding": { "review_enabled": false, "review_sample_rate": 0.02 },
+  "access": { "broad_principals": ["role:employee"] }
 }
 ```
+
+Who may change which key, and which changes wait for a second person, is §21.3. `budget` and `rate_limits`
+are the operator's; everything else is the tenant's own. `budget.max_concurrent_workflows` caps the durable
+workflows a tenant has running at once (1–500); a start beyond it is `429 rate_limit.exceeded`.
+`access.broad_principals` lists the principals that mean "nearly everyone" in this tenant; a sensitive
+permission cannot be bound to one (§21.2). The default names the role every member holds. A tenant whose
+directory has its own all-staff groups lists them here too (`group:/staff`) — the platform cannot tell that
+a group is everybody, though the access report shows how many subjects hold each principal, which is how a
+reviewer finds one that was missed.
 
 `routing.fallback_intent` names an intent used when nothing else matched (05 §3.5); `null` means an unmatched
 request is refused. `routing.similarity_fast_accept` lets a unanimous similarity match be accepted without the
@@ -180,8 +230,22 @@ classifier model. `routing.compound_requests` decides what happens to a message 
 holders of `platform.understanding.review` read questions that were not understood; `review_sample_rate` is the
 share of accepted requests added to the queue for spot checks.
 
-`guards.link_allowlist` lists the hosts whose links may appear in model-written text; `injection_block_score` is
-the heuristic score at or above which an input is refused outright (04 §7.3).
+`guards` configures §20. `link_allowlist` lists the hosts whose links may appear in a result's text (exact
+hosts or `*.suffix`; §20.4). `detection` sets, for the user's own message and for content from outside, whether
+a detector's finding is only recorded (`observe`) or also acted on (`enforce`); `injection_block_score`
+(0.80–1.0 — nothing below 0.80 is a finding) is the score at or above which `enforce` acts (§20.3). `values` does the same for values in a
+result's text that cannot be traced to what the run was given (§20.5). `strict_sources` makes every knowledge
+source taint a run, whatever the source declares (§20.7). `trusted_sources` lists the ids of sources that
+are not shipped inside a pack and whose `trusted` declaration this tenant accepts; for such a source the
+declaration has no effect without it (§20.7). `review_enabled` lets holders of
+`platform.guards.review` read a short excerpt of what a guard found (§20.6).
+
+`approvals.decision_max_auth_age_seconds` is how recently an approver must have signed in to decide a tier R3
+or tainted action (§13.3; 300–86400). `approvals.reminder_after_fraction` is the share of an approval's lifetime
+after which its approvers are reminded once (0.1–0.9). `notifications` configures the built-in notifier
+(§13.6): the endpoint that receives a signed message when a person is needed, the secret that signs it, the
+base of the link it carries, and whether the rendered action summary is included. With no `webhook_url`
+nothing is sent and approvers learn of a request only from their inbox (`GET /v1/approvals?scope=assigned`).
 
 `content_capture` is `metadata_only` (default) or `full`. `max_classification_external` is the highest data
 classification that may be sent to a model profile whose provider is outside the tenant's trust boundary.
@@ -228,11 +292,15 @@ for whom" is answered.
 
 ```python
 class Taint(BaseModel):
-    untrusted_content: bool = False       # the run has ingested retrieved documents, web or third-party tool output
-    sources: list[str] = []               # e.g. ['knowledge:sample.hr_policies', 'tool:mcp.web.fetch']
+    untrusted_content: bool = False       # a model in this run may have read text an outsider could have written
+    sources: list[str] = []               # 'knowledge:<source_id>', 'tool:<tool_id>',
+                                          # 'conversation:<conversation_id>', 'contained:<task_id>'
+    contained: list[str] = []             # task ids of bounded outputs this step was given; turns taint
+                                          # on only when the step goes outside the enterprise (§20.7)
 ```
 
-Taint only ever turns on within a run; nothing clears it. Policy uses it (04-security-governance §7.4).
+Taint only ever turns on within a run; nothing clears it. What turns it on, the one way a step can keep it
+from spreading, and what it changes are in §20.7. Policy uses it (04-security-governance §7.4).
 
 ### 3.8 `ErrorInfo`
 
@@ -315,13 +383,15 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 | `auth.missing_token` | 401 | authentication | no | No bearer token |
 | `auth.invalid_token` | 401 | authentication | no | Signature, issuer, audience or expiry check failed |
 | `auth.tenant_unresolved` | 403 | authentication | no | Token carries no usable tenant, or more than one |
-| `auth.tenant_suspended` | 403 | authorization | no | Tenant is not `active` |
+| `auth.tenant_suspended` | 403 | authorization | no | Tenant is not `active` (§21.6) |
+| `auth.subject_locked` | 403 | authorization | no | The caller's account has been locked in the platform, or its service client disabled (§21.4). The body says only that the account cannot be used |
+| `auth.step_up_required` | 401 | authentication | no | The operation needs a more recent sign-in. The response carries the RFC 9470 challenge `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="<seconds>"` (§13.3) |
 | `policy.denied` | 403 | policy | no | The policy decision point said no |
 | `policy.unavailable` | 503 | unavailable | yes | The policy decision point could not be reached — **fail closed** |
 | `resource.not_found` | 404 | not_found | no | Unknown id **or** an id that belongs to another tenant (indistinguishable on purpose) |
 | `conflict.idempotency_mismatch` | 409 | conflict | no | Same idempotency key, different payload |
 | `conflict.state` | 409 | conflict | no | The resource is not in a state that allows this operation |
-| `rate_limit.exceeded` | 429 | rate_limited | yes | Per-user or per-tenant request rate exceeded |
+| `rate_limit.exceeded` | 429 | rate_limited | yes | Per-user or per-tenant request rate exceeded, or the tenant already has `budget.max_concurrent_workflows` durable workflows running |
 | `budget.exhausted` | 429 | budget | no | Tenant cost budget or per-request execution budget exhausted |
 | `capability.not_found` | 404 | not_found | no | No such capability for this tenant |
 | `capability.unavailable` | 409 | conflict | no | Capability exists but is not enabled or not active |
@@ -336,12 +406,16 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 | `tool.upstream_error` | 502 | upstream | no | Upstream answered with a non-retryable error |
 | `tool.rate_limited` | 429 | rate_limited | yes | Upstream or platform tool rate limit |
 | `tool.egress_denied` | 403 | policy | no | The tool tried to reach a host outside its allow-list |
+| `tool.outcome_unknown` | 502 | upstream | no | A side-effecting call timed out, lost its connection after the request was sent, or got a 5xx: it may or may not have happened. Never reported as a plain failure; settled by replay, by reconciliation or by a person (§11.7). The flag is for callers — never send the request again; the orchestrator's own replay is decided by §10.5, not by this column |
 | `approval.required` | 202 | policy | no | Execution is paused for approval (carried in results, not as an HTTP error) |
 | `approval.mismatch` | 409 | conflict | no | The approved payload hash does not match the action about to run |
 | `approval.expired` | 409 | conflict | no | The approval window closed |
 | `approval.rejected` | 409 | policy | no | An approver rejected the action |
 | `approval.self_approval` | 403 | policy | no | The requester tried to approve their own action |
 | `approval.not_authorized` | 403 | authorization | no | The caller is not an eligible approver |
+| `approval.incomplete` | 422 | validation | no | A rejection without a reason, or an approval without every acknowledgement ticked |
+| `confirmation.declined` | 409 | cancelled | no | The requester cancelled the action when asked to confirm it |
+| `confirmation.expired` | 409 | cancelled | no | The requester did not confirm in time; nothing was changed |
 | `workflow.deadline_exceeded` | 504 | timeout | no | The workflow passed its deadline |
 | `workflow.cancelled` | 409 | cancelled | no | The workflow was cancelled |
 | `workflow.durable_engine_unavailable` | 503 | unavailable | yes | The request needs durable execution and no engine is configured or reachable |
@@ -350,7 +424,7 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 | `model.policy_violation` | 403 | policy | no | No permitted model profile for this data classification or residency |
 | `model.output_invalid` | 502 | schema | no | Structured output failed validation after the bounded repair attempt |
 | `knowledge.unavailable` | 503 | unavailable | yes | The knowledge provider could not be reached |
-| `guard.blocked` | 422 | policy | no | An input or output guard blocked the content |
+| `guard.blocked` | 422 | policy | no | A detector's finding refused the content — only in a tenant that set `guards.detection` to `enforce` (§20.3) — or a guard rule failed at `input` (§20.1). The `output` stage never blocks: it removes |
 | `plan.*` | — | validation | no | Plan validation failures, §9.3. Never returned as an HTTP error; they drive plan revision or a refusal. |
 | `internal.error` | 500 | internal | no | Unexpected failure. The body carries only the request id. |
 
@@ -397,10 +471,11 @@ Submit a request. Either natural language (`input.text`) or a direct structured 
 |---|---|---|
 | `conversation_id` | string \| null | Must belong to the caller. Null creates a new conversation. |
 | `input.text` | string | 1–4000 characters after trimming. Required unless `invoke` is set. |
-| `invoke` | object \| null | `{ "capability_id": "...", "arguments": { ... } }`. Skips intent classification; **does not** skip routing, policy, approval or validation. |
+| `invoke` | object \| null | `{ "capability_id": "...", "arguments": { ... } }`, or `{ "proposal_id": "pa_…" }` to start an action an agent proposed (§13.7) — then `capability_id` and `arguments` must be absent: the stored ones are used. Skips intent classification; **does not** skip routing, policy, confirmation, approval or validation. |
 | `mode` | `auto` \| `async` | `auto`: answer inline when the selected engine is the inline one (05 §6.5), otherwise `202`. `async`: always `202`; it needs the durable engine, and without one the request fails with `workflow.durable_engine_unavailable`. |
 | `options.route_only` | bool, default `false` | Classify and route, then stop: the result has `status = completed`, a full `routing` object and no `output`. Nothing is executed. Used by routing evaluations and for debugging. |
 | `options.plan_only` | bool, default `false` | Classify, route, build the plan (compile the workflow, call the planner, or assemble the parts of a compound request), validate it, then stop: the result has `status = completed`, `routing`, a `plan` object (§5.2) and no `output`. Nothing is executed and no approval is created. For a request that routes to a single read it behaves as `route_only`. Used by planner evaluations and by channels that show a workflow before it is started. |
+| `options.confirm` | bool, default `false` | Ask the requester to confirm the resolved action before the first side-effecting step, whatever the origin — unless the capability's `confirmation.mode` is `never` (§13.4). A channel that fills `invoke.arguments` from anything other than what its user entered or selected — a model, a parsed document — must set it. |
 | `locale`, `timezone` | string | Optional. Resolution order: body → `Accept-Language` → user preference → tenant default. |
 | `channel` | enum | Defaults to `api`. |
 | `client_context` | object | ≤ 4 KiB. Opaque to the platform, echoed in events. Never used for authorization. |
@@ -436,9 +511,11 @@ Responses:
     "interpretation": null,
     "citations": [],
     "artifacts": [],
+    "proposed_actions": [],
     "warnings": []
   },
   "clarification": null,
+  "confirmation": null,
   "approval": null,
   "workflow": null,
   "error": null,
@@ -449,12 +526,18 @@ Responses:
 }
 ```
 
-`status` values: `received | running | waiting_input | waiting_approval | completed | failed | refused | cancelled | expired`.
+`status` values: `received | running | waiting_input | waiting_confirmation | waiting_approval | completed | failed | refused | cancelled | expired`.
+
+`waiting_confirmation` is a view, not a stored state. The stored status of the request, its workflow and its
+task is `waiting_approval` whenever a step waits for a decision on its authorization record (§13); the API
+reports `waiting_confirmation`, here and in `workflow.status`, while that record's status is
+`awaiting_confirmation` — the requester is the one being waited for.
 
 | Field | Present when |
 |---|---|
 | `output` | `completed` |
 | `clarification` | `waiting_input` — `{ "question", "missing": ["location"], "options": ["Hanoi", "Da Nang"] }` |
+| `confirmation` | `waiting_confirmation` — `{ "approval_id", "prompt", "summary", "consequences", "payload", "payload_hash", "reversible", "undo", "later_steps", "approval_follows", "expires_at" }` (§13.4). `prompt` is the localised sentence a text channel shows; `approval_follows` says whether someone else must approve after the requester confirms |
 | `approval` | `waiting_approval` — `{ "approval_id", "status", "expires_at", "summary" }` |
 | `workflow` | Any multi-step or durable execution — `{ "workflow_id", "status", "tasks": [ { "task_id", "capability_id", "title", "status" } ] }` |
 | `plan` | `options.plan_only` — `{ "plan_id", "source", "tasks": [ { "task_id", "capability_id", "title", "depends_on", "input", "input_bindings" } ], "validation": { "valid", "issues", "approvals_required", "estimated" } }`; `input` is redacted as it would be in `task_runs` |
@@ -464,6 +547,12 @@ Responses:
 
 `artifacts[]`: `{ "kind": "table" | "json", "title", "capability_id", "output_ref", "data" }` — tool results shown
 to the user as they were returned, never re-typed by a model (05 §8).
+
+`proposed_actions[]`: actions an agent proposes and the user may start (§13.7):
+`{ "proposal_id", "capability_id", "title", "summary", "arguments", "tainted", "expires_at" }`. `title` and
+`summary` are rendered by the platform from the capability's manifest; `arguments` are display-redacted.
+Nothing has been executed, requested or reserved. The user starts one with
+`POST /v1/requests { "invoke": { "proposal_id": … } }`.
 
 `parts[]` (inside `output`, compound requests only — §8.7): one entry per part of the message, in order:
 `{ "index", "text", "status", "reason", "intent", "capability", "output", "clarification", "error" }`. `status`
@@ -491,7 +580,10 @@ arguments in brackets (`name: value`, values cut at 40 characters). A skipped ta
 
 `warnings[]`: machine-readable flags a channel should surface: `ungrounded_numbers`, `limit_exceeded` (an
 agent answered on its last permitted step, 05 §8), `degraded_classification`, `content_removed`,
-`partial_answer` (a retrieval answer with outcome `partial`, §14.4), `compound_answer`.
+`partial_answer` (a retrieval answer with outcome `partial`, §14.4), `compound_answer`, `outcome_unknown` (a
+step may or may not have changed the system of record — §11.7; the text tells the user not to repeat it).
+`content_removed` means an output guard took something out of the text — an image, a link, a value it could
+not trace (§20.4, §20.5); the text says where with `[link removed]` or `[removed]`.
 
 `routing.entities` values carry `value`, `raw`, `type` and, for entities resolved from a system of record,
 `label` (the human-readable name). A channel should show the user how the request was understood — the intent's
@@ -514,7 +606,8 @@ data: {"event_id":"evt_…","type":"task.status_changed","tenant_id":"acme","req
 ```
 
 Event types on this stream: `request.accepted`, `routing.decided`, `plan.validated`, `task.status_changed`,
-`approval.requested`, `approval.decided`, `output.delta` (`{ "text": "…" }`), `request.completed`,
+`confirmation.requested`, `confirmation.decided`, `approval.requested`, `approval.decided`,
+`output.delta` (`{ "text": "…" }`), `request.completed`,
 `request.failed`. The stream closes after a terminal event.
 
 The SSE `id` is the event's `event_id`. Events are read from `runtime.outbox` in (`created_at`, `event_id`)
@@ -539,23 +632,39 @@ the event shape.
 | `GET /v1/workflows/{workflow_id}` | Status and task list |
 | `POST /v1/workflows/{workflow_id}/cancel` | Request cancellation. `202`. Idempotent. `409 conflict.state` if already terminal. Body `{ "reason": str }`. |
 
-### 5.7 Approvals
+### 5.7 Confirmations and approvals
 
 | Method and path | Purpose |
 |---|---|
-| `GET /v1/approvals?status=pending&scope=mine\|assigned` | `mine`: requested by the caller. `assigned`: the caller is an eligible approver. |
-| `GET /v1/approvals/{approval_id}` | The structured approval record (§13.2) |
-| `POST /v1/approvals/{approval_id}/decision` | Approve or reject |
+| `GET /v1/approvals?status=pending&scope=mine\|assigned` | `mine`: requested by the caller, in any status asked for (`status=awaiting_confirmation` lists what the caller has still to confirm). `assigned`: `pending` records the caller is an eligible approver of and did not request. |
+| `GET /v1/approvals/{approval_id}` | The structured record (§13.2). The first read by an eligible approver is recorded (§13.5). |
+| `POST /v1/approvals/{approval_id}/confirmation` | The requester confirms or cancels their own action (§13.4) |
+| `POST /v1/approvals/{approval_id}/decision` | An approver approves or rejects (§13.3) |
+
+Confirmation body:
+
+```json
+{ "decision": "confirm", "payload_hash": "9f2c…e1" }
+```
+
+`decision` is `confirm` or `cancel`. Responses: `200` with the updated record; `409 approval.mismatch`;
+`409 confirmation.expired`; `409 conflict.state` when the record is not awaiting confirmation;
+`404 resource.not_found` for anyone but the requester.
 
 Decision body:
 
 ```json
-{ "decision": "approve", "comment": "Checked against PO budget.", "payload_hash": "9f2c…e1" }
+{ "decision": "approve", "comment": "Checked against PO budget.", "payload_hash": "9f2c…e1", "acknowledged": [0] }
 ```
 
-`payload_hash` is **required** and must equal the stored hash. It proves the approver decided on the payload
-that was displayed. Responses: `200` with the updated approval; `409 approval.mismatch`; `409 approval.expired`;
-`403 approval.self_approval`; `403 approval.not_authorized`; `409 conflict.state` when already decided.
+`payload_hash` is **required** in both bodies and must equal the stored hash. It proves the person decided on
+the payload that was displayed. `acknowledged` lists the positions of the record's `acknowledgements` the
+approver ticked; an approval must list all of them. A rejection must carry a `comment`. Responses: `200` with
+the updated record; `409 approval.mismatch`; `409 approval.expired`; `403 approval.self_approval`;
+`403 approval.not_authorized`; `422 approval.incomplete`; `401 auth.step_up_required` with the challenge
+header when the record needs a recent sign-in; `409 conflict.state` when already decided;
+`404 resource.not_found` for an approver while the record still awaits its requester's confirmation — it is
+not visible to them yet.
 
 ### 5.8 The caller and their preferences
 
@@ -580,30 +689,72 @@ unknown keys are `422`.
 request that is not the caller's. Audit event `request.feedback` records the rating and reason, never the
 comment. Stored in `runtime.request_feedback` (03 §11).
 
+### 5.10 What a channel may do with a result
+
+The platform removes what must not be rendered (§20.4). A channel must not put it back. These rules bind every
+channel — the portal, a chat bridge, an export — and are part of the API contract:
+
+1. `output.text`, each part's `text` and `output.interpretation` are CommonMark. Render them with raw HTML
+   switched off. Everything else in a result — `data`, the cells of an artifact, a citation's title and quote,
+   an evidence value, every field of a confirmation, an approval or a proposed action — is **plain text**:
+   show it as characters, never as Markdown or HTML.
+2. Never fetch a URL in order to show a result: no images, no link previews, no "unfurling". A fetch the user
+   did not ask for is a way to send data out without anyone clicking.
+3. A link opens only when the user clicks it, in a new browsing context with `rel="noopener noreferrer"`, and
+   the destination host is visible before the click.
+4. An export to CSV or a spreadsheet prefixes any cell that begins with `=`, `+`, `-`, `@`, a tab or a carriage
+   return with an apostrophe, so no cell is run as a formula.
+5. A channel that hands results to another system applies the same rules there. If it cannot switch off that
+   system's link previews, it removes the links.
+
 ---
 
 ## 6. Control-plane API
 
 All paths under `/v1`. The permission column is the platform permission checked by policy (§12).
 
+Three rules hold for every path that starts `/v1/admin` (04 §4.7): a `{tenant_id}` in the path must be the
+caller's own tenant — any other is `404 resource.not_found` — unless the row says *operator*; an *operator*
+row needs the permission **and** a subject of the operator tenant; and a write by a person needs a sign-in
+no older than `AEP_ADMIN_MAX_AUTH_AGE_S` — a token with no `auth_time` counts as too old — else
+`401 auth.step_up_required`.
+
+An operator administers a tenant without belonging to it. On a row whose path names the tenant, an operator
+holding `platform.tenants.manage` may name any tenant. On the rows marked *`?tenant_id=`* — which have no
+tenant in their path — an operator passes the tenant as a query parameter; from anyone else the parameter is
+ignored. What an operator can read this way is administrative state — status, settings, enabled packs,
+service clients, subjects and their locks, held changes, usage totals — and never a request, a conversation,
+a document or an audit event of the tenant (04 §5.3).
+
 | Method and path | Permission | Purpose |
 |---|---|---|
 | `GET /v1/capabilities` | authenticated | Capabilities the **caller** may invoke in the caller's tenant. Filters: `domain`, `tag`, `q`. |
 | `GET /v1/capabilities/{capability_id}` | authenticated | One capability with its input and output schemas |
 | `GET /v1/agents` | authenticated | Agents available to the caller's tenant |
-| `POST /v1/registry/validate` | `platform.registry.submit` | Validate a manifest or a pack bundle. Never persists. |
-| `POST /v1/registry/releases` | `platform.registry.submit` | Submit a pack release (multipart: bundle `.tar.gz` + optional `.sig`) |
-| `GET /v1/registry/releases/{release_id}` | `platform.registry.read` | Release state, validation report, transition history |
-| `POST /v1/registry/releases/{release_id}/transitions` | see 08 §9 | Move the lifecycle: `{ "to": "approved", "comment": "…" }` |
-| `GET /v1/admin/tenants` · `POST /v1/admin/tenants` | `platform.tenant.admin` | List and provision tenants |
-| `PUT /v1/admin/tenants/{tenant_id}/packs/{pack_id}` | `platform.tenant.admin` | `{ "enabled": bool, "config": {…} }` |
-| `PUT /v1/admin/tenants/{tenant_id}/role-bindings` | `platform.tenant.admin` | Replace tenant-admin-sourced bindings |
-| `GET /v1/admin/audit-events` | `platform.audit.read` | Filter by `event_type`, `request_id`, `outcome`, time range; cursor by `seq`. Tenant-scoped. |
-| `GET /v1/admin/usage` | `platform.tenant.admin` or `platform.audit.read` | `?from=&to=&group_by=capability\|profile\|day` → requests, calls, tokens and cost from `usage_daily`. Tenant-scoped. |
+| `POST /v1/registry/validate` | *operator* · `platform.registry.submit` | Validate a manifest or a pack bundle. Never persists. |
+| `POST /v1/registry/releases` | *operator* · `platform.registry.submit` | Submit a pack release (multipart: bundle `.tar.gz` + optional `.sig`) |
+| `GET /v1/registry/releases/{release_id}` | *operator* · `platform.registry.read` | Release state, validation report, transition history |
+| `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9 | Move the lifecycle: `{ "to": "approved", "comment": "…" }` |
+| `GET /v1/admin/tenants` · `POST /v1/admin/tenants` · `POST /v1/admin/tenants/{tenant_id}/status` · `POST /v1/admin/tenants/{tenant_id}/purge` | *operator* · `platform.tenants.manage` | List, provision and move a tenant through its life; ask for its purge, which a second operator must confirm before the command that deletes will run (§21.6) |
+| `PUT /v1/admin/tenants/{tenant_id}/packs/{pack_id}` | `{ "enabled": true }`: *operator* · `platform.tenants.manage`. `{ "enabled": false }`: that, or `platform.tenant.admin` in the tenant | `{ "enabled": bool, "config": {…} }`. Enabling seeds the pack's role bindings, except those the tenant has suppressed. When any of those defaults grants a sensitive permission, enabling is held: `202` with a `change_id`, confirmed by an access administrator of the tenant or by a second operator (§21.3) |
+| `PUT /v1/admin/tenants/{tenant_id}/capabilities/{capability_id}` | `platform.tenant.admin` | `{ "enabled": bool, "reason": "…" }` — the tenant's own switch for one capability of an enabled pack. `true` only undoes an earlier `false`. Audit `tenant.capability_switched` |
+| `GET /v1/admin/tenants/{tenant_id}/settings` · `PATCH …/settings` | `platform.tenant.admin`; the operator's keys: *operator* · `platform.tenants.manage` | Read and change `TenantSettings` (§21.3). `200` applied, or `202` with a `change_id` when a second person must confirm |
+| `GET /v1/admin/tenants/{tenant_id}/role-bindings` · `POST …/role-bindings` | `platform.access.admin` | Read the bindings; change them as a set of additions, removals, suppressions and restorations against a version (§21.2). `200` or `202` as above |
+| `GET /v1/admin/changes` · `POST /v1/admin/changes/{change_id}/decision` | The permission the change itself needed, held by someone **other than its requester**; or *operator* · `platform.tenants.manage`. *`?tenant_id=`* | Held changes of the tenant and the decision on one: `approve`, `reject`, or — by its requester only — `cancel` (§21.3) |
+| `GET /v1/admin/subjects` · `POST /v1/admin/subjects/{subject_id}/lock` · `POST …/unlock` | List (`subjects.read`): `platform.access.admin` or `platform.audit.read`. Lock: `platform.subjects.lock`. Unlock: `platform.access.admin`. Nobody locks or unlocks themselves, and the one who locked does not unlock. All three: *operator* for any tenant. *`?tenant_id=`* | Subjects the platform has seen, and the lock (§21.4) |
+| `GET /v1/admin/tenants/{tenant_id}/service-clients` · `PUT …/service-clients/{client_id}` | Read: `platform.access.admin`, or *operator*. Write: *operator* · `platform.tenants.manage` | Machine callers of the tenant (§21.5) |
+| `GET /v1/admin/access/report` · `POST /v1/admin/access/explain` · `POST /v1/admin/access/reviews` | `platform.access.admin` or `platform.audit.read` — of the tenant itself; not an operator's to read or to attest | Who can do what; why one subject can or cannot use one capability; the record that the report was reviewed (§21.8) |
+| `GET /v1/admin/audit-events` | `platform.audit.read`. With `?scope=platform` — the events of the platform itself (tenant `_platform`): *operator* · `platform.tenants.manage` | Filter by `event_type`, `request_id`, `outcome`, time range; cursor by `seq`. Tenant-scoped: there is no parameter that returns another tenant's events, to anyone. |
+| `GET /v1/admin/usage` | `platform.tenant.admin` or `platform.audit.read`; or *operator*. *`?tenant_id=`* | `?from=&to=&group_by=capability\|profile\|day` → requests, calls, tokens and cost from `usage_daily`. Tenant-scoped. |
 | `GET /v1/admin/understanding/reviews` | `platform.understanding.review` | The review queue (06 §6.5). Filters: `status=open\|labelled\|dismissed`, `reason`, `pack`; ordered by `occurrences` descending; cursor. Each item: `{ "review_id", "text", "locale", "reasons", "occurrences", "nearest_intent", "nearest_similarity", "routed_intent", "status", "label" }`. `text` is redacted and is `null` once the request's text has expired. `403` when the tenant has not enabled review. |
 | `POST /v1/admin/understanding/reviews/{review_id}/label` | `platform.understanding.review` | `{ "expected_intent": "<intent id>" \| "none", "note"?: str }` or `{ "dismiss": true }` |
 | `GET /v1/admin/knowledge/sources` · `PUT …/sources/{source_id}/documents` · `PUT …/documents/acl` · `POST …/documents/delete` · `GET …/documents/status` · `POST …/sources/{source_id}/sync` | `platform.knowledge.ingest` | The ingestion API for `push` knowledge sources: documents arrive with their permissions from the pipeline that owns the source. Bodies and rules in §14.6. Tenant-scoped. |
-| `POST /v1/admin/kill-switch` | `platform.killswitch` | `{ "scope": "capability\|agent\|tool\|pack", "id": "…", "reason": "…" }` → sets status `suspended` and bumps the registry revision |
+| `GET /v1/admin/unknown-outcomes` | `platform.tenant.admin` | Tool executions whose outcome is still `unknown` (§11.7): `{ "tool_execution_id", "capability_id", "tool_id", "request_id", "workflow_id", "task_id", "idempotency_key", "args_redacted", "started_at" }`, oldest first. Tenant-scoped. |
+| `POST /v1/admin/tool-executions/{tool_execution_id}/resolution` | `platform.tenant.admin` | `{ "outcome": "done" \| "not_done", "note": "…" }` — records what a person found in the system of record. `409 conflict.state` unless the execution is `unknown`; `note` 10–500 characters. Audited as `tool.outcome_resolved`. |
+| `GET /v1/admin/guard-findings` | `platform.guards.review`; or `platform.knowledge.review` with `stage=ingest` only | What the guards found (§20.6). Filters: `stage`, `guard`, `label`, `action`, `source`, `verdict=none\|correct\|false_positive`, `since`; newest first; cursor. Each item: `{ "finding_id", "stage", "guard", "label", "action", "mode", "score", "source", "request_id", "document_id", "created_at", "excerpt", "verdict" }` — `excerpt` is `null` unless the tenant has `guards.review_enabled`, and always `null` at stage `ingest` (§20.6). Tenant-scoped; audit `guard.findings_read` |
+| `POST /v1/admin/guard-findings/{finding_id}/verdict` | `platform.guards.review` | `{ "verdict": "correct" \| "false_positive", "note"?: str }` — what a person concluded. Changes no setting; feeds the report (06 §8.2). Audit `guard.verdict_recorded` |
+| `POST /v1/admin/knowledge/sources/{source_id}/documents/screening` | `platform.knowledge.review` | `{ "external_id": "…" \| "document_id": "…", "decision": "release" \| "quarantine", "reason": "…" }` — a source owner's decision on one document (§14.6). `release` applies to the stored content only: a changed document is screened again. `quarantine` holds until a release. Audit `knowledge.screening_decided` |
+| `POST /v1/admin/kill-switch` | *operator* · `platform.killswitch` | `{ "scope": "capability\|agent\|tool\|pack", "id": "…", "reason": "…" }` → sets status `suspended` for every tenant and bumps the registry revision. A tenant's own stop is the capability switch above |
 
 `GET /v1/capabilities` response item:
 
@@ -665,7 +816,7 @@ class IntentResult(BaseModel):
     language: str                         # BCP 47 primary subtag, e.g. 'en'
     standalone_text: str | None = None    # the message reworded to stand without the conversation; ≤ 300 characters
     parts: list[RequestPart] = []         # two or more when the message makes separate requests; otherwise empty
-    safety_flags: list[str] = []          # 'suspected_injection', 'disallowed_topic'
+    safety_flags: list[str] = []          # 'suspected_injection' (§20.3)
     classifier: str                       # 'rules' | 'example' | 'llm' | 'rules+llm'
     classifier_version: str
     degraded: bool = False                # the LLM classifier was unavailable
@@ -950,6 +1101,12 @@ class PlanTask(BaseModel):
     when: Condition | None = None         # only in workflow-manifest plans; planners may not emit it
     poll: PollSpec | None = None          # only in workflow-manifest plans; see below
     compensation: CompensationSpec | None = None   # only in workflow-manifest plans; 05 §6.6
+    approval_evidence: list[EvidenceRef] = []      # only in workflow-manifest plans; §13.5
+
+class EvidenceRef(BaseModel):
+    """A fact from an earlier task shown to whoever confirms or approves this one."""
+    label: str                            # ≤ 60 characters
+    binding: InputBinding                 # must resolve to a scalar or an array of scalars
 
 class CompensationSpec(BaseModel):
     """How to undo a side-effecting task if the workflow fails after it succeeded."""
@@ -1019,25 +1176,30 @@ class PlanValidationReport(BaseModel):
     issues: list[PlanIssue]
     resolved_versions: dict[str, str]     # task_id -> capability version
     approvals_required: list[str]         # task ids that will pause for approval
+    confirmations_required: list[str]     # task ids that will pause for the requester's confirmation (§13.4)
     estimated: dict[str, int]             # {'tasks': n, 'depth': n, 'max_parallel': n}
 ```
+
+`approvals_required` and `confirmations_required` come from the obligations of the policy pre-check (check 5).
+Tasks are evaluated in topological order; once one side-effecting task carries the confirmation obligation,
+later tasks are evaluated with `context.confirmation = "inherited"` (§12.1), so normally one task is listed.
 
 Checks, in order. All issues are collected (do not stop at the first) except that a schema failure short-circuits.
 
 | # | Check | Issue code |
 |---|---|---|
 | 1 | Plan parses as `Plan`; `plan_version` is supported | `plan.schema_invalid` |
-| 2 | Task ids are unique and match the task-id pattern | `plan.schema_invalid` |
+| 2 | Task ids are unique and match the task-id pattern; none begins `undo_`, which is reserved for the compensation tasks the core creates (05 §6.6) | `plan.schema_invalid` |
 | 3 | Every `capability_id` exists in the registry; for a `planner` plan it is also in `grounding.offered` (`details.reason = "not_offered"` otherwise) | `plan.unknown_capability` |
 | 4 | The capability is active (or deprecated and pinned) and enabled for the tenant, and is not of execution type `workflow` (a workflow is started from a request, never nested inside a plan — 05 §7) | `plan.capability_not_available` |
 | 5 | Policy pre-check `capability.invoke` allows the subject for each task | `plan.unauthorized_task` |
 | 6 | Every `depends_on` and binding `task_id` refers to a task in the plan | `plan.unknown_task_ref` |
 | 7 | The dependency graph is acyclic (Kahn's algorithm) | `plan.cycle` |
 | 8 | Literal `input` values validate against the capability input schema with bound arguments, and arguments the capability's `inputDefaults` cover, treated as present | `plan.input_invalid` |
-| 9 | Each binding `path` — in `input_bindings`, `output_bindings`, conditions and compensations — resolves against the producing capability's output schema. A binding may not reference an `optional` task, whose output may never exist | `plan.binding_invalid` |
+| 9 | Each binding `path` — in `input_bindings`, `output_bindings`, conditions, compensations and approval evidence — resolves against the producing capability's output schema; an evidence binding resolves to a scalar or an array of scalars; a compensation binds only to the output of the task it compensates. A binding may not reference an `optional` task, whose output may never exist | `plan.binding_invalid` |
 | 10 | Task count ≤ `max_tasks`; longest path ≤ `max_agent_hops`×2; widest level ≤ `max_parallel_tasks`×4 | `plan.budget_exceeded` |
-| 11 | Every side-effecting task's capability declares `idempotent: true` or a compensation | `plan.side_effect_without_idempotency` |
-| 12 | A `planner` or `compound` plan contains no `when`, `poll`, `compensation` or `output_bindings` and no side-effecting task (`details.reason = "side_effect_in_model_plan"`); a `planner` plan also has no task above tier R1; in any plan, no task has risk tier R4 and a task with `poll` is side-effect free | `plan.forbidden_content` |
+| 11 | Every side-effecting task's capability declares `idempotent: true` or a `reconcile` look-up, or the task has a compensation | `plan.side_effect_without_idempotency` |
+| 12 | A `planner` or `compound` plan contains no `when`, `poll`, `compensation`, `approval_evidence` or `output_bindings` and no side-effecting task (`details.reason = "side_effect_in_model_plan"`); a `planner` plan also has no task above tier R1; in any plan, no task has risk tier R4 and a task with `poll` is side-effect free | `plan.forbidden_content` |
 | 13 | No string value in `input` looks like code, shell, SQL DDL/DML or a URL unless the target schema field has `format: uri` | `plan.forbidden_content` |
 | 14 | Data flow respects classification: output of a `confidential`/`restricted` capability is not bound into a capability whose manifest lists a lower `maxInputClassification` | `plan.data_policy_violation` |
 | 15 | `planner` plans only — **argument grounding**: every literal leaf value in a task's `input` comes from the request (rules below) | `plan.ungrounded_argument` |
@@ -1079,6 +1241,10 @@ Terminal: `succeeded`, `failed`, `cancelled`, `skipped`.
 Workflow: `created | validating | running | waiting_input | waiting_approval | completed | failed | cancelled | expired`.
 Terminal: `completed`, `failed`, `cancelled`, `expired`.
 
+`waiting_approval` means "waiting for a person to decide on this step's authorization record" (§13): the
+requester's confirmation, the approval of others, or one after the other. The core does not distinguish them;
+the API reports the first as `waiting_confirmation` (§5.2).
+
 ### 10.2 Task transitions
 
 Any transition not in this table raises `IllegalTransition` and is a bug.
@@ -1097,8 +1263,9 @@ Any transition not in this table raises `IllegalTransition` and is a bug.
 | `running` | succeeded | `succeeded` | |
 | `running` | succeeded, task has `poll`, `until` is false, poll time remains | `retry_scheduled` | Delay = `interval_seconds`; does not consume a retry attempt. A polling task must be side-effect free. |
 | `running` | succeeded, task has `poll`, `until` is false, poll time exhausted | `failed` | `tool.timeout` |
-| `running` | failed, error retryable, attempts remain | `retry_scheduled` | |
-| `running` | failed, otherwise | `failed` | |
+| `running` | failed with `tool.outcome_unknown`, the task is not idempotent, and it has made fewer reconcile attempts than `TaskMeta.reconcile_delays_ms` has entries | `retry_scheduled` | Delay = the next entry (from `AEP_RECONCILE_DELAYS_S`); `reconcile_attempts += 1`; does not consume a retry attempt. The next attempt looks the action up and does not call the write tool (§11.7) |
+| `running` | failed, error retryable, attempts remain | `retry_scheduled` | For a side-effecting task, only when it is idempotent (§10.5) |
+| `running` | failed, otherwise | `failed` | A non-optional task that ends `failed` with `tool.outcome_unknown` stops the workflow **without compensation** (05 §6.6). An optional one does not fail the workflow, as for any optional failure; its execution row still waits to be settled (§11.7) |
 | `retry_scheduled` | retry due | `ready` | |
 | `pending`, `ready`, `waiting_approval`, `retry_scheduled`, `running` | cancel | `cancelled` | A `running` task is cancelled co-operatively; its tool may already have had an effect |
 
@@ -1127,10 +1294,13 @@ class TaskMeta(BaseModel):                # facts about a task's capability that
     retry: RetryPolicy
     side_effect: bool
     idempotent: bool
+    reconcile_delays_ms: tuple[int, ...] = ()   # non-empty when the capability declares `reconcile`:
+                                                # the wait before each look-up (§11.7)
     timeout_seconds: int
 
 def initial_state(plan: Plan, *, workflow_id: str, budget: ExecutionBudget,
-                  deadline_at: datetime, task_meta: dict[str, TaskMeta]) -> ExecutionState: ...
+                  deadline_at: datetime, task_meta: dict[str, TaskMeta],
+                  taint: Taint = Taint()) -> ExecutionState: ...   # the request's starting taint (§3.3)
 
 def apply(state: ExecutionState, event: Event, now: datetime) -> tuple[ExecutionState, list[Effect]]: ...
 ```
@@ -1171,6 +1341,7 @@ NAMED_POLICIES = {
     "none": RetryPolicy(),
     "transient-only": RetryPolicy(max_attempts=3,
         retry_on=frozenset({"tool.timeout", "tool.upstream_unavailable", "tool.rate_limited",
+                            "tool.outcome_unknown",
                             "model.unavailable", "model.rate_limited", "knowledge.unavailable"})),
 }
 ```
@@ -1181,6 +1352,21 @@ Delay after failed attempt *n* (1-based):
 Never retried, whatever the policy says: categories `validation`, `authentication`, `authorization`, `policy`,
 `schema`, `business_rule`, `budget`. A non-idempotent side-effecting task is never retried automatically; it
 fails and the workflow's compensation, if declared, runs.
+
+`tool.outcome_unknown` — a write that may have happened (§11.7) — follows its own rule, in this order:
+
+1. The task is idempotent and its policy retries the code: retried with the **same idempotency key**, like any
+   transient failure; the system of record answers with what it did the first time.
+2. The task is not idempotent and is reconcilable: up to three further attempts, each of which looks the
+   action up and never calls the write tool. The waits are `AEP_RECONCILE_DELAYS_S`: 5 s after the failure,
+   30 s after the first look-up, 120 s after the second — so the look-ups fall 5, 35 and 155 seconds after
+   the unanswered call.
+3. Otherwise, or when 1 or 2 is exhausted: the task ends `failed` with `tool.outcome_unknown`; unless the task
+   is optional the workflow ends `failed`; and **no compensation runs** — undoing earlier steps around an
+   action that may have happened can make things worse. A person settles it (§11.7).
+
+`should_retry` decides from the error code, the policy's `retry_on` and the task's facts. It does not read
+the catalogue's `retryable` column, which is advice to API callers.
 
 ### 10.6 Engines
 
@@ -1247,10 +1433,12 @@ The gateway returns this to the capability invoker; tools themselves just return
 ```python
 class ToolResult(BaseModel):
     tool_execution_id: str
-    status: Literal["succeeded", "deduplicated"]
+    status: Literal["succeeded", "deduplicated", "reconciled"]   # reconciled: found in the system of record (§11.7)
     output: dict[str, JsonValue]          # validated against the output schema
     output_ref: str                       # runtime.task_outputs
-    tainted: bool                         # true if the tool manifest marks its output as untrusted content
+    tainted: bool                         # the manifest says `outputTrust: untrusted` — unless the adapter can show
+                                          # that no untrusted field is in this result (§20.7)
+    flagged: bool = False                 # the tool_output stage found hidden text or a likely instruction (§20.3)
     duration_ms: int
     attempt: int
 ```
@@ -1271,6 +1459,7 @@ class ToolCall(BaseModel):
     workflow_id: str | None = None
     task_id: str | None = None
     agent_run_id: str | None = None
+    compensation: bool = False            # true only for an `undo_` task created by the core (05 §6.6)
 ```
 
 `ToolGateway.execute(call: ToolCall, ctx: RequestContext) -> ToolResult`.
@@ -1280,15 +1469,15 @@ Steps run in this order; a failure at step *n* means steps after *n* did not run
 |---|---|---|
 | 1 | Resolve the tool and version from the registry; it must be `active` or pinned-`deprecated` | `tool.not_registered` |
 | 2 | Validate `arguments` against the input schema | `tool.input_invalid` |
-| 3 | Build the policy input (subject, actor chain incl. this tool, resource, context, taint). When `approval_id` is supplied, load and verify that approval first (§13.3) so the caller learns the precise reason | `approval.mismatch`, `approval.expired`, `approval.rejected` |
+| 3 | Build the policy input (subject, actor chain incl. this tool, resource, context, taint). The resource is the tool, with `approval_mode` and `confirmation_mode` copied from the calling capability. When `approval_id` is supplied, load and verify that record first (§13.3) so the caller learns the precise reason; `context.approval` and `context.confirmation` are what the `ApprovalVerifier` reports from stored records — never a value the caller passed | `approval.mismatch`, `approval.expired`, `approval.rejected` |
 | 4 | Evaluate policy action `tool.execute` | `policy.denied`, `policy.unavailable` |
-| 5 | If the decision still carries `require_approval` — none was supplied, or policy does not accept the one that was | `approval.required` |
+| 5 | If the decision still carries `require_approval` or `require_confirmation` — no record was supplied, or policy does not accept the one that was | `approval.required` |
 | 6 | Idempotency: if a `succeeded` execution exists for (`tenant_id`, `idempotency_key`), return it as `deduplicated` | — |
-| 7 | Rate limit (per tenant per tool, token bucket in Valkey) | `tool.rate_limited` |
+| 7 | Rate limit: per tenant per tool (token bucket in Valkey), and, when the manifest sets `rateLimit.perSubjectPerHour`, per subject per tool over a sliding hour | `tool.rate_limited` |
 | 8 | Insert `tool_executions` row `running`; redact arguments for storage | — |
 | 9 | Resolve connector credentials; build `ToolContext` with the egress allow-list | `tool.upstream_unavailable` if a secret is missing |
-| 10 | Execute under `asyncio.timeout(timeout_seconds)` | `tool.timeout`, `ToolError` |
-| 11 | Validate the output against the output schema | `tool.output_invalid` |
+| 10 | Execute under `asyncio.timeout(timeout_seconds)` | `tool.timeout`, `ToolError`; for a side-effecting tool `tool.outcome_unknown` (§11.7) |
+| 11 | Validate the output against the output schema. Then run the `tool_output` stage (§20.1) over every string in it: clean it, redact secrets in free text (§20.5) and — for a tool whose output is untrusted — screen it. Validate again when the stage changed anything: a value that cleaning made invalid is an invalid output, never one bound onward. What is stored, shown to a model or shown to a person is the cleaned output | `tool.output_invalid` |
 | 12 | Store the output (`task_outputs`), redact for logs, update the row to `succeeded` | — |
 | 13 | Emit audit event `tool.executed` and telemetry | — |
 
@@ -1297,12 +1486,24 @@ Recording rules:
 - A failure at step 1 or 2 is a caller error: it raises, is logged and counted, and leaves no row.
 - A refusal at step 4, 5 or 7 inserts a terminal row (`denied`, or `failed` for a rate limit) and emits
   `tool.executed` with `outcome = denied` — a refused action is as auditable as a performed one.
-- From step 8 on, the `running` row is updated to `succeeded`, `failed` or `timeout` with the `ErrorInfo`, and
+- From step 8 on, the `running` row is updated to `succeeded`, `failed`, `timeout` or — for a side-effecting
+  tool whose outcome cannot be established — `unknown`, with the `ErrorInfo`, and
   the audit event is written in the **same transaction** as that update. For a side-effecting tool, if that
   transaction fails the call fails; for a read-only tool the audit failure is logged and the result returned.
 - Only one execution per (`tenant_id`, `idempotency_key`) may be `running` at a time (a partial unique index).
   A second caller gets `conflict.state`, unless the existing row is older than the tool's timeout plus 30
-  seconds, in which case it is marked `timeout` and the new attempt proceeds.
+  seconds, in which case it is marked `timeout` — `unknown` for a side-effecting tool, whose process may have
+  died after sending — and the new attempt proceeds.
+- A definite answer to an attempt settles the earlier `unknown` rows of the same key: they become `timeout`
+  with `resolution = 'replayed'` (§11.7).
+- A side-effecting execution is never left `running` once nobody is waiting for it. An engine that loses the
+  activity executing a write — a timeout, a dead worker — sets that task's `running` rows to `unknown`
+  before it reports the failure, so the retry of an idempotent task does not meet `conflict.state` and a
+  non-idempotent one is visible to whoever must settle it. A worker job does the same for any `running` row
+  of a side-effecting tool older than its timeout plus 30 seconds. A late answer from the first attempt may
+  still complete an `unknown` row — a definite answer always wins — with one exception that keeps the
+  one-`succeeded`-row-per-key guarantee (03 §6): if another row for the key is already `succeeded` (the replay
+  got there first), the late row becomes `timeout` with `resolution = 'replayed'` instead.
 
 The gateway performs **one attempt**; retry is the orchestrator's decision (§10.5), which re-enters the pipeline
 with the same idempotency key. `attempt` is one more than the number of rows already recorded for the key.
@@ -1484,7 +1685,7 @@ depend on how a semantic layer parses "last quarter", and the user is shown the 
 | The dimension's `values` | Check |
 |---|---|
 | `enumerate` | A value equal to a listed value is kept. Otherwise, exactly one listed value or declared alias with the same value key → the value is **replaced** by the listed one and the replacement is reported in `normalised`. Otherwise → `unknown_value`, with the five closest listed values (`difflib` ratio over value keys, highest first). |
-| `search` | One provider lookup as the caller for that exact value (cached). Found → kept. Not found → one lookup with `contains`, limit 5, whose results become `closest` → `unknown_value`. At most three such filters are checked per query; further ones run unchecked and add the warning `unverified_filter_values`. |
+| `search` | One provider lookup as the caller for that exact value (cached). Found → kept. Not found → one lookup with `contains`, limit 5, whose results become `closest` → `unknown_value`. For a dimension declared `untrusted` the error carries **no** `closest` — only the count and the advice to use the `values` operation: an error message is not content-marked and does not taint, so it must not carry text an outsider wrote (§20.7). At most three such filters are checked per query; further ones run unchecked and add the warning `unverified_filter_values`. |
 | `none` | Not checked |
 
 A value for a number, boolean or time member must parse as a number, `true`/`false`, or an ISO date
@@ -1553,6 +1754,64 @@ class SemanticProvider(Protocol):
 `ProviderQuery`: measures, dimensions, segments, one optional time dimension with granularity and absolute
 dates, filters, order, limit, timezone. `ProviderResult`: `columns`, `rows`, `last_refresh_time`.
 
+### 11.7 Unknown outcomes and reconciliation
+
+A call to a tool with `sideEffect: true` that was sent and not answered has an **unknown** outcome: the system
+of record may have acted. Recording it as a failure invites the user to ask again, which is how duplicate
+orders, payments and messages are made. The platform never does.
+
+**What counts.** At gateway step 10, for a side-effecting tool, each of these ends the execution `unknown`
+with error `tool.outcome_unknown`:
+
+- the gateway's own timeout fires;
+- the tool raises `ToolError("tool.outcome_unknown")` or `ToolError("tool.timeout")`;
+- the tool raises anything that is neither a `ToolError` nor an egress denial (which is raised before a
+  request leaves).
+
+`ctx.http` (05 §9) raises `tool.outcome_unknown` for a side-effecting tool when a request was written and no
+definite answer came back — a read timeout, a connection lost after sending, or a 5xx response — and keeps
+`tool.upstream_unavailable` for failures before anything was sent (name resolution, connection, TLS), which are
+safe to report as failures. A 4xx is an answer: the action did not happen.
+
+**Settling it.** Three ways, tried in this order (the retry rules are §10.5):
+
+| The capability declares | What the platform does | Result |
+|---|---|---|
+| `risk.idempotent: true` | Re-enters the pipeline with the same idempotency key | The upstream returns what it did the first time; one action |
+| `reconcile` (below) | On each later attempt, calls the lookup instead of the tool | Found → the `unknown` row becomes `succeeded` and the task succeeds with status `reconciled` and the output the lookup returned. Not found on the third attempt → the row becomes `failed`, the task fails with `tool.upstream_unavailable` (`details.reconciled = "absent"`), and compensation runs as for any failure |
+| Neither, or the above exhausted | Nothing more | The task fails with `tool.outcome_unknown`; the workflow fails without compensation; the row stays `unknown` until a person resolves it |
+
+**`reconcile`** on a capability manifest (08 §4) names a read-only capability that answers "was this done?":
+
+```yaml
+reconcile:
+  capability: collections.promise.find     # executionType tool, no side effect, tier ≤ R1
+  input:
+    case_id: $args.case_id                 # $args.<path>: a value of the write's resolved arguments
+    request_key: $ctx.idempotency_key      # the key the write was sent with
+```
+
+Its output must be `{ "found": bool, "output": object | null }`; when `found` is true, `output` validates
+against the write capability's output schema. The invoker calls it through the gateway as the same subject —
+its own policy check, its own audit row. A lookup that fails counts as an attempt and leaves the row `unknown`.
+Which attempt it is comes from the task's persisted `reconcile_attempts` (1, 2 or 3), never from counting
+rows: a lookup refused before it reached the gateway leaves no row and is an attempt all the same.
+
+**An optional step.** An unknown outcome on an optional task does not stop the workflow — an optional failure
+never does — but it is settled in the same three ways, its row stays `unknown` until it is, and the request's
+result carries the warning `outcome_unknown` with the step's title.
+
+**Resolution by a person.** `GET /v1/admin/unknown-outcomes` lists the open rows; `POST
+/v1/admin/tool-executions/{id}/resolution` records `done` (the row becomes `succeeded`, with no output) or
+`not_done` (`failed`), with a note and the resolver's id. Recording a resolution does not resume or compensate
+the workflow: what happens to its remaining steps is the decision of whoever resolved it, guided by the
+runbook (07 §7). The row's `resolution` is one of `replayed`, `reconciled_done`, `reconciled_absent`,
+`manual_done`, `manual_not_done`, or null while open.
+
+**What the user is told.** A request that ends on an unsettled write has `status = failed`, error
+`tool.outcome_unknown`, the warning `outcome_unknown`, and the template `fail.outcome_unknown`: it says the
+action may have happened, that it must not be repeated, and that the owner has been alerted.
+
 ---
 
 ## 12. Policy
@@ -1566,8 +1825,8 @@ Shape follows the OpenID AuthZEN Authorization API 1.0 information model (subjec
 ```json
 {
   "subject": {
-    "type": "user", "id": "8f1c…", "tenant_id": "acme",
-    "roles": ["employee", "collections_analyst"], "groups": [],
+    "type": "user", "id": "8f1c…", "tenant_id": "acme", "operator": false,
+    "roles": ["employee", "collections_analyst"], "groups": ["/staff", "/collections/analysts", "/teams/early_stage"],
     "attributes": { "team": "early_stage" },
     "permissions": ["collections.metrics.read", "collections.cases.read"]
   },
@@ -1580,7 +1839,7 @@ Shape follows the OpenID AuthZEN Authorization API 1.0 information model (subjec
     "permission": "collections.metrics.read",
     "execution_type": "agent",
     "risk_tier": "R1", "side_effect": false, "external_communication": false,
-    "approval_mode": "policy",
+    "approval_mode": "policy", "confirmation_mode": "auto",
     "classification": "confidential", "residency": "any",
     "enabled_for_tenant": true, "status": "active"
   },
@@ -1589,6 +1848,9 @@ Shape follows the OpenID AuthZEN Authorization API 1.0 information model (subjec
     "environment": "dev", "time": "2026-12-06T02:15:30.123Z",
     "tenant_settings": { "r2_requires_approval": false, "r3_dual_control": false },
     "taint": { "untrusted_content": false },
+    "origin": "text", "confirm_requested": false,
+    "compensation": false,
+    "confirmation": "none",
     "acting_agent": null,
     "approval": null,
     "arguments_summary": {},
@@ -1600,6 +1862,10 @@ Shape follows the OpenID AuthZEN Authorization API 1.0 information model (subjec
 `context.arguments_summary` holds only the argument fields the capability manifest lists under
 `spec.authorization.policyArguments` — policy never sees the whole payload.
 
+`subject.operator` is true when the subject's tenant is `AEP_OPERATOR_TENANT`. `subject.roles`, `groups` and
+`attributes` are the `Principal`'s — granted by this tenant (§3.1). `actor_chain` is in the input as a
+record; rules read `context.acting_agent`, the current actor, and nothing further up the chain.
+
 `context.acting_agent`, when the call is made by an agent on the subject's behalf:
 `{ "id": "collections.analyst_agent", "version": "1.0.0", "allowed_capabilities": ["collections.semantic.describe", "collections.semantic.values", "collections.semantic.query"] }`.
 The example above shows the invocation *of* the agent-backed capability by the user, so it is `null` there; it is
@@ -1608,19 +1874,42 @@ set on the capability invocations the agent itself makes.
 `context.approval`, when an approval accompanies the call:
 `{ "approval_id", "status": "approved", "payload_hash", "expected_payload_hash", "approver_ids": [..], "requested_by", "expires_at" }`.
 `payload_hash` is the hash stored on the approval; `expected_payload_hash` is recomputed by the platform from the
-arguments about to run.
+arguments about to run. It is `null` for a record that needed only the requester's confirmation
+(`min_approvals = 0`): that record is represented by `context.confirmation` alone.
+
+For `tool.execute` the resource is the tool, with `approval_mode` and `confirmation_mode` copied from the
+capability that calls it, so the gateway's decision and the invoker's rest on the same facts.
+
+`resource.external_communication` is true when the capability declares `risk.externalCommunication`, **or**
+when the tool behind it can reach a host outside the enterprise (`is_external`, §20.8). The second half is
+computed by the platform from the tool's egress list, at the invoker and again at the gateway, so the control
+does not rest on an author remembering to set a flag.
+
+`context.origin` and `context.confirm_requested` come from the `RequestContext` (§3.3).
+`context.confirmation` says whether the requester has confirmed, and is computed by the platform from stored
+records (the `ApprovalVerifier`, §13.3), at the invoker's preflight and again at the gateway:
+`"given"` when this task's authorization record was confirmed by the subject and its stored hash equals the
+recomputed one; `"inherited"` when an earlier side-effecting task of the same workflow was confirmed;
+`"none"` otherwise. `context.compensation` is `true` only for a task the core generated to undo a step that
+succeeded (`undo_<task_id>`, 05 §6.6): an undo is authorised by the action it reverses and carries neither
+obligation.
 
 Every key shown is always present (`null` when not applicable) so a rule never has to distinguish "absent" from "null".
 
 All dynamic facts are **in the input**. The policy engine holds rules only, no data about tenants or users — so
-a decision is reproducible from its logged input and there is no data-synchronisation path to go stale (ADR-006).
+a decision is reproducible from its input and there is no data-synchronisation path to go stale (ADR-006).
+The input is stored with the decision for `AEP_POLICY_INPUT_RETENTION_DAYS` so that a candidate bundle can be
+replayed over it (§21.8); it holds nothing but what is shown above.
 
 ### 12.2 Permission resolution
 
 Before calling the engine, `aep.policies.permissions.resolve(principal)` computes `subject.permissions`:
-the union of `permission` over `control.role_bindings` rows of the tenant whose `principal` is one of
-`principal.principals()` (role and group entries). Cached per (tenant, sorted roles+groups) for 60 seconds,
-invalidated on a registry revision bump. A permission ending `.*` matches any permission with that prefix.
+the union of `permission` over the `active` rows of `control.role_bindings` of the tenant whose `principal`
+is one of `principal.principals()` (role, group and service entries) — a `suppressed` row grants nothing,
+and neither does a row seeded by a pack that is not currently enabled for the tenant —
+**minus every operator permission unless the subject's tenant is the operator tenant** (§21.1). Cached per
+(tenant, sorted roles+groups, service id) for 60 seconds, invalidated on a registry revision bump, which
+every binding change makes. A permission ending `.*` matches any permission with that prefix.
 
 ### 12.3 Actions
 
@@ -1630,12 +1919,20 @@ invalidated on a registry revision bump. A permission ending `.*` matches any pe
 | `tool.execute` | `tool` | Tool gateway step 4 |
 | `knowledge.read` | `knowledge_source` | Knowledge service before retrieval |
 | `knowledge.write` | `knowledge_source` | Ingestion API (§14.6) before any change to a source's documents or permissions |
+| `knowledge.review` | `knowledge_source` | The screening decision of §14.6 |
+| `guards.review` | `tenant` | The findings list and verdicts of §20.6 |
 | `model.use` | `model_profile` | Model gateway before a call that carries classified data |
 | `request.read` · `conversation.read` · `conversation.delete` | `request` · `conversation` | Runtime API |
 | `workflow.read` · `workflow.cancel` | `workflow` | Runtime API |
 | `approval.read` · `approval.decide` | `approval` | Approvals API |
-| `registry.read` · `registry.submit` · `registry.review` · `registry.activate` | `release` | Control-plane API |
-| `tenant.admin` · `audit.read` · `killswitch.use` | `tenant` | Control-plane API |
+| `registry.read` · `registry.submit` · `registry.review` · `registry.activate` | `release` | Control-plane API — operator plane |
+| `killswitch.use` | `registry_item` | Control-plane API — operator plane |
+| `tenants.manage` | `tenant` (the tenant acted on) | Tenant life, pack enabling, operator-owned settings, service clients; and an operator's read of another tenant's settings, enabled packs, service clients and held changes — operator plane |
+| `tenant.admin` · `audit.read` · `usage.read` | `tenant` | Control-plane API. `usage.read` is open to `platform.tenant.admin` or `platform.audit.read` |
+| `audit.read_platform` | `tenant` with a null tenant id | The platform's own events (`?scope=platform`) — operator plane, `platform.tenants.manage` |
+| `access.admin` · `access.read` · `subjects.read` | `tenant` | Bindings; the access report, its explanation and its review (`access.read`); the list of subjects (`subjects.read`). Both reads are open to `platform.access.admin` or `platform.audit.read`. An operator may read another tenant's subjects — needed to lock one — and not its access report |
+| `subjects.lock` · `subjects.unlock` | `subject`, with `id` = the subject and, for an unlock, `owner_id` = who set the lock | The lock (§21.4). Refused with `lock.self` when the caller is the subject, or unlocks a lock they set |
+| `admin_change.decide` · `admin_change.cancel` | `admin_change`, with `owner_id` = its requester and `permission` = what the change needed | The decision on a held change, by someone else (`change.self`); its withdrawal, by its requester only (`change.not_requester`) (§21.3) |
 | `understanding.review` | `tenant` | Review-queue API (§6) |
 
 ### 12.4 Decision
@@ -1647,6 +1944,7 @@ invalidated on a registry revision bump. A permission ending `.*` matches any pe
   "obligations": {
     "require_approval": { "required": false, "approver_principals": [], "min_approvals": 1,
                           "expires_in_seconds": 86400, "rule": "" },
+    "require_confirmation": { "required": false, "rule": "" },
     "redact_fields": [],
     "max_rows": null,
     "log_level": "metadata_only"
@@ -1662,15 +1960,28 @@ Python: `PolicyDecision(allow, reasons, obligations, policy_revision, decision_i
 obtain an approval and re-evaluate with `context.approval` set; with a valid approval the same rule returns
 `required = false`.
 
-Reason codes (stable strings, used in metrics and audit): `ok`, `tenant.mismatch`, `tenant.suspended`,
-`permission.missing`, `capability.disabled`, `capability.not_active`, `agent.not_allowlisted`,
-`agent.side_effect_forbidden`, `risk.r4_restricted`, `risk.approval_required`, `approval.invalid`, `approval.self`,
+`require_confirmation.required = true` means: "permitted **once the requester has confirmed the resolved
+action**" (§13.4). It is raised for a side-effecting capability called for a user, outside a compensation,
+when `context.confirmation` is `"none"` and any of these holds: `context.origin` is `proposal` (values a model
+chose are always confirmed, whatever the mode); the capability's `confirmation_mode` is `always`; it is `auto`
+and `context.origin` is `text`; it is not `never` and `context.confirm_requested` is true. Both obligations
+may be raised by one decision; one authorization record then carries both stages.
+
+Reason codes (stable strings, used in metrics and audit): `ok`, `tenant.mismatch`,
+`permission.missing`, `scope.operator_only`, `service.not_permitted`, `change.self`, `change.not_requester`,
+`lock.self`, `capability.disabled`,
+`capability.not_active`, `agent.not_allowlisted`,
+`agent.side_effect_forbidden`, `agent.external_after_untrusted`, `risk.r4_restricted`, `risk.approval_required`, `confirmation.required`, `approval.invalid`, `approval.self`,
 `classification.exceeds_clearance`, `residency.violation`, `taint.requires_approval`, `channel.not_allowed`,
 `owner.mismatch`, and pack rules as `pack.<pack_id>.<rule_name>`.
 
-Two further reason codes are produced by the platform itself, before the policy engine is asked, on the
-durable path: `authz.expired` (the workflow's authorization window has closed — 04 §3.5) and `subject.inactive`
-(the identity provider reports the user disabled — WP-10.4).
+Three further reason codes are produced by the platform itself, before the policy engine is asked:
+`tenant.suspended` (the tenant is not `active`), `subject.locked` (the subject is locked, or its service
+client disabled — a job that copies "disabled" from the identity provider sets such a lock, WP-10.4) and
+`authz.expired` (the workflow's authorization window has closed). All three are decided in this order before
+every durable task (04 §3.5); the first two also at ingress, where they are the HTTP errors
+`auth.tenant_suspended` and `auth.subject_locked`. Each is stored as a decision and audited like any other
+denial.
 
 ### 12.5 `PolicyDecisionPoint` protocol
 
@@ -1707,48 +2018,320 @@ def approval_payload_hash(*, tenant_id: str, capability_id: str, capability_vers
 `arguments` are the **resolved** task arguments — after input bindings are substituted — exactly as they will be
 passed to the tool. Any change to any of the five inputs changes the hash and invalidates the approval.
 
-### 13.2 `ApprovalView`
+### 13.2 The authorization record
 
-Returned by `GET /v1/approvals/{id}`.
+One record per side-effecting step that needs a person: the requester's confirmation, the approval of others,
+or one after the other. `ApprovalView` is returned by `GET /v1/approvals/{id}`.
 
 ```json
 {
   "approval_id": "apr_…", "status": "pending",
-  "capability_id": "procurement.purchase_order.create", "capability_version": "1.0.0",
-  "action_summary": "Create a purchase order for 50 units of SKU-1042 from supplier ACME Parts",
+  "confirmation": { "required": true, "confirmed_at": "2026-12-06T02:16:02.000Z", "via": "reply" },
+  "capability_id": "procurement.po.create", "capability_version": "1.0.0", "title": "Create purchase order",
+  "action_summary": "Create a purchase order for 50 units of SKU-1042 from supplier sup_17",
   "justification": "Requested by Alice: 'Create a purchase order for 50 units'",
+  "origin": "text",
   "payload": { "sku": "SKU-1042", "quantity": 50, "supplier_id": "sup_17", "unit_price": "12.50" },
   "payload_hash": "9f2c…e1",
   "consequences": [ "Commits 625.00 USD of the Q4 procurement budget", "Supplier is notified by email" ],
+  "evidence": [ { "label": "Catalogue check", "value": "true", "untrusted": false } ],
+  "acknowledgements": [ "The quantity matches the signed purchase request" ],
+  "reversible": true, "undo": "Cancel purchase order",
+  "later_steps": [ "Notify the requester" ],
+  "taint_sources": [],
   "requested_by": "8f1c…", "acting_agent": null,
   "policy_rule": "risk.approval_required",
-  "approver_principals": ["role:approver"], "min_approvals": 1,
+  "route": 1, "approver_principals": ["role:approver"], "min_approvals": 1,
+  "escalation": { "after_seconds": 14400, "principals": ["role:procurement_manager"], "escalated_at": null },
+  "step_up": true,
   "decisions": [],
-  "expires_at": "2026-12-07T02:15:30.123Z", "created_at": "2026-12-06T02:15:30.123Z",
+  "expires_at": "2026-12-07T02:16:02.000Z", "created_at": "2026-12-06T02:15:30.123Z",
   "request_id": "req_…", "workflow_id": "wf_…", "task_id": "create_po"
 }
 ```
 
-`action_summary` and `consequences` are rendered from the capability manifest's `approval.summaryTemplate` and
-`approval.consequences` with the resolved arguments — deterministic templates, never model-written text, so an
-approver always sees what will actually run.
+| Field | Meaning |
+|---|---|
+| `status` | `awaiting_confirmation` → `pending` → `approved`; or `rejected`, `expired`, `cancelled`. A record that needs no confirmation starts `pending`; one that needs no approval goes from `awaiting_confirmation` straight to `approved`. `cancelled` is reached from `awaiting_confirmation` (the requester cancels, or a newer request supersedes it) and from either open status when the task's payload changes or its workflow is cancelled |
+| `confirmation` | `{ "required", "confirmed_at", "via" }`; `via` is `api` or `reply` (§13.4) |
+| `action_summary`, `consequences` | Rendered from the capability's `approval.summaryTemplate` (its `title` when it has none) and `approval.consequences` with the resolved arguments |
+| `origin` | The request's origin (§3.3) |
+| `evidence` | Facts from earlier steps, declared on the workflow step (§13.5). Stored when the record is created; not part of the hash |
+| `acknowledgements` | Statements an approver must tick to approve (08 §4.2) |
+| `reversible`, `undo` | The capability's `risk.reversible`, and the title of the step's compensation capability or `null` |
+| `later_steps` | Titles of the workflow's other side-effecting steps that have not run yet |
+| `taint_sources` | Where untrusted content entered the run (04 §7.4); empty when the run is not tainted |
+| `route` | 1-based position of the matched entry of the capability's `approval.routes`, or `null` when it declares none |
+| `min_approvals` | 0–3. 0 = the requester's confirmation is the only decision |
+| `step_up` | A decision needs a recent sign-in (§13.3 rule 7): the capability is tier R3 or the run is tainted |
+| `expires_at` | When the current stage lapses: the confirmation while `awaiting_confirmation`, the approval while `pending` |
+| `decisions[]` | `{ "approver_id", "decision", "comment", "created_at" }` |
+
+Everything a person reads here is rendered by the platform from manifest templates and stored data —
+deterministic, never model-written text, so what is confirmed and approved is what will run.
 
 ### 13.3 Decision rules
 
-`ApprovalService.decide(approval_id, approver: Principal, decision, comment, payload_hash)`:
+`ApprovalService.decide(approval_id, approver: Principal, decision, comment, payload_hash, acknowledged)`:
 
-1. Approval exists in the approver's tenant, else `resource.not_found`.
-2. `status == 'pending'`, else `conflict.state`.
+1. The record exists in the approver's tenant and is visible to them (rule 6 of this list, or an auditor),
+   else `resource.not_found`.
+2. `status == 'pending'`, else `conflict.state`. An approver never reaches this rule for a record still
+   awaiting its requester's confirmation — rule 1 hides it from them (`404`); the requester, who can see it,
+   gets `conflict.state`.
 3. `now < expires_at`, else mark `expired` and raise `approval.expired`.
 4. `payload_hash == stored payload_hash`, else `approval.mismatch`.
 5. `approver.subject_id != requested_by`, else `approval.self_approval`.
-6. `approver.principals()` intersects `approver_principals`, and policy `approval.decide` allows, else `approval.not_authorized`.
-7. Insert the decision (unique per approver). One `reject` → status `rejected`. `approve` count ≥ `min_approvals` → `approved`.
-8. Emit audit `approval.decided`; signal the engine.
+6. `approver.subject_type == "user"`, `approver.principals()` intersects `approver_principals`, and policy
+   `approval.decide` allows, else `approval.not_authorized`. Policy requires the permission
+   `platform.approvals.decide`: being named by a route makes a principal *eligible*; the tenant's role
+   bindings make it *able*. A route naming a role that lacks the permission can never be satisfied, which
+   `aep approvals check` reports (§13.5).
+7. If `step_up`: `approver.auth_time` is set and `now − auth_time ≤ approvals.decision_max_auth_age_seconds`,
+   else `auth.step_up_required` with the header
+   `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="<that many seconds>"`
+   (RFC 9470). Nothing is recorded; the client signs the approver in again and repeats the call.
+8. A `reject` whose `comment` has fewer than 3 characters after trimming, or an `approve` whose `acknowledged`
+   is not exactly the positions of every acknowledgement, → `approval.incomplete`.
+9. Insert the decision (unique per approver) with `review_ms` (§13.5). One `reject` → status `rejected`.
+   `approve` count ≥ `min_approvals` → `approved`.
+10. Emit audit `approval.decided`; signal the engine; queue the requester's notification (§13.6).
 
-Verification at execution time (gateway step 5): the approval is `approved`, not expired, belongs to this
-workflow and task, and `approval_payload_hash(...)` recomputed from the arguments about to run equals
-`payload_hash`. A mismatch raises `approval.mismatch` and the action does not run (test scenario T14).
+Verification at execution time (gateway steps 3–5): the record is `approved`, not expired, belongs to this
+workflow and task, its confirmation was given if it was required, and `approval_payload_hash(...)` recomputed
+from the arguments about to run equals `payload_hash`. A mismatch raises `approval.mismatch` and the action
+does not run (test scenario T14).
+
+The invoker and the gateway both learn these facts through one port, and from nowhere else:
+
+```python
+class VerifiedRecord(BaseModel):          # aep.common.approvals
+    approval: ApprovalContext | None      # None for a record that needed only confirmation (§12.1)
+    confirmation: Literal["given", "none"]
+
+class ApprovalVerifier(Protocol):         # aep.common.ports
+    async def verify(self, approval_id: str, call: ToolCall, ctx: RequestContext) -> VerifiedRecord: ...
+    async def confirmation_state(self, workflow_id: str | None, task_id: str | None,
+                                 ctx: RequestContext) -> Literal["inherited", "none"]: ...
+```
+
+`confirmation_state` answers for a call that has no record of its own: `"inherited"` when another task of the
+same workflow has a record with `confirmed_at` set and `requested_by` equal to the subject, `"none"`
+otherwise. `context.confirmation` is `verify(...).confirmation` when the call carries a record that was
+confirmed, else `confirmation_state(...)`. Because the gateway asks the store, a caller cannot claim a
+confirmation that was not given.
+
+### 13.4 Confirmation by the requester
+
+A different control from approval, answering a different question: not "is this allowed?" but "is this what
+you meant?". It is demanded by the policy obligation `require_confirmation` (§12.4) — by default for a write
+asked for in a sentence or proposed by an agent, and not for one submitted from a form.
+
+`ApprovalService.confirm(approval_id, caller: Principal, decision, payload_hash, *, via)`, with `decision`
+`confirm` or `cancel` and `via` `api` or `reply`:
+
+1. The record exists in the caller's tenant and `requested_by == caller.subject_id`, else
+   `resource.not_found`. While a record awaits confirmation only its requester sees it; a holder of
+   `platform.audit.read` can read it and gets `approval.not_authorized` here.
+2. `status == 'awaiting_confirmation'`, else `conflict.state`.
+3. `now < expires_at`, else mark `expired`, cancel the workflow with reason `confirmation.expired`, and raise
+   `confirmation.expired`.
+4. `payload_hash == stored payload_hash`, else `approval.mismatch`.
+5. `cancel` → status `cancelled`; cancel the workflow with reason `confirmation.declined`.
+6. `confirm` → store `confirmed_at`, `confirmed_via` and the evidence of §13.3's decision row. Then, when
+   `min_approvals ≥ 1`: status `pending`, `pending_at = now`, `expires_at = now +` the approval lifetime, and
+   the approvers are notified (§13.6); when `min_approvals = 0`: status `approved`, `decided_at = now`,
+   `expires_at = now +` the approval lifetime — the window in which the confirmed action may run — and the
+   engine is signalled.
+7. Emit audit `confirmation.decided` and the stream event of the same name.
+
+A workflow cancelled for either reason ends `cancelled` with that code as its error, and the request's reply
+is the template `confirm.cancelled` or `confirm.expired`: nothing was changed.
+
+**The lifetime** is `AEP_CONFIRMATION_TTL_S` (15 minutes). A confirmation is a decision made while the
+request is in front of the person; one left overnight is not.
+
+**One at a time.** Creating a record in `awaiting_confirmation` cancels any record of **another workflow**
+awaiting the same requester's confirmation in the same conversation (audit `via = superseded`), and that
+workflow with it. Records of the same workflow are left alone: a workflow whose first writes run in parallel
+has one record per write, each confirmed on its own through the endpoint.
+
+**A reply in a text channel.** A message is treated as the decision only when all of these hold (05 §2.2):
+the caller has exactly one record awaiting confirmation in that conversation, not expired; no request has been made in
+the conversation since the record was created; and the message, folded and stripped of trailing punctuation,
+is one of the words in the locale's `confirm.words.yes` (`confirm`, `confirmed`, `yes`, `yes confirm`,
+`go ahead`, `proceed`) or `confirm.words.no` (`cancel`, `no`, `stop`, `abort`). The platform then calls
+`confirm` with the stored hash and `via = "reply"` — the hash is that of the one record the conversation last
+showed. Any other message is handled as an ordinary message and leaves the record as it is, still confirmable
+through the endpoint until it lapses. No model reads a confirmation, and "yes, but make it 60" is not one: it
+is a new request, which is previewed in its turn.
+
+**What is shown.** `RequestResult.confirmation` (§5.2), built from the record: the summary, consequences and
+payload, whether the action can be undone, the side-effecting steps that follow, whether someone else must
+approve afterwards, and `prompt` — the template `confirm.prompt` rendered with the summary.
+
+### 13.5 Routes, evidence, escalation and review time
+
+**Routes** choose who approves, and how many, from the arguments. Policy decides *whether* approval is
+needed; the manifest decides *who*.
+
+```python
+class ArgumentCondition(BaseModel):
+    argument: str                         # dotted path into the resolved arguments
+    op: Literal["equals", "not_equals", "in", "exists", "gt", "lt"]
+    value: JsonValue = None
+
+class Escalation(BaseModel):
+    after_seconds: int                    # 300 – 604800
+    principals: list[str]
+
+class ApprovalRoute(BaseModel):
+    when: list[ArgumentCondition] = []    # all must hold; empty = always
+    approver_principals: list[str]
+    min_approvals: int = 1                # 1 – 3
+    escalation: Escalation | None = None
+
+def select_route(approval: ApprovalManifest, arguments: JsonValue) -> tuple[int | None, ApprovalRoute]: ...
+```
+
+`select_route` (module `aep.approvals.routes`, pure) returns the first route whose conditions all hold, with
+its 1-based position. A capability that declares no routes yields `(None, ApprovalRoute(...))` built from its
+`approverPrincipals` (default `["role:approver"]`), one approval and its capability-level `escalation`. A
+route's own `escalation` replaces the capability-level one; a route without one inherits it. `gt`
+and `lt` compare as decimals when both sides are numbers or numeric strings and are false otherwise; a
+missing argument makes every condition but `exists` false. The validator requires the last route to have no
+`when` (08 §12, S22), so a route always matches.
+
+The record's `min_approvals` is `max(route.min_approvals, obligation.min_approvals)` when policy demands
+approval, and 0 when it does not — a route never creates or removes the need for approval. Whether a small
+amount needs approval at all is a pack policy rule over `policyArguments` (04 §4.4).
+
+Every principal a route or an escalation names must hold `platform.approvals.decide` in the tenant (§13.3
+rule 6). A pack cannot grant a platform permission, so this is the tenant administrator's binding.
+`aep approvals check --tenant <id>` lists, for every enabled capability, each route and escalation principal
+and whether a role binding gives it the permission; it exits non-zero when one does not.
+
+**Evidence.** `PlanTask.approval_evidence` (§9.2) — from the workflow step's `approvalEvidence` (08 §7), at
+most 8 entries — is resolved at preflight from the stored outputs of earlier tasks. A scalar is shown as text
+cut at 200 characters; an array of scalars joined with `", "` and cut at 500. `untrusted` is true when the
+producing output is tainted; a channel shows such a value as plain text, marked. Evidence is what the
+approver is given to judge by; it is not what runs, so it is not in the hash. A fact that must still be true
+when the action runs belongs in the arguments — a version, an `etag`, a checksum — where a change breaks the
+hash or is refused by the system of record (deep dive 05 §3.3).
+
+**Escalation and reminder**, both done by the approval sweeper, once each per record: when a `pending` record
+has waited `after_seconds`, the escalation principals are appended to `approver_principals`, `escalated_at`
+is set, `approval.escalated` is audited and they are notified; when it has waited `reminder_after_fraction` of
+its lifetime, its approvers are reminded.
+
+**Review time.** The first `GET /v1/approvals/{id}` by an eligible approver inserts a row in
+`runtime.approval_views`. A decision's `review_ms` is the time from that row to the decision, and 0 when the
+approver decided without reading the record. It is the nearest available sign of habitual approval and is
+reported per capability and per approver (06 §8), never used to block a decision.
+
+### 13.6 Notifications
+
+```python
+class Notification(BaseModel):
+    notification_id: str                  # ntf_<ulid>
+    kind: Literal["approval.requested", "approval.reminder", "approval.escalated",
+                  "approval.decided", "approval.expired"]
+    tenant_id: str
+    approval_id: str
+    audience: Literal["approvers", "requester"]
+    principals: list[str]                 # who should be told: approver principals, or ['user:<requester>']
+    title: str                            # the capability's title
+    summary: str | None                   # action_summary, only when notifications.include_summary is true
+    requested_by: str                     # the requester's username, else their subject id
+    status: str                           # the record's status
+    expires_at: datetime | None
+    link: str | None                      # notifications.link_base + '/approvals/' + approval_id
+
+class Notifier(Protocol):                 # aep.common.ports
+    async def send(self, notification: Notification) -> None: ...
+```
+
+The first three kinds go to approvers, the last two to the requester. A notification never contains the
+payload, the evidence or the arguments.
+
+Delivery is an outbox: the approval service inserts a `runtime.notifications` row in the same transaction as
+the change that caused it, and the worker job `notification_sender` (every 10 s) hands due rows to the
+`Notifier`. A failure is retried after `30 s × 2^(attempts − 1)`, six attempts in all, then the row is
+`failed`, `notification.failed` is audited and counted. A tenant with no `webhook_url` gets rows marked
+`skipped`.
+
+`WebhookNotifier`, the built-in implementation: `POST` the notification as JSON to the tenant's
+`notifications.webhook_url` with `X-AEP-Timestamp: <unix seconds>` and
+`X-AEP-Signature: v1=<hex HMAC-SHA256(secret, timestamp + "." + body)>`, a 5-second timeout. Any 2xx is
+success. The receiver — a chat or mail bridge the enterprise runs — maps `principals` to people.
+
+The URL is tenant configuration, so three rules keep it from becoming a way to make the platform call
+anything. The host must be on the **operator's** list `AEP_NOTIFY_ALLOWED_HOSTS` — checked when the setting is
+written and again at every send; only then is the egress client (05 §9) built for that one host, with
+redirects off. `secret_ref` must be in the tenant's own secret scope, `secret://tenant.<tenant_id>/<name>`.
+And outside `dev`/`test` the URL must be `https`.
+
+### 13.7 Proposed actions
+
+Agents read and propose (04 §6.2). An agent whose manifest lists capabilities under `mayPropose` (08 §6) may
+return up to three proposals with its answer; the platform checks each, stores it and shows it. Nothing runs.
+
+```python
+class ProposedAction(BaseModel):
+    proposal_id: str                      # pa_<ulid>
+    capability_id: str
+    capability_version: str
+    title: str                            # the capability's title
+    summary: str                          # rendered from the capability's proposal.summaryTemplate
+    arguments: dict[str, JsonValue]
+    tainted: bool
+    expires_at: datetime                  # created_at + AEP_PROPOSAL_TTL_S
+```
+
+`validate_proposal(candidate, agent, ctx, grounding)` (module `aep.approvals.proposals`) drops a candidate —
+with a reason that is counted, never shown — unless all of these hold, checked in order:
+
+| # | Check | Drop reason |
+|---|---|---|
+| 1 | The capability is in the agent's `mayPropose` | `not_listed` |
+| 2 | It is active and enabled for the tenant, and the policy pre-check `capability.invoke` allows the **user** (no acting agent) | `not_permitted` |
+| 3 | The arguments, with `inputDefaults` applied, validate against its input schema | `invalid_arguments` |
+| 4 | No string looks like code, shell, SQL or a URL (§9.3 check 13) | `forbidden_content` |
+| 5 | Every leaf value is grounded (below) | `ungrounded` |
+| 6 | It is not a duplicate of an earlier proposal in the same answer (same capability and canonical arguments), and fewer than three have been kept | `duplicate`, `too_many` |
+
+A leaf value is grounded when it is text for one of the capability's free-text inputs (`planning.freeTextInputs`,
+at most 500 characters); or sits under a schema node with `enum` or `const`, or is a boolean or `null`; or
+equals a schema default; or equals an entity value of the request (§8.1); or equals a scalar leaf of the
+output of a successful tool call of this agent run; or occurs in the user's own words (§9.3) — a number as a
+whole number token, a string of 2 to 64 characters as a whole run of tokens. Strings are compared after
+folding (05 §3.1), numbers by value. A model may carry a value from a result to an action; it may not invent
+one.
+
+A kept proposal is stored in `runtime.proposed_actions` with the subject, the arguments, their hash and the
+taint of the agent run — the run's own taint as 05 §8 defines it: the request's, the conversation's when the
+agent was given history, and that of every context call and tool result it read, with their sources — audited as
+`proposal.offered`, and returned in `output.proposed_actions` (§5.2). Proposals are
+taken only from the agent that answers the request or a part of a compound request — not from an agent used
+as a task of a plan.
+
+**Starting one.** `POST /v1/requests` with `invoke: { "proposal_id": … }`:
+
+1. The proposal exists in the caller's tenant with `subject_id == caller`, else `resource.not_found`.
+2. One statement sets `status = 'used'` and `used_request_id` where `status = 'offered'` and
+   `expires_at > now`; no row changed → `conflict.state`. A proposal starts at most one request.
+3. The request continues as an `invoke` of the stored capability with the stored arguments.
+   `RequestContext.origin = "proposal"`, `RequestContext.taint` is the stored taint, and both are written to
+   the `requests` row (§3.3) so they survive into the durable workflow.
+
+A proposal is spent when the request that names it is accepted, whatever becomes of that request; a user who
+cancels at confirmation and changes their mind asks the agent again.
+
+From there it is an ordinary request: routed, authorised as the user, confirmed by the user because of its
+origin (§13.4) — always, even for a capability whose `confirmation.mode` is `never` — approved by someone
+else when policy says so — which it does for any write in a tainted run
+(04 §7.4). The client never sends the arguments, so it cannot change them; and the taint of the run that
+produced the proposal follows it into the action.
 
 ---
 
@@ -1983,8 +2566,30 @@ identity of the pipeline that owns the source (04 §9.8).
 | `PUT /sources/{source_id}/documents` | One document, below | `200 { "document_id", "status": "indexed" \| "unchanged" \| "quarantined" \| "skipped_no_readers", "chunks", "unmapped_principals" }`; `202 { "status": "accepted" }` for content that needs a parser other than `markdown` |
 | `PUT /sources/{source_id}/documents/acl` | `{ "external_id", "acl": [..], "classification"?: str }` | `200 { "changed": bool, "status" }` — no re-embedding |
 | `POST /sources/{source_id}/documents/delete` | `{ "external_ids": [..] }` (≤ 500) | `200 { "deleted": int }` |
-| `GET /sources/{source_id}/documents/status?external_id=` | — | `200 { "status": "indexed" \| "accepted" \| "quarantined" \| "failed", "reason"?: str }` or `404`. `reason` is a short code: `broad_acl`, `no_text`, `parse_error`, `timeout`, `too_many_pages`, `no_readers`. |
+| `GET /sources/{source_id}/documents/status?external_id=` | — | `200 { "status": "indexed" \| "accepted" \| "quarantined" \| "failed", "reason"?: str }` or `404`. `reason` is a short code: `broad_acl`, `no_text`, `parse_error`, `timeout`, `too_many_pages`, `no_readers`, `hidden_text`, `manual`. |
 | `POST /sources/{source_id}/sync` | `{ "started_at": "<ISO-8601>", "allow_mass_delete"?: false }` | `200 { "deleted": int, "acl_synced_at" }`; `409 conflict.state` when the sweep was refused |
+
+**A source owner's decision.** Screening keeps two things out of retrieval: a chunk whose text scored as a
+likely instruction (`suspected_injection`), and a whole document in which hidden text was found (status
+`quarantined`, reason `hidden_text`). Either may be wrong — a security policy that quotes an attack reads like
+one. `POST /v1/admin/knowledge/sources/{source_id}/documents/screening` (§6; permission
+`platform.knowledge.review`, policy action `knowledge.review`) records the decision of someone who has read
+the document:
+
+- `release` sets `screening_released` on the document's chunks and, for a quarantined document, makes it
+  `active`. It applies to the content as stored: when the document changes, its new chunks are screened
+  afresh and the release is gone.
+- `quarantine` sets the document `quarantined` with reason `manual` — the action for a document somebody
+  suspects, without waiting for a pipeline to remove it. It holds until someone releases it: a new version
+  of the document is ingested and stays quarantined, because the usual reason for a manual quarantine is
+  content the screening did not catch, and an edit is not a review.
+
+The platform does not model who owns a source. The decision is open to holders of
+`platform.knowledge.review` in the tenant, and the organisation gives that permission to the people who
+answer for its sources.
+
+Both need a `reason` of at least ten characters, stored with who decided and when, and audited. The CLI
+equivalents are `aep knowledge release` and `aep knowledge quarantine` (05 §10.5).
 
 Document body:
 
@@ -2142,11 +2747,16 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `request.received` | A request is accepted | success |
 | `request.completed` | A request reaches a terminal status | success, failure, denied |
 | `routing.decided` | The execution mode is selected | success |
-| `policy.evaluated` | A decision with `allow = false` **or** carrying an approval obligation (allows are in `policy_decisions`, not audit) | denied, success |
+| `policy.evaluated` | A decision with `allow = false` **or** carrying an approval or confirmation obligation (allows are in `policy_decisions`, not audit) | denied, success |
 | `plan.validated` | A plan passes or fails validation | success, failure |
 | `workflow.started` · `workflow.completed` · `workflow.cancelled` | Workflow lifecycle | success, failure |
 | `tool.executed` | Any tool execution finishes, including denials | success, failure, denied |
 | `approval.requested` · `approval.decided` · `approval.expired` | Approval lifecycle | success, denied |
+| `confirmation.requested` · `confirmation.decided` | The requester is asked to confirm a resolved action; confirms, cancels, or lets it lapse (`details.via`: `api`, `reply`, `expired`, `superseded`) | success, denied |
+| `approval.escalated` | Escalation principals were added to a pending approval | success |
+| `tool.outcome_unknown` · `tool.outcome_resolved` | A side-effecting execution ended with an unknown outcome; it was settled (`details.resolution`, and the resolver for a manual one) | failure, success |
+| `proposal.offered` · `proposal.used` | An agent's proposed action was stored (capability, argument hash, taint — never the arguments); its user started it | success |
+| `notification.failed` | A notification could not be delivered after every attempt (kind and approval id only) | failure |
 | `knowledge.searched` | A retrieval runs (source ids, chunk ids and counts only, never content) | success |
 | `knowledge.answered` | A retrieval capability returns: `outcome`, why it stopped if it did, counts of statements written, kept and removed, the gate used — never the question or the text | success |
 | `knowledge.ingested` | An ingestion job finishes for a source (document and chunk counts) | success, failure |
@@ -2157,10 +2767,21 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `request.feedback` | A user rates a request (rating and reason only) | success |
 | `understanding.review_read` · `understanding.review_labelled` | A reviewer lists the review queue or labels an item (item ids and the label, never text) | success, denied |
 | `registry.release_submitted` · `registry.transition` | Control-plane lifecycle (tenant `_platform`) | success, denied |
-| `tenant.pack_changed` · `tenant.role_bindings_changed` | Tenant administration | success |
+| `tenant.pack_changed` · `tenant.role_bindings_changed` · `tenant.settings_changed` · `tenant.capability_switched` | Tenant administration, once applied: the bindings added, removed, suppressed and restored; the setting keys with old and new values (a secret reference by name only); the capability and the reason | success |
+| `admin.change_requested` · `admin.change_decided` | A change that needs a second person was asked for; it was confirmed, rejected, cancelled or expired (the change id, kind, payload hash, requester and decider) | success, denied |
+| `subject.locked` · `subject.unlocked` | A lock was set or lifted (subject, source, who, the reason; whether running work was cancelled) | success, denied |
+| `service_client.changed` | A machine caller was registered, changed or disabled (tenant `_platform` and the tenant) | success |
+| `tenant.provisioned` · `tenant.status_changed` · `tenant.exported` · `tenant.purged` | A tenant's life (tenant `_platform`): the checklist result; the transition and reason; the export's hash; the purge report | success, failure |
+| `access.report_read` · `access.explained` · `access.review_attested` | The access report was read; one subject's access to one capability was explained; a reviewer recorded a review (period, the report's hash) | success, denied |
+| `access.binding_became_sensitive` | A release made the permission of an existing binding sensitive (the binding, the release, whether its principal is broad). The binding stays active (§21.2) | success |
+| `operator.access` | An operator opened cross-tenant access to this tenant's data (actor, ticket, reason, hours) — written in the tenant's own trail (04 §5.3) | success |
+| `isolation.check_failed` | A check of §21.7 failed (tenant `_platform`: the check and the object it named) | failure |
 | `killswitch.activated` | Emergency suspension | success |
-| `auth.denied` | Token rejected or tenant unresolved (tenant `_platform` when unknown) | denied |
-| `guard.flagged` | An input or output guard flags or blocks content | success, denied |
+| `auth.denied` | Token rejected, client not allowed, tenant unresolved or not active, subject locked (tenant `_platform` when unknown; `details.reason` is a code, never the token) | denied |
+| `guard.flagged` | A guard at any stage records a finding (guard, label, action, stage, mode and source; never the content) | success, denied |
+| `guard.findings_read` · `guard.verdict_recorded` | A reviewer lists findings or records a verdict on one (§20.6) | success, denied |
+| `knowledge.screening_decided` | A source owner releases or quarantines a document (document id, decision and reason) | success, denied |
+| `taint.contained` | A capability with `risk.boundedOutput` returned after reading untrusted content (capability id and the sources it kept from spreading) | success |
 
 Audit `details` contain identifiers, hashes, counts and reason codes. They never contain message text,
 retrieved content, model output, raw tool arguments, or tokens.
@@ -2247,9 +2868,23 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_model_cost_usd_total` | counter | `profile`, `tenant` |
 | `aep_policy_decisions_total` | counter | `action`, `allow`, `reason` |
 | `aep_policy_duration_seconds` | histogram | — |
-| `aep_approvals_total` | counter | `decision` (`approved`,`rejected`,`expired`) |
-| `aep_approval_wait_seconds` | histogram | — |
-| `aep_guard_findings_total` | counter | `guard`, `action`, `source` |
+| `aep_approvals_total` | counter | `capability`, `decision` (`approved`,`rejected`,`expired`) |
+| `aep_approval_wait_seconds` | histogram | `capability` — from `pending` to decided |
+| `aep_approval_review_seconds` | histogram | `capability` — from an approver's first read of the record to their decision; 0 when they decided without reading it (buckets from 1 s) |
+| `aep_approval_escalations_total` | counter | `capability` |
+| `aep_confirmations_total` | counter | `capability`, `outcome` (`confirmed`,`cancelled`,`expired`,`superseded`), `via` (`api`,`reply`,`none`) |
+| `aep_notifications_total` | counter | `kind`, `outcome` (`sent`,`failed`,`skipped`) |
+| `aep_tool_unknown_outcomes_total` | counter | `tool`, `resolution` (`replayed`,`reconciled_done`,`reconciled_absent`,`manual_done`,`manual_not_done`,`open`) |
+| `aep_tool_unknown_outcomes_open` | gauge | — rows still `unknown`, set by the worker every minute |
+| `aep_proposals_total` | counter | `agent`, `outcome` (`offered`,`dropped`,`used`,`expired`), `reason` (drop reason, else `none`) |
+| `aep_guard_findings_total` | counter | `stage`, `guard`, `label`, `action`, `mode`, `source_kind` (`user`,`knowledge`,`tool`,`model`,`template`) |
+| `aep_guard_sanitized_total` | counter | `stage`, `class` (`zero_width`,`bidi`,`tag`,`variation`,`control`,`comment`) |
+| `aep_guard_detector_seconds` | histogram | `detector`, `stage` |
+| `aep_guard_detector_errors_total` | counter | `detector`, `reason` (`timeout`,`error`,`invalid`) |
+| `aep_guard_selfcheck_ok` | gauge | `guard` — 1 when the last self-check found what it planted (06 §8.2) |
+| `aep_taint_runs_total` | counter | `source_kind` (`knowledge`,`tool`,`conversation`,`proposal`,`none`) — one per request |
+| `aep_taint_contained_total` | counter | `capability` |
+| `aep_knowledge_quarantined` | gauge | `source`, `reason` — documents and chunks waiting for a decision |
 | `aep_retrieval_results` | histogram | `source` |
 | `aep_knowledge_answers_total` | counter | `capability`, `outcome` (`answered`,`partial`,`insufficient`), `stopped_by` (`none`,`no_candidates`,`no_relevant`,`model`,`verification`) |
 | `aep_knowledge_gate_total` | counter | `capability`, `gate` (`relevance`,`similarity`,`off`), `result` (`pass`,`stop`) |
@@ -2259,6 +2894,17 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_knowledge_documents` | gauge | `source`, `status` (`active`,`quarantined`,`expired`) — set by ingestion and the daily sweep |
 | `aep_knowledge_sync_age_seconds` | gauge | `source` — time since `acl_synced_at`, for `push` sources |
 | `aep_registry_revision` | gauge | — |
+| `aep_auth_denied_total` | counter | `reason` (`invalid_token`,`client_not_allowed`,`tenant_unresolved`,`tenant_suspended`,`subject_locked`,`step_up_required`) |
+| `aep_isolation_check_ok` | gauge | `check` — 1 when the last run of that check of §21.7 passed |
+| `aep_isolation_tables_not_exercised` | gauge | — tables the last row check could not try because no other tenant had a row in them (§21.7) |
+| `aep_isolation_check_last_run_timestamp_seconds` | gauge | — when the scheduled check last ran to its end, whatever it found. A check that has stopped running looks healthy on the gauge above; this one shows it |
+| `aep_cache_tenant_mismatch_total` | counter | `namespace` — a cached value whose stored tenant was not its key's |
+| `aep_admin_changes_total` | counter | `kind` (`role_bindings`,`settings`,`pack_enable`,`tenant_purge`), `outcome` (`applied`,`held`,`confirmed`,`rejected`,`cancelled`,`expired`,`refused`) |
+| `aep_admin_changes_pending` | gauge | — held changes waiting for a second person, all tenants |
+| `aep_admin_changes_oldest_pending_seconds` | gauge | — the age of the oldest held change still waiting, 0 when there is none |
+| `aep_subject_locks_total` | counter | `source` (`admin`,`operator`,`identity_provider`), `action` (`locked`,`unlocked`), `last_admin` (`true` when the lock left the tenant with no administrator on record, else `false`) |
+| `aep_tenants` | gauge | `status` |
+| `aep_workflows_refused_total` | counter | `reason` (`tenant_limit`) |
 
 ---
 
@@ -2292,7 +2938,7 @@ Header: `{ "alg": "RS256", "typ": "txntoken+jwt", "kid": "<AEP_TXN_KEY_ID>" }`
 |---|---|
 | `aud` | Exactly one audience, and it must be listed in the tool manifest's `connector.auth.audiences` |
 | `exp` | `iat + AEP_TXN_TTL_S` (default 120 seconds, maximum 300) |
-| `sub`, `tenant_id`, `roles`, attribute claims | From the `Principal` (synchronous path) or the `PrincipalSnapshot` (durable path) |
+| `sub`, `tenant_id`, `roles`, attribute claims | From the `Principal` (synchronous path) or the `PrincipalSnapshot` as narrowed before the task (durable path, 04 §3.5). They are what this tenant granted (§3.1) — a first-party service that reads roles from a transaction token never sees another tenant's |
 | `groups` | A copy of `roles`, present because Cube's access policies key on groups |
 | `act` | The acting agent and tool, from the actor chain |
 | `txn` | The platform request id, for correlation in the downstream service's logs |
@@ -2300,6 +2946,12 @@ Header: `{ "alg": "RS256", "typ": "txntoken+jwt", "kid": "<AEP_TXN_KEY_ID>" }`
 Minted only inside the tool gateway, after policy has allowed the call (pipeline step 9). Verified by the
 downstream service against `GET /v1/.well-known/jwks.json`. A transaction token is never returned to a user,
 a model, or a third-party service.
+
+A verifier checks, all of them: the signature against the published keys; `typ` is `txntoken+jwt`; `iss`;
+that `aud` is itself; `exp`; **and that `tenant_id` is a tenant it serves**. There is no token without a
+principal: a `transaction_token` tool invoked on a context that has none fails with `policy.denied`, and no
+other credential is used in its place. The token is a bearer token; what stands in for binding it to its
+sender is in 04 §3.4.
 
 ---
 
@@ -2325,8 +2977,23 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 | `AEP_AUTH_AUDIENCE` | `aep-api` | Expected `aud` |
 | `AEP_AUTH_ALGORITHMS` | `RS256` | |
 | `AEP_AUTH_TENANT_CLAIM` | `organization` | |
-| `AEP_AUTH_ROLES_CLAIM` | `roles` | |
-| `AEP_AUTH_ATTRIBUTE_CLAIMS` | `team,department,region` | Whitelist copied into `Principal.attributes` |
+| `AEP_AUTH_ROLES_SOURCE` | `organization` | `organization`: a person's roles and groups are read from the tenant's entry of the organization claim (§3.1). `claim`: from `AEP_AUTH_ROLES_CLAIM` and `AEP_AUTH_ATTRIBUTE_CLAIMS` — only for an identity provider whose tokens are already scoped to one tenant |
+| `AEP_AUTH_GROUP_ATTRIBUTES` | `team=/teams,department=/departments,region=/regions` | Attribute name = group prefix. The attribute is the last segment of the one group the caller is in directly under the prefix |
+| `AEP_AUTH_ROLES_CLAIM` | `roles` | The roles of a service account; a person's roles only with `AEP_AUTH_ROLES_SOURCE=claim` |
+| `AEP_AUTH_ATTRIBUTE_CLAIMS` | `team,department,region` | Only with `AEP_AUTH_ROLES_SOURCE=claim`: claims copied into `Principal.attributes` |
+| `AEP_AUTH_ALLOWED_CLIENTS` | `aep-portal,aep-dev-cli` | The `azp` values a person's token may carry. `aep-dev-cli` is refused outside `dev`/`test` |
+| `AEP_OPERATOR_TENANT` | *(none; `acme` when unset in `dev`/`test`)* | The tenant whose subjects may hold operator permissions (§21.1). It has no default outside `dev`/`test`: a deployment that forgets it does not start, rather than quietly making some tenant the operator |
+| `AEP_ADMIN_MAX_AUTH_AGE_S` | `900` | How recent a person's sign-in must be for an administrative write (300–86400) |
+| `AEP_ADMIN_TWO_PERSON` | `true` | Whether sensitive grants and security-setting changes wait for a second person (§21.3). `false` is refused outside `dev`/`test` |
+| `AEP_ADMIN_CHANGE_TTL_S` | `259200` | How long a held change waits before it expires |
+| `AEP_SUBJECT_LOCK_CACHE_S` | `30` | How long a process serving requests may go on trusting that a subject is not locked and a service client not disabled (5–300). Durable steps do not use the cache: they read the lock itself (§21.4) |
+| `AEP_SUBJECT_SEEN_INTERVAL_S` | `600` | The subject record is rewritten at most this often per subject, and at once when its roles change |
+| `AEP_POLICY_INPUT_RETENTION_DAYS` | `30` | How long a decision keeps its input (§21.8); 0 keeps none and disables replay |
+| `AEP_CELL_ID` | `local` | The name of this deployment (04 §5.1) |
+| `AEP_CELL_REGION` | `any` | Its region. A tenant whose `data_residency` is neither `any` nor this value cannot be created or served here. `any` is refused outside `dev`/`test` |
+| `AEP_TENANT_PURGE_GRACE_DAYS` | `30` | Days between offboarding and the earliest purge (§21.6), fixed for a tenant when its offboarding starts. A value below 7 is refused outside `dev`/`test` |
+| `AEP_DB_STATEMENT_TIMEOUT_MS` | `10000` | `statement_timeout` on the runtime pool's connections |
+| `AEP_DB_PURGE_URL` | `postgresql+asyncpg://aep_purge:aep_purge@localhost:5432/aep` in `dev`/`test`; none elsewhere | The purge role's connection (03 §1.2). Read by `aep tenants purge` and by nothing else; outside `dev`/`test` it is given to the one-off job that runs an authorised purge and is absent from the API's and the worker's environment |
 | `AEP_AUTH_LEEWAY_SECONDS` | `30` | Clock-skew tolerance |
 | `AEP_POLICY_ENGINE` | `opa` | `opa` \| `static` (`static` only when `AEP_ENV=test`) |
 | `AEP_OPA_URL` | `http://localhost:8181` | |
@@ -2345,6 +3012,10 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 | `AEP_TEMPORAL_NAMESPACE` | `aep` | |
 | `AEP_TEMPORAL_TASK_QUEUE` | `aep-main` | |
 | `AEP_SYNC_TIMEOUT_S` | `25` | Inline execution ceiling |
+| `AEP_CONFIRMATION_TTL_S` | `900` | How long a requester has to confirm a resolved action (60–3600); after it the action is cancelled (§13.4) |
+| `AEP_RECONCILE_DELAYS_S` | `5,30,120` | Waits before each attempt to look up a write whose outcome is unknown (§11.7); exactly three values |
+| `AEP_PROPOSAL_TTL_S` | `86400` | How long an agent's proposed action can be started (§13.7) |
+| `AEP_NOTIFY_ALLOWED_HOSTS` | *(empty)* | Hosts a tenant's notification endpoint may name (§13.6). Empty outside `dev`/`test` means no tenant can configure one. In `dev`/`test` an empty list allows any host |
 | `AEP_COMPOUND_MAX_PARTS` | `3` | Parts of one message that are routed (2–5); later parts are listed, not started (§8.7) |
 | `AEP_REVIEW_COLLECT_LAG_SECONDS` | `300` | The review collector ignores requests newer than this, so it never reads one still in progress |
 | `AEP_AGENT_CONTEXT_MAX_CHARS` | `12000` | Ceiling on the serialised result of one agent `context` call (05 §8) |
@@ -2359,6 +3030,10 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 | `AEP_TXN_TTL_S` | `120` | Maximum 300 |
 | `AEP_TXN_RETIRING_KEYS` | *(empty)* | `kid=path` pairs of public keys that stay in the published key set during rotation |
 | `AEP_FIRST_PARTY_HOSTS` | `api,cube` | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these |
+| `AEP_INTERNAL_HOSTS` | `localhost` | Hosts inside the enterprise, as exact names or `*.suffix`, in addition to `AEP_FIRST_PARTY_HOSTS`. A tool that can reach any other host is *external* (§20.8). The operator's statement of where the boundary is |
+| `AEP_GUARD_DETECTOR_URL` | *(empty)* | Base URL of an external detector (§20.3). Empty: built-in heuristics only. Its host must be internal |
+| `AEP_GUARD_DETECTOR_TIMEOUT_MS` | `300` | Per call on the request path; ingestion allows 5 000 |
+| `AEP_GUARD_FINDING_RETENTION_DAYS` | `90` | `runtime.guard_findings` rows older than this are deleted |
 | `AEP_PACK_TRUSTED_SIGNERS` | *(empty)* | Signer identities accepted on pack bundles (08 §10). Required outside `dev`/`test`. |
 | `AEP_MODEL_KEY_SECRET` | `dev-only-model-key-secret` | Secret from which each tenant's model-gateway key is derived (WP-7.3). Dev default refused elsewhere. |
 | `AEP_SECRETS_BACKEND` | `env` | `env` \| `file` \| `openbao` |
@@ -2376,4 +3051,826 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 Start-up validation (`Settings.validate_for_env()`), each a unit test: outside `dev`/`test` the service refuses
 to start if any of these hold — `AEP_POLICY_ENGINE=static`; `AEP_MODEL_GATEWAY=fake`;
 `AEP_REGISTRY_AUTO_APPROVE=true`; `AEP_PACKS_AUTOLOAD` non-empty; a database URL containing a default dev
-password; `AEP_MODEL_GATEWAY_KEY` equal to the dev key; `AEP_CONTENT_CAPTURE=full`.
+password; `AEP_MODEL_GATEWAY_KEY` equal to the dev key; `AEP_CONTENT_CAPTURE=full`;
+`AEP_INTERNAL_HOSTS` containing a bare `*` or a wildcard with fewer than two labels after the star
+(`*.com`); `AEP_ADMIN_TWO_PERSON=false`; `AEP_AUTH_ALLOWED_CLIENTS` empty or containing `aep-dev-cli`;
+`AEP_OPERATOR_TENANT` unset or empty; `AEP_CELL_REGION=any`; `AEP_TENANT_PURGE_GRACE_DAYS` below 7; a client id listed
+both in `AEP_AUTH_ALLOWED_CLIENTS` and, at registration, as a service client (the registration is refused).
+Readiness fails while the tenant named by `AEP_OPERATOR_TENANT` does not exist or is not `active`, and
+while any registered service client's id is also in `AEP_AUTH_ALLOWED_CLIENTS` — a client added to that list
+after it was registered would otherwise be read, silently, as an application people sign in through.
+In every environment it refuses to start when the host of `AEP_GUARD_DETECTOR_URL` is neither first-party nor
+internal: text sent to a detector is the tenant's content, and it does not leave the boundary on this path.
+
+---
+
+## 20. Guards and untrusted content
+
+The reasoning is in 04 §7 and [deep dive 06](../deep-dives/06-guardrails-and-untrusted-content.md). This
+section is the contract: where text is checked, what each check may do, the labels that carry trust, and what
+is recorded. Two kinds of check exist and they are never confused. A **rule** is deterministic — it removes an
+image, strips an invisible character, refuses a call — and the design depends on it. A **detector** estimates
+whether a text is an attack; it is a sensor, and nothing depends on it being right.
+
+### 20.1 Stages
+
+| Stage | The text | Guards, in order | A finding may |
+|---|---|---|---|
+| `input` | The user's message; through the `TextGuard` port (05 §4.6) also request text a model wrote — the stand-alone wording, the parts of a compound request | `sanitize` → `secrets` → `injection` | redact; flag; block, in `enforce` only (§20.3) |
+| `ingest` | A document's title, its headings and its Markdown body, after parsing and before chunking (05 §10.1) | `sanitize` → `secrets` → `injection`, per chunk | redact; quarantine the chunk; quarantine the document |
+| `tool_output` | Every string in a tool's output, before it is stored; the output is validated before the stage and again after it (§11.4 step 11) | `sanitize` → `secrets` → `injection`, the last only for a tool whose output is untrusted | redact; flag (`ToolResult.flagged`) |
+| `output` | Every text a channel will render: `output.text`, each part's `text`, `output.interpretation` — whoever wrote it, a model or a template | `sanitize` → `markup` → `values` | redact; flag |
+
+```python
+class GuardAction(StrEnum):
+    ALLOW = "allow"; FLAG = "flag"; REDACT = "redact"; BLOCK = "block"
+    QUARANTINE = "quarantine"; WITHHOLD = "withhold"
+
+class Finding(BaseModel):
+    guard: str                            # 'sanitize' | 'secrets' | 'injection' | 'markup' | 'values'
+    label: str                            # 'hidden_text', 'secret', 'injection', 'unscreened', 'image',
+                                          # 'link', 'html', 'ungrounded_value', 'payment_card'
+    action: GuardAction
+    score: float | None = None            # detectors only
+    detail: str = ""                      # a pattern or class name; never the text
+    excerpt: str | None = None            # only when the tenant has review enabled (§20.6)
+
+class Material(BaseModel):                # what the writer of a text was given in this run
+    texts: list[str]
+
+class GuardOutcome(BaseModel):
+    content: str                          # the text to use from here on
+    findings: list[Finding]
+    blocked: bool
+
+class GuardPipeline:                      # aep.guardrails.pipeline
+    async def run(self, stage: str, content: str, ctx: RequestContext | None, *, source: str,
+                  material: Material | None = None) -> GuardOutcome: ...
+    async def run_json(self, stage: str, value: JsonValue, ctx: RequestContext | None, *,
+                       source: str, screen: bool) -> tuple[JsonValue, list[Finding]]: ...
+```
+
+`source` is `user`, `model`, `template`, `tool:<tool_id>` or `knowledge:<source_id>`. `run_json` applies the
+stage to every string leaf of a JSON value and returns the value with those strings replaced; `screen` says
+whether the `injection` guard runs. `ctx` is `None` at ingestion.
+
+A finding's `source` is set by the code that calls the stage, never read from the content. The source
+`selfcheck` is reserved for the worker's self-check (06 §8.2); findings with it are dropped unrecorded.
+Only that job passes it, and nothing a request or a document contains can.
+
+**When a guard itself fails.** A rule fails closed: an internal error in `sanitize`, `secrets`, `markup` or
+`values` blocks at `input`, quarantines the document at `ingest`, replaces the affected string with `[removed]`
+and sets `flagged` at `tool_output`, and replaces the text with the template `fail.output_guard` at `output`.
+A detector fails open to the built-in heuristics: an external detector that is slow, down or wrong never
+blocks a request, because no request depends on it (§20.3).
+
+### 20.2 Cleaning text
+
+`aep.common.text.sanitize_text(s, *, nfkc=False) -> SanitizedText(text, removed: dict[str, int])` is the one
+function every boundary uses. It removes characters a person cannot see and a model can read:
+
+| Class | Code points | Why |
+|---|---|---|
+| `tag` | U+E0000–U+E007F | Invisible copies of ASCII; the usual carrier of hidden instructions |
+| `bidi` | U+202A–U+202E, U+2066–U+2069 | Make text display in a different order than it is stored |
+| `zero_width` | U+200B–U+200F, U+2060–U+2064, U+FEFF | Break up words a filter would match; hide text |
+| `variation` | U+E0100–U+E01EF; and every U+FE00–U+FE0F after the first that follows a character | Carry hidden bytes behind a visible character |
+| `control` | C0 and C1 controls except tab, line feed and carriage return; U+FFF9–U+FFFB | No place in text |
+
+At `input` it is called with `nfkc=True` (compatibility forms folded, as before). Everywhere else the visible
+text is left exactly as it was, so a quote can still be verified against its passage. At `ingest`, HTML
+comments (`<!-- … -->`) are removed as well (class `comment`): a reviewer reading the rendered document never
+sees them, and a model would.
+
+Removing a `tag` or `bidi` character, or more than eight `variation` selectors, from text that came from
+outside (stages `ingest` and `tool_output`) is a finding with label `hidden_text`: nothing legitimate needs
+them in English business text. At `ingest` it quarantines the document (reason `hidden_text`); at
+`tool_output` it sets `ToolResult.flagged`. Removing zero-width characters or comments is counted
+(`aep_guard_sanitized_total`) and is not a finding — both are common in ordinary web copy.
+
+### 20.3 Detection
+
+```python
+class Segment(BaseModel):
+    id: str
+    text: str                             # at most 2 000 characters; the caller cuts longer text into
+                                          # windows that overlap by 200
+    origin: Literal["user", "document", "tool", "model"]
+
+class DetectorFinding(BaseModel):
+    segment_id: str
+    label: str                            # 'injection'; other labels are stored and otherwise ignored
+    score: float                          # 0–1
+
+class Detector(Protocol):                 # aep.guardrails.ports
+    name: str
+    async def detect(self, segments: list[Segment]) -> list[DetectorFinding]: ...
+```
+
+`HeuristicDetector` (`injection_score`, the patterns of WP-6.1) is always present. When
+`AEP_GUARD_DETECTOR_URL` is set, `HttpDetector` is added:
+
+```
+POST <url>/v1/detect
+{ "segments": [ { "id": "s1", "text": "…", "origin": "tool" } ] }          at most 32 segments
+200 { "detector": "prompt-guard-2-22m@1", "findings": [ { "segment_id": "s1", "label": "injection", "score": 0.97 } ] }
+```
+
+Only text is sent — no tenant, no user, no system prompt (detectors score platform prompts as attacks). The
+call has `AEP_GUARD_DETECTOR_TIMEOUT_MS` on the request path and five seconds at ingestion; on a timeout, an
+error or a malformed answer the heuristic score stands alone and `aep_guard_detector_errors_total` counts it.
+At ingestion nothing is waiting, so a failed call is retried three times with back-off first; a document
+indexed without the detector's opinion carries the finding `injection` / `unscreened` (action `flag`), and
+`aep knowledge check` lists it — an attacker who can make the detector time out should not thereby get a
+document in unnoticed.
+A segment's score is the highest any detector gave it. Any classifier can sit behind this contract — an open
+model served locally, or a cloud service reached through the enterprise's own gateway; the reference server
+is `deploy/guard-detector/` (WP-6.10).
+
+A score of 0.80 or more is a finding. What a finding does is set per tenant in `guards.detection`:
+
+| Setting | `observe` (default) | `enforce` |
+|---|---|---|
+| `user_input` | Adds `suspected_injection` to `IntentResult.safety_flags` and stores the finding. The request runs | Also: a score at or above `injection_block_score` refuses the request with `guard.blocked` before routing. A model-written part is refused, a model-written stand-alone wording discarded (05 §4.6) |
+| `content` | Sets `ToolResult.flagged` and stores the finding. The result is used as any untrusted result is: marked, and tainting | Also: an agent is not shown a flagged result — its tool message is `{"error": {"code": "guard.blocked"}}`; a flagged `context` call ends the run with `guard.blocked` |
+
+Ingestion has no mode. A chunk that scores 0.80 or more is kept out of retrieval unless its source is
+`trusted` or its document has been released (§14.6): being kept out has a remedy a source owner controls, and
+an instruction that was indexed does not.
+
+A new detector, and a new threshold, start in `observe`. The move to `enforce` is made on the tenant's own
+numbers (06 §8.2), not on a vendor's.
+
+### 20.4 Markup and links in a result
+
+Applied at the `output` stage to every text field, after `sanitize`:
+
+| Element | Rule |
+|---|---|
+| Images — inline, reference-style, `<img>`, `data:` URIs | Removed, always |
+| Raw HTML | Tags removed, their text kept |
+| Links — inline, reference-style (with their definitions), autolinks `<…>`, and bare URLs beginning `http://`, `https://` or `www.` | Kept only when **both** hold: the host is on the tenant's `link_allowlist`; and the URL is one the run was given — it occurs in the `Material`. Otherwise removed |
+| Any other scheme (`mailto:`, `tel:`, `javascript:`, relative links) | The link is removed; its text stays |
+
+A removed Markdown link leaves its link text, unless that text is itself a URL; a removed bare URL becomes
+`[link removed]`. One function, `normalise_url`, is applied to both sides before they are compared: it
+lower-cases the scheme and host, drops a default port, and percent-encodes spaces, parentheses and angle
+brackets — what the templates' `url` filter does (05 §13), so a link a template built from a value the run
+read still matches. Nothing else is normalised: a URL with a different path, query string or fragment is a
+different URL.
+
+The stage reads the text as a reader will see it. Markdown backslash escapes are resolved before a URL or a
+value (§20.5) is compared, and a replacement is made in the source text at the matching span — so
+`john\_doe@acme.example`, escaped by a template, is still the address the run read.
+
+The second condition is what stops a link from carrying data: a model can be told to build
+`https://allowed.example/search?q=<something it read>`, but it cannot have been *given* that URL. The first
+condition alone was not enough for others — a host on an allow-list has been used as the relay.
+
+`Material` is built by whoever calls the stage: the user's message as the user wrote it; for a retrieval
+answer the passages offered and their documents' `uri`; for an agent every context and tool result of the
+run and any history it was given; for a summary the outputs summarised; for a template every string in the
+validated output data it was rendered from, and the template's own source. Never a text a model wrote in
+this request — not the answer being checked, not the classifier's stand-alone wording, not a planner's
+search text: a model cannot make a value "given" by writing it down first. Citations, artifacts and `data` are structured and are not text for this purpose — a channel shows
+them as plain text (§5.10).
+
+Each removal is a finding (`markup`; label `image`, `link` or `html`; action `redact`) and adds the warning
+`content_removed`.
+
+### 20.5 Values in a result's text
+
+| Class | Recognised by | Rule |
+|---|---|---|
+| `secret` | The global secret patterns (04 §9.2) | Redacted, always, at every stage |
+| `payment_card` | 13 to 19 digits, separators allowed, a first digit of 2 to 6, passing the Luhn check; not a value that matches a pack-declared identifier in full | Redacted, always, at every stage |
+| `email` | An address pattern | At `output`: kept only if the same address, lower-cased, occurs in the `Material` |
+| `phone` | A leading `+` or at least one separator, 8 to 15 digits, not an ISO date and not a decimal | At `output`: kept only if the same digits occur as a phone number in the `Material` |
+| `identifier` | The patterns an enabled pack declares under `dataProtection.identifiers` (08 §3) | At `output`: kept only if the same value occurs in the `Material` |
+
+A value in the last three classes that is not in the `Material` was not read by this run: the model invented
+it or carried it in from somewhere it should not have. Under `enforce` it is replaced by `[removed]` and the
+warning `content_removed` is added; under `observe` it is only recorded. The finding is `values` /
+`ungrounded_value`. Whether a caller may see a value that *was* read is not a guard's question: it was decided
+by the document's ACL, the semantic layer's column rules and policy before the value was ever returned. Pack
+identifiers are also added to the storage redaction rules of 04 §9.2.
+
+At `tool_output` the two redactions apply to free text only — a string whose schema declares no `enum`,
+`const`, `format` or `pattern`. One sixteen-digit number in ten passes the card check, and a case number
+that does must reach the next step as it was: a field that holds an identifier declares its `pattern`.
+Cleaning (§20.2) applies to every string.
+
+Numbers are covered separately, by `response.numericGrounding` (05 §8).
+
+### 20.6 What is recorded, and who may look
+
+Every finding other than `allow` is written three times: an audit event `guard.flagged` (no content), the
+counter `aep_guard_findings_total`, and a row of `runtime.guard_findings` (03 §11) with the stage, guard,
+label, action, mode, score, source, detector name, request or document id and subject.
+
+A row carries an `excerpt` only when the tenant sets `guards.review_enabled`: up to 300 characters around
+what was found, after redaction. Never at stage `ingest`: a finding there names the document and the chunk,
+and whoever decides reads the document where it lives, under its own permissions — an excerpt would show a
+reviewer text that the document's ACL may not let them read. Without it a reviewer sees that something was found and where, and must open
+the request to see what. With it, `platform.guards.review` holders can do what makes a detector usable — look
+at a finding and record whether it was right (`POST …/verdict`, §6). Verdicts change no setting. They are the
+measured false-positive rate that the decision to enforce rests on (06 §8.2).
+
+Rows are deleted after `AEP_GUARD_FINDING_RETENTION_DAYS`.
+
+### 20.7 Trust labels and taint
+
+**What turns taint on.** A run becomes tainted when a model in it is about to be shown text that someone
+outside the platform's review could have written:
+
+| Source string | When |
+|---|---|
+| `knowledge:<source_id>` | Passages are retrieved from a source that is not trusted in this tenant (below) — or from any source when the tenant sets `guards.strict_sources` |
+| `tool:<tool_id>` | A tool with `outputTrust: untrusted` returns, and the adapter cannot show that this result holds no untrusted field. Every MCP tool is untrusted. The semantic adapter reports per result: a `query` taints only when a dimension declared `untrusted` is among its columns, `values` only for such a dimension, `describe` never |
+| `conversation:<conversation_id>` | History or the rolling summary placed in a prompt includes an assistant turn that a tainted request produced. For an agent this taints its run. For the classifier it taints the **request** whenever the request then goes on in the classifier's stand-alone wording and not in the user's own words — that wording was written by a model that had just read the turn (05 §2.3) |
+| the stored sources of a proposal | A request is started from a proposed action whose agent run was tainted (§13.7) |
+
+A source is trusted in a tenant when its manifest says `trusted: true` with a `trustBasis` — who may publish
+to it and who reviews what is published (08 §8.3) — **and** either its content ships inside the signed pack
+(`loader.type: local_files`) or the tenant lists it in `guards.trusted_sources`. The second condition is
+there because a manifest is the same in every tenant and who can publish to a pushed source is not: for
+content that arrives from a tenant's own systems, that tenant has to make the statement. Text from a
+trusted source is trusted as the pack's own prompts and templates are.
+
+**The one way to keep it from spreading.** A capability may declare `risk.boundedOutput: true` when its output
+schema is *closed* (08 §12, rule S29): an object with `additionalProperties: false` whose every property is
+
+- a `boolean`;
+- an `enum` (or a `const`) of at most 50 values;
+- an `integer` with a `minimum` and a `maximum` at most 100 apart;
+- an array with `uniqueItems: true` whose items are such an `enum`; or
+- another such object.
+
+Nothing else: no free string, no date, no other number, and no `$ref`, `oneOf`, `anyOf`, `allOf`, list of
+types or keyword the rule does not name — a schema the rule cannot read is not closed. Whatever such a
+capability read, what it returns can choose only among values its author listed. It cannot name a record,
+give a date, write a sentence or carry an instruction onward. Its result is recorded as not tainted, the
+audit event `taint.contained` names the sources it kept in, and later steps run untainted. What it *can* do
+is choose a listed value under the influence of what it read — which is the step's purpose, and is why the
+workflow that acts on such a value is reviewed (08 §10).
+
+**Nothing travels beside the value.** The result of a bounded capability is its validated output and
+nothing else: no `interpretation`, no artifacts and no citations from the calls it made, and no warning
+other than the fixed codes of §5.2. An agent's `cited_calls` is checked by the runtime as always and then
+removed. Each of those is a place where text the step read could ride along. A proposal a bounded agent
+makes is not part of its result; it is stored tainted, as from any run that read untrusted text (§13.7).
+
+**Containment follows the value and stops at the door.** A chosen value is still a few bits that the text
+controlled, and a few bits are enough to leak a fact. So containment holds for what happens *inside* the
+enterprise only. The stored output is marked `contained` (03 §7) and the mark follows the value: a step
+that binds a contained output has the output's task id in `ctx.taint.contained`, passes it on with every
+capability it calls — an agent with each of its calls — and stores its own output `contained` too, unless
+that output is tainted, which is stronger. When a capability that is **external** (§20.8) is about to be
+invoked with `ctx.taint.contained` not empty, preflight turns taint on with source `contained:<task id>`,
+exactly as for a tainted input (05 §7): in a workflow or plan the step then needs approval by another
+person, and inside an agent it is refused. A bounded value may steer a write to a listed queue; it may not
+be sent outside unseen, directly or by way of another step.
+
+**What taint changes.**
+
+1. A capability with a side effect, or one that communicates outside the enterprise, needs approval by another
+   person, whatever its tier (04 §4.3). The approval names the sources and needs a recent sign-in (§13.3).
+2. Inside an agent run there is nobody to ask, so a call that communicates outside the enterprise is refused:
+   `policy.denied`, reason `agent.external_after_untrusted`.
+3. A proposed action carries it to the request it starts (§13.7).
+4. The assistant message a tainted request produces records it in `content_meta.taint`, and the rolling
+   summary records it in `conversations.summary_taint` when it absorbs such a message (03 §5). That is how a
+   later request in the same conversation learns that the history it is about to read is not all the user's
+   own.
+
+### 20.8 Inside and outside the enterprise
+
+A host is **internal** when it is first-party (`AEP_FIRST_PARTY_HOSTS`) or matches `AEP_INTERNAL_HOSTS`. A
+tool is **external** when any entry of its `egress.allowedHosts` is not internal, or when it is an MCP tool
+whose server's host is not internal. `aep.common.hosts.is_external(hosts, settings) -> bool` is the one
+implementation; the validator, the invoker and the gateway all call it. `AEP_INTERNAL_HOSTS` holds exact
+hosts and `*.suffix` patterns with at least two labels after the star. An `egress.allowedHosts` entry that
+is itself a wildcard is internal only when an internal pattern covers all of it — the same pattern or a
+shorter suffix of it.
+
+- Validation requires every capability over an external tool to declare `risk.externalCommunication: true`
+  (08 §12, rule S27), checked again when a release is installed, against that deployment's list.
+- The policy input's `resource.external_communication` is the declaration **or** `is_external(tool)` (§12.1).
+- A call to a model provider is governed separately, by classification (04 §9.3): what may be sent to which
+  model is decided there, and is not a tool call.
+
+Reading is not harmless when the read goes outside: the arguments of a search or a fetch are a message to
+whoever runs the other end. This is why "read-only" alone never made an agent safe, and why the third of the
+three conditions of 04 §7.1 is computed from where a tool can connect, not from whether it writes.
+
+---
+
+## 21. Administration
+
+Who may change what a tenant can do, how such a change is made, how a tenant begins and ends, and how the
+separation between tenants is checked. Design and reasons: 04-security-governance §3.7–§3.9, §4.7, §4.8 and §5;
+[ADR-024](../decisions/ADR-024-identity-administration-isolation.md). Modules: `aep.auth` (subjects, locks,
+service clients), `aep.policies` (permission scopes, bindings, replay, the access report), `aep.runtime`
+(tenant lifecycle), `aep.evaluation` (the isolation check).
+
+### 21.1 Scopes of permission
+
+`aep.policies.scopes` holds the one table of platform permissions:
+
+| Permission | Plane | Sensitive |
+|---|---|---|
+| `platform.registry.read` · `.submit` · `.review` · `.activate` | operator | yes |
+| `platform.killswitch` | operator | yes |
+| `platform.tenants.manage` | operator | yes |
+| `platform.tenant.admin` | tenant | yes |
+| `platform.access.admin` | tenant | yes |
+| `platform.subjects.lock` | tenant | yes |
+| `platform.audit.read` | tenant | yes |
+| `platform.approvals.decide` | tenant | yes |
+| `platform.understanding.review` · `platform.knowledge.review` · `platform.guards.review` | tenant | yes |
+| `platform.knowledge.ingest` | tenant | yes |
+| `data.clearance.restricted` | tenant | yes |
+
+```python
+OPERATOR_PERMISSIONS: frozenset[str]
+MACHINE_PERMISSIONS: frozenset[str]             # the platform permissions a service: principal may be bound:
+                                                # platform.registry.submit, platform.registry.read,
+                                                # platform.knowledge.ingest, platform.audit.read, platform.subjects.lock
+def is_operator_permission(p: str) -> bool      # true for a wildcard that could match one: 'platform.*', 'platform.registry.*'
+def is_operator(tenant_id: str, settings) -> bool   # tenant_id == AEP_OPERATOR_TENANT
+```
+
+A machine does work; it does not administer (04 §3.8). A `service:` principal may be bound any permission a
+pack declares and, of the platform's, only `MACHINE_PERMISSIONS` — the two registry ones being operator
+permissions, they are of use only to a client of the operator tenant (a release pipeline). The policy
+engine refuses a service subject every other administrative action whatever it was bound
+(`service.not_permitted`), and never treats one as an operator acting on another tenant.
+
+An operator permission is effective only for a subject whose tenant is the operator tenant. Three places
+enforce it, and each has a test: `permissions.resolve` drops it elsewhere (§12.2); the binding rules refuse
+it elsewhere (§21.2); the policy engine denies an operator action from elsewhere (`scope.operator_only`).
+
+### 21.2 Role bindings
+
+`GET /v1/admin/tenants/{tenant_id}/role-bindings` →
+
+```json
+{ "version": 7,
+  "bindings": [ { "principal": "role:collections_team_lead", "permission": "collections.pii.read",
+                  "source": "pack", "pack_id": "collections_pack", "status": "active",
+                  "sensitive": true, "changed_by": "system:pack", "changed_at": "2026-12-06T09:15:30.123Z" } ] }
+```
+
+`POST /v1/admin/tenants/{tenant_id}/role-bindings`:
+
+```json
+{ "base_version": 7,
+  "add":      [ { "principal": "group:/finance/collections-leads", "permission": "collections.pii.read" } ],
+  "remove":   [ { "principal": "role:intern", "permission": "collections.metrics.read" } ],
+  "suppress": [ { "principal": "role:collections_team_lead", "permission": "collections.pii.read" } ],
+  "restore":  [],
+  "comment": "Collections leads are a directory group here" }
+```
+
+`add` and `remove` act on rows the tenant made (`source = tenant_admin`). `suppress` and `restore` act on
+rows the tenant did not make and so cannot delete: a pack's defaults (`source = pack`), which re-enabling or
+upgrading the pack would bring back, and the bindings written when the tenant was provisioned or seeded
+(`source = platform`). A suppressed row grants nothing and stays suppressed across pack upgrades. Every
+binding a tenant has can therefore be switched off by that tenant, whoever wrote it.
+
+`aep.policies.bindings.check_change(tenant, current, change, catalogue, settings, *, service_clients,
+holders) -> list[Problem]`, in this order; any problem refuses the whole change. `catalogue` is the
+`PermissionCatalogue` of 05 §1; `service_clients` is the set of client ids registered to the tenant;
+`holders(principals) -> int` counts the **people** on record — `subject_type = user` — seen in the last 90
+days and not locked, that hold any of the given principals; a machine cannot administer, so it is not
+counted as an administrator:
+
+| # | Rule | Error |
+|---|---|---|
+| 1 | `base_version` equals the tenant's `bindings_version` | `409 conflict.state`, `details.reason = "stale"` |
+| 2 | Every principal matches the binding-principal grammar (§2); a `service:` principal names a service client registered to this tenant and is bound no platform permission outside `MACHINE_PERMISSIONS` (§21.1); no `add` repeats a pair that already exists — a suppressed one is restored, not added again | `422 request.invalid`, `details.reason` = `"principal"`, `"machine"` or `"exists"` |
+| 3 | **Ceiling.** Every permission in `add` is one of: a permission declared by a pack enabled for the tenant, or the wildcard of that pack's own domain; a tenant-plane platform permission of §21.1; or, in the operator tenant only, an operator permission. `platform.*` and any wildcard that could match an operator permission are refused everywhere else | `422`, `details.reason = "not_grantable"` |
+| 4 | No sensitive permission in `add` or `restore` is bound to a principal in the tenant's `access.broad_principals` | `422`, `details.reason = "broad_principal"` |
+| 5 | After the change, at least one active binding grants `platform.access.admin` — and, once the tenant has any subject on record, `holders` of the principals of those bindings is at least 1: a binding on a group nobody is in does not count as an administrator | `409 conflict.state`, `details.reason = "last_admin"` |
+
+A permission is **sensitive** when `is_sensitive(permission, catalogue, tenant_id)` is true: it is in the table of
+§21.1; it ends in `.*`; its pack declares it `sensitive: true`; or it is the `authorization.permission` of an
+active capability whose `risk.tier` is `R3` or whose classification is `restricted`. The last is computed
+from the registry, so a pack that forgot the flag is still covered.
+
+A change that passes and contains a sensitive `add` or `restore` is **held** (§21.3); any other is applied
+at once. Applying writes the rows, increments `bindings_version` and the registry revision (so permission
+caches drop — within 5 seconds in other processes, at once in the one that applied it), and audits
+`tenant.role_bindings_changed` — all in one transaction.
+
+**What a release can change afterwards.** Sensitivity is computed when a binding is made, and the registry
+can move under it: a release puts a tier R3 capability behind a permission that was harmless when it was
+bound.
+
+- When a release is activated, the installer compares, for each tenant that has the pack enabled, which
+  active bindings are sensitive before and after (`bindings.newly_sensitive(tenant, before, after)`). Each
+  one that became sensitive is audited in that tenant's trail (`access.binding_became_sensitive`) and heads
+  the access report (§21.8) as *sensitive, never confirmed by a second person* — and as *held by a broad
+  principal* where rule 4 would refuse it today. It is **not** suspended: an upgrade must not silently take
+  away access people are using. The exposure is bounded by what else gates such a capability — approval for
+  tier R3, the clearance for `restricted` data — and it is visible until someone removes or accepts it.
+- Defaults a release adds are seeded as the release states them. A release has passed two operators, whose
+  checklist reads every sensitive default (08 §10), the validator refuses a default that gives a sensitive
+  permission to `role:employee` (08 §12, rule R3), and the seeding is audited in each tenant's trail
+  (`tenant.role_bindings_changed`, source `pack`, with the release's version).
+- **Enabling** a pack for a tenant is one operator's act, so when the pack's defaults include a sensitive
+  grant the enabling itself is held (§21.3, kind `pack_enable`).
+
+### 21.3 Changes that need a second person
+
+```python
+class AdminChange(BaseModel):
+    change_id: str                         # chg_<ulid>
+    tenant_id: str
+    kind: Literal["role_bindings", "settings", "pack_enable", "tenant_purge"]
+    change: dict[str, JsonValue]           # the change as requested; never returned to anyone but its requester
+    summary: dict[str, JsonValue]          # what a person confirming it is shown — see below
+    payload_hash: str                      # sha256 of the canonical change
+    base_version: int
+    status: Literal["pending", "applied", "rejected", "cancelled", "expired", "superseded"]
+    requested_by: str
+    requested_at: datetime
+    expires_at: datetime                   # requested_at + AEP_ADMIN_CHANGE_TTL_S
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    comment: str = ""
+```
+
+| Kind | Asked for by | What is held | Who confirms (`resource.permission`) | On approval |
+|---|---|---|---|---|
+| `role_bindings` | An access administrator | A change with a sensitive `add` or `restore` (§21.2) | `platform.access.admin` in the tenant, or an operator | The change is applied |
+| `settings` | A tenant administrator | A change to a security setting that is not a listed tightening (below) | `platform.tenant.admin` in the tenant, or an operator | The change is applied |
+| `pack_enable` | An operator | Enabling a pack whose defaults include a sensitive grant | `platform.access.admin` in the tenant — the tenant accepts who gets what — or a second operator | The pack is enabled and its defaults seeded |
+| `tenant_purge` | An operator | The purge of a tenant that is `offboarding`, past `purge_after`, and has an export | `platform.tenants.manage`: a second operator | Nothing is deleted. The confirmation writes `purge_authorised` on the tenant's row — who asked, who confirmed, when — which is what the purge command and the purge role's row policy both require (§21.6) |
+
+`summary` for bindings: the four lists, each entry with `sensitive`, and `impact` — for each permission
+gained or lost, the number of subjects seen in the last 30 days (`runtime.subjects`) who would gain or lose
+it. For settings: each changed key with its old and new value. For a pack: the sensitive defaults, each with
+its principal and the same count. For a purge: the tenant, its `purge_after`, the export's manifest hash and
+the row counts of the map. It is computed by the platform from stored state, never supplied by the
+requester.
+
+`POST /v1/admin/changes/{change_id}/decision` — `{ "decision": "approve" | "reject" | "cancel", "comment": "…" }`
+(an operator deciding a change of another tenant names it with `?tenant_id=`; the change is looked up in
+that tenant's session, so an id of any other tenant is `404`):
+
+1. The change is `pending` and not past `expires_at`, else `409 conflict.state`.
+2. `approve` and `reject` are the policy action `admin_change.decide` (§12.3): the decider holds the
+   permission of the table above in the change's tenant, or is an operator with `platform.tenants.manage`;
+   and is **not** `requested_by` (`change.self`). `cancel` is the action `admin_change.cancel`: its
+   requester, and nobody else (`change.not_requester`).
+3. The sign-in is recent (§6).
+4. On `approve`, two re-checks in the transaction that applies it. **The requester**: a requester who has
+   since been locked, or — for a change a tenant's own administrator asked for — who by the subject record
+   no longer holds the permission, makes the change `superseded`; a leaver's request is not confirmed after
+   they left. **The state**: the stored change is checked again against current state (§21.2 or below); if
+   the version has moved, the change becomes `superseded`. Either way the answer is `409`. Otherwise it is
+   applied and marked `applied`.
+5. Audit `admin.change_decided`.
+
+Locking a subject cancels that subject's own pending changes (`cancelled`, decided by `system:lock`).
+
+A pending change past `expires_at` is expired whoever looks at it: a decision on it marks it `expired` and
+answers `409`, and the list shows it as `expired`. The job `admin_changes_expire` marks the rest hourly.
+
+**Settings.** `PATCH /v1/admin/tenants/{tenant_id}/settings` takes a JSON merge patch of `TenantSettings`
+(§3.4) and an `If-Match: <settings_version>` header. The result is validated as a whole. Each key belongs to
+one class — `SETTING_CLASS` maps every leaf key of `TenantSettings` exactly, since two keys under the same
+prefix can differ, and a key the map does not list is treated as `security`:
+
+| Class | Keys | Who | When it takes effect |
+|---|---|---|---|
+| Operator | `budget.*`, `rate_limits.*` | Operator, `platform.tenants.manage` | At once |
+| Ordinary | `default_locale`, `default_timezone`, `retention.*` (within the platform's limits), `planning.*`, `routing.*`, `approvals.default_expiry_seconds`, `approvals.reminder_after_fraction`, `understanding.review_sample_rate` | `platform.tenant.admin` | At once |
+| Security | `approvals.r2_requires_approval`, `approvals.r3_dual_control`, `approvals.decision_max_auth_age_seconds`, `notifications.*`, `content_capture`, `model_policy.*`, `guards.*`, `understanding.review_enabled`, `access.*` | `platform.tenant.admin` | When a second person confirms — except the tightenings below, which are immediate |
+
+Tightenings (`aep.policies.settings_rules.is_tightening(key, old, new) -> bool`, one table, one test per row):
+`r2_requires_approval` or `r3_dual_control` false → true; `decision_max_auth_age_seconds` lowered;
+`guards.strict_sources` false → true; an entry removed from `guards.trusted_sources` or
+`guards.link_allowlist`; `guards.review_enabled` or `understanding.review_enabled` true → false; `content_capture` `full` →
+`metadata_only`; `model_policy.max_classification_external` lowered; an entry added to
+`access.broad_principals`; `notifications.webhook_url` set to `null`. Moving a detector from `observe` to
+`enforce` is not on the list: it refuses people's messages, and rests on a measured false-positive rate
+(§20.3), so it waits for a second person like any other security change. A patch that mixes classes is
+applied or held as a whole, by its most demanding key.
+
+Applying a settings change increments `settings_version`, drops the tenant cache, and audits
+`tenant.settings_changed`.
+
+With `AEP_ADMIN_TWO_PERSON=false` (`dev`/`test` only) nothing is held — except a purge, which needs its two
+operators in every environment; every rule that refuses still applies.
+
+### 21.4 Subjects and locks
+
+```python
+class SubjectRecord(BaseModel):            # runtime.subjects
+    tenant_id: str
+    subject_id: str
+    subject_type: Literal["user", "service"]
+    username: str | None
+    roles: list[str]
+    groups: list[str]
+    attributes: dict[str, str]
+    first_seen_at: datetime
+    last_seen_at: datetime                 # when these roles, groups and attributes were last observed
+```
+
+`aep.auth.subjects.SubjectRegistry.seen(principal)` is called by the context middleware after
+authentication. It writes when the stored roles, groups or attributes differ from the principal's, and
+otherwise at most once per `AEP_SUBJECT_SEEN_INTERVAL_S` per subject and process (an in-process map of
+subject → hash of what was written and when; several replicas each write once per interval, which is
+harmless). It never fails a request.
+
+`GET /v1/admin/subjects?role=&group=&dormant_days=&locked=&cursor=` → items
+`{ "subject_id", "subject_type", "username", "roles", "groups", "first_seen_at", "last_seen_at", "locked" }`.
+
+`POST /v1/admin/subjects/{subject_id}/lock` — `{ "reason": "…", "cancel_running": false }` (reason 10–500
+characters). Idempotent: an already locked subject is `200` with the existing lock. With `cancel_running`,
+every non-terminal workflow whose requester is the subject is cancelled (`workflow.cancelled`, reason
+`subject_locked`). The subject's own pending administrative changes are cancelled (§21.3).
+`POST …/unlock` — `{ "reason": "…" }`. An operator names the tenant with `?tenant_id=`. Two refusals:
+
+| Refused | Answer |
+|---|---|
+| The caller locks or unlocks themselves; the caller unlocks a lock they set | `403 policy.denied`, reason `lock.self` |
+| An unlock of a subject that is not locked | `409 conflict.state` |
+
+**A lock is never refused for the tenant's own good.** Stopping an account comes first — the leaver process
+must be able to lock the last administrator on a Friday evening. When a lock leaves the tenant with no
+person on record, seen in the last 90 days and not locked, who holds `platform.access.admin`, the lock is
+set and the fact is made loud instead: the answer carries `"leaves_no_administrator": true`, the
+`subject.locked` event is written to the tenant's trail **and** under `_platform`, and
+`aep_subject_locks_total{last_admin="true"}` raises a ticket for the operator (06 §8). Writing the lock and
+counting who remains happen in one transaction under the tenant's advisory lock
+(`pg_advisory_xact_lock(hashtextextended('lock:' || :tenant_id, 0))`), so two concurrent locks cannot each
+see the other's subject as still unlocked. The way back is
+always outside the tenant: an operator unlocks — any operator may, except the one who set the lock — or the
+identity team puts another person in the administrators' group. The command line's `aep subjects lock` and
+`aep subjects unlock` are the operator's break-glass (04 §5.3): they run with the deployment's credentials,
+record `--actor` and `--reason` in the same audit events, and are for when the API cannot be used.
+
+`aep.auth.locks.LockCheck` decides whether a subject is locked, in two ways:
+
+- `is_locked(tenant_id, subject_id) -> bool`, for the request path: an in-process cache of the tenant's
+  active locks, refreshed every `AEP_SUBJECT_LOCK_CACHE_S` and at once in the process that sets or lifts a
+  lock. When a refresh fails it keeps the last set and tries again — it never empties. When there is no last
+  set — a process that has never loaded this tenant's locks — the request fails closed with
+  `503 policy.unavailable`. Called by the context middleware after tenant resolution →
+  `403 auth.subject_locked`. A lock set in another process is therefore seen here within the cache time.
+- `is_locked_now(conn, tenant_id, subject_id) -> bool`, for the durable preflight: one indexed read of
+  `control.subject_locks` in the task's own transaction, no cache → reason `subject.locked`. A step that
+  writes never runs on a thirty-second-old answer.
+
+Nothing else decides it. For a service subject, a `disabled` row in `control.service_clients` is a lock, read
+the same two ways.
+
+The lock is unknown to the unlocked: `GET /v1/me` and every other endpoint answer a locked subject with the
+same `403`. A subject erasure (03 §13) deletes the subject record and keeps the lock.
+
+### 21.5 Service clients
+
+`PUT /v1/admin/tenants/{tenant_id}/service-clients/{client_id}` — `{ "purpose": "…", "status": "active" | "disabled" }`
+(purpose 10–200 characters). Operator only. A client id already registered to another tenant is
+`409 conflict.state`: one client, one tenant, for ever — moving it is deleting it and registering a new one.
+
+A client id that is also in `AEP_AUTH_ALLOWED_CLIENTS` cannot be registered (`422`): a client is an
+application people sign in through, or a machine, never both.
+
+`aep.auth.service_clients.ServiceClientRegistry.lookup(client_id) -> ServiceClient | None` reads the global
+table (cached for `AEP_SUBJECT_LOCK_CACHE_S`, and refreshed at once in the process that changes a row). The
+verifier's check 7 and the tenant resolver use it (04 §3.1, §3.8). The kind of caller is decided by which
+list the token's `azp` is on, not by the shape of the token:
+
+| Token's `azp` | Further condition | Outcome |
+|---|---|---|
+| In `AEP_AUTH_ALLOWED_CLIENTS` | — | A user principal; tenant from the organization claim |
+| A registered service client, `active` | The token is the client's own: its `client_id` claim equals `azp` | A service principal of the registered tenant |
+| … | … and an organization claim naming another tenant | `403 auth.tenant_unresolved` |
+| … | The token has no `client_id` claim, or a different one — a person's token obtained through the client | `401 auth.invalid_token` |
+| A registered service client, `disabled` | — | `403 auth.subject_locked` |
+| Anything else | — | `401 auth.invalid_token` |
+
+### 21.6 Tenant lifecycle
+
+```
+provisioning ──► active ◄──► suspended ──► offboarding ──► purged
+```
+
+`POST /v1/admin/tenants`:
+
+```json
+{ "tenant_id": "globex", "display_name": "Globex", "data_residency": "eu",
+  "settings": { "budget": { "monthly_cost_usd": 500.0 } },
+  "administrators": ["group:/admins"],
+  "packs": ["sample_pack"] }
+```
+
+`aep.runtime.tenant_lifecycle.provision(spec, actor) -> ProvisionReport` runs the steps of 04 §5.2 in order
+and records each as `{ "step", "ok", "detail" }`. It is resumable: run again with the same id, it continues
+from the first step that is not done. The tenant becomes `active` only when every step is `ok` — and only
+here: no other call moves a tenant out of `provisioning`. `administrators` are bound
+`platform.tenant.admin`, `platform.access.admin` and `platform.subjects.lock` with `source = platform`. At
+least one principal is required; fewer than two is a warning in the report, not a refusal — the platform
+cannot count the people in a group it has never seen sign in. Whether two people can in fact administer the
+tenant is read from its first access report (§21.8), and is a go-live check, not a provisioning step. Packs
+are enabled as the last-but-one step; one whose defaults include a sensitive grant leaves a held change
+(§21.3) that the report lists, and the tenant is activated without it.
+
+`POST /v1/admin/tenants/{tenant_id}/status` — `{ "to": "suspended" | "active" | "offboarding", "reason": "…" }`.
+The moves this endpoint makes: `active → suspended`, `suspended → active`, `suspended → offboarding`.
+Anything else — `provisioning → active` included — is `409 conflict.state`. `offboarding` sets
+`purge_after = now + AEP_TENANT_PURGE_GRACE_DAYS` and cancels the tenant's running workflows.
+
+`aep tenants export --tenant <id> --actor <name>` writes, under `{tenant}/_export/{timestamp}/` of the
+object store: `audit.jsonl` (every event with its hashes), `approvals.jsonl`, `policy_decisions.jsonl`
+(without inputs), `role_bindings.json`, `settings.json`, `usage.csv`, and — with `--include-content` —
+`conversations.jsonl` and `requests.jsonl`; plus `MANIFEST.json` with each file's SHA-256. Audit
+`tenant.exported` with the manifest's hash.
+
+**The purge is authorised by two signed-in operators and carried out by a command.**
+`POST /v1/admin/tenants/{tenant_id}/purge` — `{ "reason": "…" }` — is refused (`409 conflict.state`) unless
+the tenant is `offboarding`, `purge_after` has passed and an export manifest exists; otherwise it stores a
+held change of kind `tenant_purge` and answers `202` with its `change_id`. A second operator confirms it
+through the decision endpoint of §21.3, and the confirmation writes
+`control.tenants.purge_authorised = { "change_id", "requested_by", "confirmed_by", "at" }`. Both are
+authenticated, recently signed in, and audited. The authorisation is good for seven days: asked for when
+the purge is due, carried out within the week, or asked for again.
+
+`aep tenants purge --tenant <id> --actor <name>` deletes. It is refused unless the tenant is `offboarding`,
+`purge_after` has passed, and `purge_authorised` is on the tenant's row and no more than 7 days old.
+`--actor` records who ran the job; the two people the rule rests on are the requester and the confirmer,
+and the report names all three. The authorisation is read from the tenant's row — which the purge keeps —
+and not from the held change, which the purge deletes with the tenant's other rows: a purge interrupted
+half-way finds it still there when it is run again.
+
+The command's checks are repeated where they cannot be skipped. The purge role's row policy lets it see or
+delete a tenant's rows only while `control.purge_allowed(tenant_id)` is true — the same three conditions,
+read from the tenant's row (03 §2.1). Someone who obtains that role's credential and nothing else can
+delete nothing: making the conditions true takes the control plane and two operators.
+
+```python
+# aep/storage/tenant_data.py
+class Store(BaseModel):
+    table: str                                     # 'runtime.requests'
+    on_purge: Literal["delete", "keep", "export_then_delete"]
+    reason: str = ""                               # required for 'keep'
+
+TENANT_DATA_MAP: tuple[Store, ...]                 # every table with a tenant_id column
+RLS_EXEMPT: frozenset[str]                         # tables with a tenant_id column and no tenant policy, each with a reason
+```
+
+`keep` is used for `runtime.usage_daily` (billing) and `control.tenants` (the tombstone);
+`export_then_delete` for `audit.audit_events` and the approval tables; `delete` for everything else, the
+tenant's rows in `control` included — bindings, service clients, locks, held changes, pack and capability
+switches.
+
+The purge does not use the bypass role. It connects as `aep_purge` (03 §1.2, `AEP_DB_PURGE_URL`) and works
+inside `aep.storage.session.purge_session(tenant_id)`, which sets the tenant exactly as a request's session
+does — so the row policy that keeps tenants apart also keeps the purge to the one tenant it was started
+for. In dependency order (`tenant_data.purge_order()`), one transaction: `delete from <table>` for every
+row-secured entry not marked `keep`. After it commits: the object-store prefix (except `_export/`), the
+Valkey keys `aep:{tenant}:*`, the model-gateway key (`TenantKeyRegistrar.revoke`), and — through the
+control session, in one transaction — the tenant's rows of `control.service_clients` deleted and the tenant
+row marked `purged` with empty settings. (`service_clients` has no row policy, so the purge role is given
+nothing on it: a role that row security cannot hold to one tenant does not get to delete there.) Each of
+those steps is safe to repeat; a purge interrupted after the first commit is run again and finishes, and
+until the last step the tenant row still says `offboarding` and still carries its authorisation. The final
+export is taken once: its manifest is marked `"final": true`, and a run that finds a final manifest
+verifies it and does not export again — a second run would otherwise replace the last copy of the audit
+trail with an export of nothing. If the seven days run out before an interrupted purge has finished, it
+is asked for and confirmed again; the steps already done stay done.
+
+```json
+{ "tenant_id": "globex", "purged_at": "2027-02-01T10:00:00.000Z", "run_by": "oscar",
+  "requested_by": "8f1c…", "confirmed_by": "2b7e…", "change_id": "chg_…",
+  "export": { "manifest_sha256": "…", "location": "globex/_export/2027-01-02T08-00-00Z/" },
+  "deleted": { "runtime.requests": 18233, "knowledge.chunks": 90412, "objects": 311, "cache_keys": 57 },
+  "kept": { "runtime.usage_daily": "billing", "control.tenants": "tombstone" },
+  "not_deleted_by_the_platform": [
+    { "what": "database backups", "until": "backup retention (07 §8)", "owner": "operator" },
+    { "what": "traces, logs and metrics", "until": "their retention", "owner": "operator" },
+    { "what": "the policy engine's decision log (decision ids and outcomes; subject fields masked)", "until": "log retention", "owner": "operator" },
+    { "what": "the model gateway's spend records for the revoked key", "until": "the gateway's retention", "owner": "operator" },
+    { "what": "content retained by the model provider", "until": "the provider's terms", "owner": "operator" },
+    { "what": "semantic-layer cache and the warehouse", "until": "—", "owner": "owner of the system of record" },
+    { "what": "the organization in the identity provider", "until": "—", "owner": "identity owner" },
+    { "what": "workflow histories (identifiers only)", "until": "the engine's retention", "owner": "operator" } ] }
+```
+
+A `purged` tenant's id can never be provisioned again: step 1 of provisioning looks at every row of
+`control.tenants`, whatever its status.
+
+### 21.7 The isolation check
+
+Module `aep.evaluation.isolation`. Two commands, one job (`isolation_check`, daily and on demand), one
+metric (`aep_isolation_check_ok{check}`).
+
+```python
+class CheckResult(BaseModel):   # defined in aep.common.types (the IsolationCheck port returns it); re-exported here
+    check: str            # 'audit.rls', 'audit.roles', 'audit.functions', 'audit.views', 'audit.version',
+                          # 'audit.index', 'audit.data_map', 'rows', 'unset', 'foreign_insert', 'vector',
+                          # 'objects', 'cache', 'storage', 'keys'
+    ok: bool
+    objects: list[str]    # what failed: table, role, function or view names — never a row
+    not_covered: list[str] = []
+
+    not_exercised: list[str] = []   # tables a row check could not try, for want of another tenant's row
+
+def audit(conn, *, request_roles=("aep_app", "aep_control", "aep_purge")) -> list[CheckResult]
+                                                  # pure reads of pg_catalog; needs no privilege on any table
+async def check(deps: IsolationDeps) -> list[CheckResult]                       # with the two canary tenants
+async def check_new_tenant(deps: IsolationDeps, tenant_id: str) -> list[CheckResult]
+                                                  # rows, unset and objects, with the new tenant against canary B
+```
+
+`IsolationDeps` carries what the checks use — the runtime, control and ops engines, the knowledge provider,
+the cache, the object store, the gateway-key function — so the module imports nothing from `aep.runtime`;
+the entry points build it. Provisioning reaches `check_new_tenant` through the `IsolationCheck` port of
+`aep.common.ports`.
+
+What each asserts is the table of 04 §5.4. In detail:
+
+- `audit.rls`: every table with a `tenant_id` column that is not in `RLS_EXEMPT` has row security enabled
+  and forced, and **every** policy on it is a tenant policy: each expression it has — `using`, and
+  `with check` where its command takes one — is the comparison of `tenant_id` with the tenant setting, alone
+  or AND-ed with further conditions (the purge policy adds `control.purge_allowed`). A policy with an `OR`,
+  or without the comparison, fails the table: one policy that is true for everyone would silently undo the
+  rest. The listed exceptions are `POLICY_EXCEPTIONS` (03 §2.1): `tenant_admin` on `control.tenants` and the
+  auditor's read policies.
+- `audit.roles`: none of `request_roles` is a superuser or may bypass row security, and none is a member,
+  directly or through another role, of a role that is or may (`pg_auth_members`).
+- `rows` runs, for every table in `TENANT_DATA_MAP` not in `RLS_EXEMPT`,
+  `select count(*) from <table> where tenant_id is distinct from :a` in a tenant session for canary A, and
+  expects zero — on the runtime role for every such table, and again on the control role for the tables of
+  `control` except those where a listed exception gives that role every row (`control.tenants`). Before
+  trusting a zero it asks, through the ops engine, whether the table holds any row of another tenant at
+  all; a table that holds none is reported in `not_exercised` and counted in
+  `aep_isolation_tables_not_exercised`, not counted as proven. Canary B has a row in each table
+  `ensure_canaries` knows how to write (`CANARY_TABLES`), so the tables that matter most are always
+  exercised — and one of those turning up in `not_exercised` is a failure of the check.
+- `foreign_insert` and the insert half of `unset` are tried on those same canary tables.
+- `objects` builds a `RequestContext` for canary A, as the evaluation harness does, and asks the
+  repositories for one id of each kind created for canary B.
+
+`aep isolation audit` and `aep isolation check` print the results and exit non-zero on any failure; both
+end with the fixed list of what they do not cover and the tables not exercised. A failed check also audits
+`isolation.check_failed`. The scheduled job sets `aep_isolation_check_last_run_timestamp_seconds` when it
+finishes, whatever it found.
+
+The canaries are created on first use like `aep-eval` (WP-7.2), through `tenants.create_system`:
+`system = true`, status `active`, no packs, a zero budget, excluded from `GET /v1/admin/tenants` unless
+`?include_system=true`, from usage reports and from offboarding. Nobody can sign in to them — no
+organization of that name exists. The `vector` check needs no model: it searches with the stored embedding
+of canary B's own passage.
+
+### 21.8 Access evidence
+
+`aep.policies.replay.replay(bundle_dir, since, tenant_id=None, limit=50000) -> ReplayReport`: reads stored
+inputs from `runtime.policy_decisions` (rows whose `input` is still present), evaluates each with the
+candidate bundle through `OpaCli` in batches, and compares `allow`, `reasons` and the two `required` flags
+with the stored decision.
+
+```json
+{ "bundle_revision": "2026-12-25.a1b2c3", "evaluated": 48211, "not_replayable": 1203, "changed": 37,
+  "changes": [ { "rule": "agent.external_after_untrusted", "capability_id": "sample.search.web",
+                 "from": { "allow": true }, "to": { "allow": false }, "count": 37,
+                 "sample_decision_ids": ["pdn_…"] } ] }
+```
+
+`aep policies replay --bundle <dir> [--since 7d] [--tenant <id>] [--expect <file>]` exits non-zero when a
+change is not listed in `--expect` (a YAML list of `{ rule, capability_id, to }`).
+
+`GET /v1/admin/access/report?since=90d` returns the sections of 04 §4.8 as JSON; `aep access report --tenant
+<id> [--format md|json]` prints them. `POST /v1/admin/access/explain`:
+
+```json
+{ "subject_id": "8f1c…", "capability_id": "collections.cases.read", "arguments_summary": {} }
+```
+
+or `{ "roles": [...], "groups": [...], "attributes": {...}, "capability_id": "…" }`. With `subject_id`, the
+roles, groups and attributes are those of the subject record (§21.4). The answer:
+
+```json
+{ "allow": false, "reasons": ["permission.missing"], "obligations": { },
+  "permission": "collections.cases.read",
+  "granted_by": [],
+  "would_be_granted_by": [ { "principal": "role:collections_analyst", "source": "pack", "status": "active" } ] }
+```
+
+`PolicyService.authorize(..., dry_run=True)` builds the same input and asks the same engine; it stores no
+decision and emits no `policy.evaluated`. The explanation endpoint itself audits `access.explained` with the
+subject or roles asked about and the capability — a question about someone's access is worth a record.
+
+The report's first section is what nobody has decided: sensitive bindings with no second person on record
+(made before the permission became sensitive, §21.2), and sensitive bindings on a principal the tenant lists
+as broad.
+
+`POST /v1/admin/access/reviews` — `{ "period": "2026-Q4", "since": "90d", "report_sha256": "…", "note": "…" }`
+— records that the caller reviewed the report whose hash is given: audit `access.review_attested`. The
+platform rebuilds the report for `since` and compares hashes; when they differ the answer is
+`409 conflict.state` — something changed since it was read, read it again. It changes nothing else.

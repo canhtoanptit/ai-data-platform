@@ -55,6 +55,15 @@ short-lived internal one that carries identity and context through a call chain.
 would let an attacker mint tokens for first-party services, so the key is held in the secret store, mounted
 read-only, rotated on a schedule, and its use is confined to one module.
 
+*Note, 2026-12-25.* [ADR-024](./ADR-024-identity-administration-isolation.md) changes where a person's
+roles are read. Realm roles are the same in every organization a user belongs to, so a role at the top of a
+token says nothing about the tenant the request is for: roles, groups and attributes are now taken only from
+the tenant's own entry of the organization claim, granted through that organization's groups. A machine
+caller is registered to one tenant and gets its tenant from that registration. The platform keeps a record of
+each subject and a lock it can set at once, which replaces the planned status call to the identity provider
+before durable steps. A tool that reaches a third-party system with a credential of its own must state what
+that credential can reach; delegated per-user credentials for such systems remain open.
+
 ## Revisit when
 
 - Keycloak's delegation with `act` becomes a supported feature (it may replace the optional exchange mode).

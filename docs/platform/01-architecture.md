@@ -197,6 +197,12 @@ flowchart TB
 | Database role | `aep_control` | `aep_app` |
 | Changes take effect | By bumping `control.registry_revision`; caches reload within 5 seconds | Per request |
 
+The control plane is administered on two levels (04 §4.7). The **operator** acts on what every tenant
+shares — pack releases, the kill switch, tenants themselves, machine callers — and only from the operator
+tenant. Each **tenant's administrators** act on that tenant's settings and on who may do what in it. An
+operator decides what a tenant can reach; a tenant can always reduce it. Neither reads a tenant's content by
+virtue of administering it (04 §5.3).
+
 A request records the `registry_revision` and `policy_revision` it started under. A plan pins the exact
 capability versions it was validated against. A version that is later **deprecated** still executes for plans
 that pinned it; a version that is **retired** or **suspended** fails the task with `capability.revoked`. Policy is
@@ -224,9 +230,9 @@ later without untangling it first.
 | Component | Build / adopt | Responsibility | State | Detail |
 |---|---|---|---|---|
 | Ingress / API gateway | Adopt (nginx locally; Envoy Gateway in production) | TLS, coarse rate limits, routing `/v1/*` → `aep-api`, `/api/*` → collections API | none | 07 §2 |
-| Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles, service accounts | own DB | 04 §2 |
+| Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles granted through each organisation's own groups, service accounts | own DB | 04 §2 |
 | Auth + request context | Build `aep.auth`, `aep.context` | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
-| Guards | Build `aep.guardrails` | Size limits, Unicode normalisation, injection heuristics, PII and secret detection, output link filtering | — | 04 §7 |
+| Guards | Build `aep.guardrails`; an external detector is optional and adopted, never built | Rules at four boundaries — the user's message, a document at ingestion, a tool result, a result's text: invisible characters removed, secrets redacted, images and raw HTML removed, links and contact details kept only if the run was given them. Detectors as sensors with a watch-only mode. Taint, and what a tainted run may not do. Findings stored for review | `runtime.guard_findings` | 04 §7, 02 §20; [deep dive 06](../deep-dives/06-guardrails-and-untrusted-content.md) |
 | Intent + entities | Build `aep.intent` | Intents declared by description and examples; a cascade of pattern or exact example, similarity, then a small model choosing from a closed list; entity extraction and normalisation; values from systems of record resolved as the caller | — | 05 §3, §4.5; [deep dive 01](../deep-dives/01-understanding-requests.md) |
 | Router | Build `aep.routing` | Capability discovery, policy pre-check, deterministic execution-mode selection, clarification | — | 05 §4 |
 | Registry | Build `aep.registry` | Manifest validation, lifecycle, pack install, tenant bindings, in-memory snapshot | `control.*` | 08 |
@@ -544,7 +550,9 @@ Applications (2025) is in 04-security-governance §10.
 | Kafka or another event bus | Outbox + Postgres is enough until throughput or fan-out demands more | Thresholds in ADR-008 |
 | Relationship-based access control service | Array-overlap ACLs on chunks cover the first sources | When a source with deep permission inheritance is onboarded (ADR-007) |
 | Teams, Slack and mobile channels | The API is channel-independent; adapters are thin | After the portal channel is proven |
-| Multi-region active-active | Needs a data-residency decision per tenant first | Production hardening |
+| Multi-region active-active | A region is a **cell**: one complete deployment, and a tenant lives in one (04 §5.1). Residency and stronger separation are met by adding a cell. Serving one tenant from two regions at once is not designed | Production hardening |
+| Delegated credentials for third-party systems | A tool reaches a third-party system with a credential of its own, stated and reviewed (04 §3.9). Letting that system decide on the *user* needs a vault of per-user tokens or the cross-application identity grant — a design of its own | With the first use case that needs it (ADR-024) |
+| Administration narrower than a tenant | An administrator of one pack, a reviewer of one source | When a tenant is large enough to need it: a scope on a binding (ADR-024) |
 | Long-term agent memory | Memory poisoning risk outweighs the benefit before there is a governed use case | With an explicit capability and user consent |
 
 Risks the implementers should keep in view:

@@ -29,6 +29,21 @@ Platform references: [01-architecture](../platform/01-architecture.md),
 | Collections manager | `erin` | `collections_manager` | Everything; the restricted policy documents |
 | Other tenant | `dave` | — | Nothing — the pack is not enabled for `globex` |
 
+Roles reach these users through groups of the organization `acme`, and `team` is the caller's group under
+`/teams` in that organization (04 §2.2). Both are read from `acme`'s entry of the token: a person who is also
+a member of another organization brings nothing from it — not a role, not a team.
+
+| Group in `acme` | Carries the role | Who decides its membership |
+|---|---|---|
+| `/collections/analysts` | `collections_analyst` | Head of collections |
+| `/collections/team-leads` | `collections_team_lead` | Head of collections |
+| `/collections/managers` | `collections_manager` | Head of collections |
+| `/data/stewards` | `data_steward` | Head of data |
+| `/teams/early_stage`, `/teams/late_stage` | — (they are the `team` attribute) | The directory: a person's team in HR |
+
+In production these are fed by the enterprise directory through mappers that target `acme` only. Being in
+two groups under `/teams` gives a caller no team at all, and a team lead with no team sees no rows (§4.3).
+
 ### 1.2 Journeys the first release must support
 
 1. *"Which team has the highest cure rate?"* → a governed metric query, a short answer, the table behind it,
@@ -133,7 +148,10 @@ workflow, in that order of preference.
 
 `collections.data.ingest` has no natural-language intent on purpose. It is invoked with
 `invoke: { capability_id, arguments }` from the portal's Ingest page after a file is staged — a button, not a
-sentence, starts a write.
+sentence, starts a write. Its origin is therefore `invoke`, and the data steward is not asked to confirm what
+they have just chosen on a page that showed them the file, the table and the row count
+([deep dive 05 §3.4](../deep-dives/05-governed-actions.md)); the approval by a second steward is the control.
+The analyst agent lists nothing under `mayPropose`: this release has no action for it to propose (§14).
 
 Role bindings seeded by `pack.yaml`:
 
@@ -143,6 +161,23 @@ Role bindings seeded by `pack.yaml`:
 | `role:collections_team_lead` | the analyst set + `collections.pii.read` |
 | `role:collections_manager` | the team-lead set |
 | `role:data_steward` | `collections.catalog.read`, `collections.ingest.request` |
+
+A pack can bind only permissions of its own domains. The right to decide an approval is a platform
+permission, bound by the tenant's access administrator: for `acme`, `platform.approvals.decide` is held by
+`role:data_steward` (the ingest approvers) and `role:collections_manager` (the escalation approvers) — 04 §2.3.
+`aep approvals check --tenant acme` must be clean before the ingest flow goes live.
+
+`collections.pii.read` opens unmasked personal data, so `pack.yaml` declares it `sensitive: true`
+(08 §3). Because of that flag, an operator enabling this pack for a tenant is held until an access
+administrator of that tenant — or a second operator — confirms who its defaults give the permission to
+(04 §4.7); the defaults above then arrive. After that, binding the
+permission to anything else — a directory group for a tenant that does not use these role names — waits for
+a second access administrator, who is shown how many people would gain it; binding it to `role:employee` is
+refused (04 §4.7). `aep access report --tenant acme` lists who holds it and who of them has not signed in
+for ninety days; the head of collections reviews that each quarter and records the review (04 §4.8).
+
+One machine calls for this pack: the pipeline that pushes the policy library (§7) is the service client
+`kb-sync-acme`, registered to `acme` and bound to `platform.knowledge.ingest` only (04 §3.8).
 
 ---
 
@@ -404,7 +439,7 @@ Why each choice:
 | `team`, `delinquency_bucket`, `case_status`, `product_type` are `enumerate` | A handful of stable values each. The assistant is shown the real values — the caller's own: `bob` is shown one team — and every filter is checked against them. |
 | `valueAliases` on bucket and status | Nobody says "90+ dpd" or "written_off". These are the phrases from the chat log and from the team. |
 | `customer_name`, `agent_name` are `search` | Too many values to list, and personal. A manager finds one by typing part of it. |
-| `customer_name` is `untrusted` | A name is text supplied by a customer. The query and value tools are therefore `outputTrust: untrusted`. |
+| `customer_name` is `untrusted` | A name is text supplied by a customer. The query and value tools are therefore `outputTrust: untrusted`. The adapter judges each result (02 §20.7): a query that returns overdue balance by team and bucket holds no customer-written column and does not taint the run; one that lists cases with customer names does. Most analytical questions are of the first kind, so an analyst's run is usually untainted — which matters as soon as the assistant may propose an action. |
 | `visibleTo` on the two names | Mirrors the Cube policy, so an analyst's assistant is not shown members it would be refused. Cube still enforces. |
 | No default period | The demonstration data is small. A production model over years of cases sets `dateRange: last 12 months`, and every answer then says "(default period)". |
 
@@ -483,10 +518,23 @@ is 02 §11.6. Two behaviours worth repeating here because they are what a collec
 
 ### 4.5 Multi-tenant warehouses
 
-The demo warehouse has no tenant column, so the guard in `cube.py` admits one tenant. For a shared warehouse the
-standard Cube patterns apply and need no platform change: `context_to_app_id` returning the tenant id plus a
-`driver_factory` that selects a per-tenant database or schema (strong isolation), or a tenant dimension with a
-`query_rewrite` filter (shared tables). The transaction token already carries `tenant_id`.
+The demo warehouse has no tenant column, so the guard in `cube.py` admits one tenant — and that guard is the
+receiver's check that the token's tenant is one it serves (02 §18). For a warehouse shared by tenants the
+platform needs no change; Cube does, and its own documentation is specific about what is and is not separated:
+
+| Cube setting | Separates | Leaves shared |
+|---|---|---|
+| A tenant column and a row filter (`query_rewrite`, or a row-level access policy on each cube) | Rows | The data model, the database connections, the query orchestrator and its cache, the pre-aggregations |
+| `context_to_app_id` returning the tenant id | The compiled data model | The orchestrator and the pre-aggregations |
+| `context_to_orchestrator_id` returning the tenant id, with a tenant-specific pre-aggregation schema | Queues, cached results and pre-aggregations | The Cube processes |
+| `driver_factory` selecting a database or schema per tenant | The data itself | The Cube processes |
+| A Cube deployment per tenant | Everything | — |
+
+A shared warehouse therefore sets the first three at least; the row filter alone would let two tenants share
+cached results. Where that is not enough — and Cube says of the shared-process arrangement that it "is not a
+full security sandbox" — each tenant gets its own Cube deployment, or its own cell (04 §5.1). The
+transaction token already carries `tenant_id`. The six checks of §4.3 are run again, as two tenants, before
+a second tenant is given the pack.
 
 ---
 
@@ -615,6 +663,23 @@ Declarative `http` tools — no Python — against the existing service, all wit
 The catalogue pages are generated, not hand-written, for the same reason the existing catalog page reads dbt
 artifacts: documentation maintained beside the pipeline drifts; documentation generated from it cannot.
 
+**Trust.** Both sources are `trusted: true`, each with its `trustBasis`. `collections.policies`: "Authored
+in the pack repository; every change is reviewed by the collections policy owner before the pack is
+released." `collections.data_catalog`: "Generated from dbt artifacts built from the main branch; model and
+column descriptions change only through reviewed pull requests." Reading them does not taint a run
+(02 §20.7): both are loaded from the pack's own files, so the manifest's statement is enough. That stops
+being true the day the policies are synchronised from a shared drive instead (§7.1, "From sample files to
+the real documents"). The pushed source is then untrusted in every tenant until that tenant's owner of the
+library restricts who can publish there, the `trustBasis` says so, and the tenant's administrator lists the
+source in `guards.trusted_sources`. Until then an assistant which read a policy needs a second person
+before anything it proposes is carried out. It is the source owner's decision and the security reviewer's
+to accept, not the developer's — and not the pack's.
+
+**Identifiers.** The demonstration data has only numeric case ids, which no pattern can tell from any other
+number, so the pack declares no `dataProtection.identifiers`. A production deployment declares the formats
+of its customer and account numbers there, with the data protection owner (08 §3) — until it does, those
+numbers are not redacted from logs and are not traced in answers.
+
 The KPI definitions document and the Cube measure definitions must agree. An evaluation case asks "how is cure
 rate calculated?" and another asks for the cure rate itself; a mismatch between prose and measure shows up as a
 failed `grounding` case.
@@ -699,6 +764,11 @@ spec:
         staged_file_id: "${input.staged_file_id}"
         checksum: "${steps.describe.output.checksum}"
         row_count: "${steps.describe.output.row_count}"
+      approvalEvidence:
+        - label: Columns
+          ref: "${steps.describe.output.columns}"
+        - label: Uploaded by
+          ref: "${steps.describe.output.uploader}"
     - id: await_run
       capability: collections.ingest.status
       dependsOn: [load]
@@ -719,16 +789,31 @@ Points that matter:
   replaced between approval and load, `describe` returns a different checksum, the resolved arguments of `load`
   change, the payload hash no longer matches, and the gateway refuses (`approval.mismatch`).
 - **`collections.ingest.load` sets `approval.mode: always`** with `approverPrincipals: ["role:data_steward"]`.
-  The requester cannot approve their own upload.
+  The requester cannot approve their own upload. One route, one approval, and an `escalation` to
+  `role:collections_manager` after four hours — a file staged in the morning should not expire unread.
+- **The approver sees what the load rests on**: the target table, checksum and row count in the payload, and
+  the column list and who uploaded it as evidence — the collections API's own reading of the staged file, not
+  the requester's description of it. The column names do come from the file the requester uploaded, which is
+  the point of showing them; like every evidence value they are rendered as plain text.
+- **The other stewards are told.** `acme`'s `notifications.webhook_url` points at the bridge that posts to the
+  data team's channel; the message carries the title "Ingest a staged file", who asked and a link to the
+  portal's Approvals page, and nothing of the file. Without an endpoint configured the Approvals page is the
+  only place a pending load appears, which the go-live checklist treats as a gap.
 - **The collections API re-verifies the checksum** before triggering Airflow. The platform's check and the
   system of record's check are independent.
 - **Idempotency.** The key becomes the Airflow `dag_run_id`. A retried trigger finds the existing run and
-  returns it.
+  returns it. That is also what settles a trigger call that was sent and not answered: the capability is
+  `idempotent: true`, so the platform repeats the call with the same key and gets the run that was started
+  the first time — it never reports "failed" for a load that may be running (02 §11.7).
 - **A failed dbt test is a completed workflow with a failed outcome**, reported plainly. The existing
   behaviour — bad rows stopped at the raw layer, nothing published — is the quality gate working, and the
   result template says so.
 - **No compensation.** A landing table is append-only by design; reversal is a documented manual procedure.
-  The capability is declared `reversible: false`, which is why approval is unconditional.
+  The capability is declared `reversible: false`, which is why approval is unconditional, and the approver's
+  view says "cannot be undone".
+- **The control owner is the data governance lead.** They own the route (which role approves a load), read
+  the summary and evidence an approver is shown, and review `aep approvals report` for this capability after
+  the first month: how long loads wait, how many expire, and whether approvals are being read (06 §8.1).
 
 ---
 
@@ -763,6 +848,7 @@ next to the data, where they apply to every caller — the assistant, the dashbo
 | Change | Detail |
 |---|---|
 | Token verification | A FastAPI dependency verifying RS256 tokens from two trusted issuers: Keycloak (browser calls, audience `collections-api`) and the platform's transaction-token service (tool calls, audience `collections-api`). Same six checks as 04 §3.1. Settings: `AUTH_ISSUERS`, each with a key-set URL. |
+| Where roles and team are read | From a platform token: its `roles` and `team` claims — the platform has already taken them from the right place. From a Keycloak token: `organization[<tenant>].realm_access.roles`, and `team` as the caller's one group under `/teams` in `organization[<tenant>].groups` — never a claim at the top of the token (04 §2.2). The API is a second resource server and must not reintroduce the leak the platform closed |
 | Tenant guard | The token's tenant must equal `COLLECTIONS_TENANT_ID`; otherwise `404`. |
 | Role checks | Metrics and cases: any collections role. Catalog, lineage, runs: any collections role or `data_steward`. Ingest: `data_steward`. |
 | Row and column rules | `team_lead`: `/api/cases` and `/api/metrics/performance` filtered to the token's `team`. `analyst`: `customer_name` replaced by `null` in case responses. Mirrors §4.2 so the dashboard and the assistant agree. |
@@ -783,7 +869,10 @@ import anything from `aep`.
 | Sign-in | `react-oidc-context` (on `oidc-client-ts`): authorization-code flow with PKCE against Keycloak; client `aep-portal`; scope `openid profile organization aep`. Tokens are held in memory, not `localStorage`. Silent renew with the refresh token. |
 | API client | `Authorization: Bearer` on every call; a `401` triggers one silent renew and one retry. |
 | Assistant page | Replaces "Ask AI". `POST /v1/requests`, then the SSE stream for progress. Renders: answer text; artifact tables; for a policy or catalogue answer, the numbered markers in the text linked to a sources list that shows, per citation, the document title, section, page where known, "updated" date, an "Approved answer" badge for that kind, and the **quoted sentence** the claim rests on (never a generic excerpt); the line "Searched for: …" when the question was rewritten; a visible note when the answer is partial; clarification options as buttons; an approval-pending notice; for a metric answer, directly under the text and never collapsed: the line stating what was run (`output.interpretation`), a "Verified by … on …" mark when the artifact carries `verified`, and the data's last refresh time; suggested questions as buttons when the assistant could not answer; thumbs up and down (`PUT /v1/requests/{id}/feedback`); and a collapsible "how this was answered" panel showing intent, capability, execution mode and the executed query. Conversation id kept per session, so follow-ups work. |
-| Approvals page | Pending approvals assigned to the user: summary, consequences, the exact payload, approve and reject with a comment. Sends back the `payload_hash` it displayed. |
+| Approvals page | Pending approvals assigned to the user (`scope=assigned`) and the user's own requests (`scope=mine`): summary, consequences, the exact payload, the evidence (untrusted values shown as marked plain text), whether the action can be undone, why approval was demanded and the taint sources if any. Approve — after ticking every acknowledgement — or reject with a reason. Sends back the `payload_hash` it displayed. On `401 auth.step_up_required` it signs the user in again with the `max_age` from the challenge and repeats the decision. |
+| Confirmation and proposals | In the assistant, a request in `waiting_confirmation` renders its `confirmation` as a card — summary, consequences, payload, "cannot be undone" where true, who approves next — with Confirm and Cancel buttons that post the displayed `payload_hash`; a typed "confirm" or "cancel" works too. `output.proposed_actions` render as buttons under an answer, labelled with the platform-rendered summary; pressing one posts `invoke: { proposal_id }`. Neither appears in this release's collections flows; both are built so the next slice (§14) needs no portal change. |
+| Rendering | The rules of 02 §5.10, for every page that shows a result: answer text through a Markdown renderer with raw HTML and images off; table cells, citation quotes, evidence and proposal fields as plain text; no link preview; the CSV download of an artifact neutralises formula cells. Where the platform removed something the text shows `[link removed]` or `[removed]` and the answer carries a small "some content was removed" note from the `content_removed` warning |
+| Guard findings | For holders of `platform.guards.review` (the `auditor` role): a table from `GET /v1/admin/guard-findings` — when, stage, what was found, where it came from, what was done — with "correct" and "false alarm" buttons that post a verdict. For `data_steward`: the documents of each source that screening has kept out, with Release and Quarantine actions that require a reason |
 | Ingest page | Stage through the collections API, then start the workflow through the platform; show workflow status from `GET /v1/workflows/{id}`; link to the approval. |
 | Header | Signed-in user, organization, sign-out. Pages are hidden when the user lacks the role (the server still enforces). |
 | Configuration | `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID`; nginx and Vite proxy `/v1` to `aep-api`. With no authority configured the portal runs in the old anonymous mode against an API in `AUTH_MODE=disabled`. |
@@ -830,7 +919,7 @@ the core of the `semantic_query` suite type.
 
 | Slice | Shape | Why it is not in the first release |
 |---|---|---|
-| Record a promise to pay | Workflow, R3: validate case is open → approval by the team lead → create in the system of record with an idempotency key → confirm | Needs an operational system of record; the warehouse is not one. Design the write API first. |
+| Record a promise to pay | Workflow, R3, designed in [deep dive 05 §7](../deep-dives/05-governed-actions.md) and 08 §4.3: read the case (open, its version) → the collector confirms the resolved promise → approval routed by amount (team lead; manager above 1,000; two managers above 10,000), with the case status and promise history as evidence → create, carrying a request key and the case version → cancel on later failure. The analyst agent may then propose a follow-up for a case it found | Needs an operational system of record; the warehouse is not one. Its owner must first provide the write API with an idempotency key or a lookup, a case version to write against, and a cancel operation — without them the action cannot be tier R3 (rule S20). |
 | Assign or reassign a case | Workflow, R2 | Same dependency |
 | Weekly performance review | Planned multi-step: team KPIs + policy thresholds + prior week → a drafted summary for a manager | Valuable once the read capabilities are trusted in use |
 | Hardship eligibility check | Retrieval + a rules tool, R1, customer-level data | Customer-impacting: needs its own assessment in `security_review` before activation |

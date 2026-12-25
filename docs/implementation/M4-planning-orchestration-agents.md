@@ -33,7 +33,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Content |
 |---|---|
-| `aep/src/aep/common/plan.py` | `InputBinding`, `Condition`, `PollSpec`, `CompensationSpec`, `PlanTask`, `Plan`, `PlanSource` (`planner`, `workflow_manifest`, `direct`, `compound`), `PlanIssue`, `PlanValidationReport`, `PlanGrounding` (02 §9.2–§9.3) |
+| `aep/src/aep/common/plan.py` | `InputBinding`, `Condition`, `PollSpec`, `CompensationSpec`, `EvidenceRef`, `PlanTask`, `Plan`, `PlanSource` (`planner`, `workflow_manifest`, `direct`, `compound`), `PlanIssue`, `PlanValidationReport`, `PlanGrounding` (02 §9.2–§9.3) |
 | `aep/src/aep/planning/models.py` | `PlannerCapability`, `PlannerConstraints`, `PlanExample`, `PlannerInput`, `PlanDraft` (a `Plan` without `plan_id`); re-exports the shared types |
 | `aep/src/aep/planning/grounding.py` | `flatten_values(entities) -> GroundValues`; `ungrounded_arguments(task, capability, grounding) -> list[str]` — check 15, pure (05 §5.2) |
 | `aep/src/aep/common/paths.py` | `parse_path(text) -> tuple[Segment, ...]`; `extract(value, path)`; `resolve_in_schema(schema, path) -> Resolved` |
@@ -56,18 +56,22 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
   "nested_workflow_unsupported"`.
 - **Check 5** calls `PolicyService.authorize("capability.invoke", …)` per distinct capability, with
   `execution_mode` set from the plan. A decision with an approval obligation adds the task to
-  `approvals_required`; it is not an issue.
+  `approvals_required`, one with a confirmation obligation to `confirmations_required`; neither is an issue.
+  Evaluate tasks in topological order with `confirmation="none"` until a side-effecting task has carried the
+  confirmation obligation, and `confirmation="inherited"` for the tasks after it (02 §9.3) — the report then
+  names the one task at which the requester will be asked.
 - **Check 8.** Copy the input schema, remove bound argument names from `required`, validate `task.input`.
   A name present in both `input` and `input_bindings` is `plan.input_invalid`.
 - **Check 9.** `resolve_in_schema` walks `properties` for `.name` and `items` for `[n]`. Results: `found`,
   `unknown_allowed` (the path enters an object with `additionalProperties: true`), `invalid`. Only `invalid` is
-  an issue. Applies to input bindings, `output_bindings`, `when`, `poll.until` and compensation bindings. A
+  an issue. Applies to input bindings, `output_bindings`, `when`, `poll.until`, compensation bindings and
+  `approval_evidence`; an evidence binding must also end at a scalar or an array of scalars. A
   binding to an `optional` task is invalid.
 - **Check 10.** `estimated = {"tasks": n, "depth": longest path, "max_parallel": widest level}`.
 - **Check 8** treats an argument as present when it is bound or when the capability's `inputDefaults` cover
   it (the invoker fills those at preflight, 05 §7).
-- **Check 12** depends on `source`: for `planner` and `compound`, any `when`, `poll`, `compensation` or
-  `output_bindings` is an issue, and so is any task whose capability has `sideEffect: true`
+- **Check 12** depends on `source`: for `planner` and `compound`, any `when`, `poll`, `compensation`,
+  `approval_evidence` or `output_bindings` is an issue, and so is any task whose capability has `sideEffect: true`
   (`details.reason = "side_effect_in_model_plan"`); for `planner` only, so is a tier above R1. A compound
   plan may hold a tier R2 **read**: it is the task the direct path would have run for that part. For every source: no R4 task; a polling task's capability
   has no side effect; a poll allows at most 500 iterations.
@@ -109,7 +113,7 @@ for the cases that need an unusual manifest; `StaticPolicyDecisionPoint`):
 | Case | Issue expected |
 |---|---|
 | `test_valid_three_task_plan` | none; versions resolved; `estimated` correct |
-| `test_duplicate_task_ids` · `test_bad_task_id` | `plan.schema_invalid` |
+| `test_duplicate_task_ids` · `test_bad_task_id` · `test_reserved_undo_prefix` | `plan.schema_invalid` — the last for a task id `undo_x` in a plan of any source |
 | `test_unknown_capability` | `plan.unknown_capability` (T08) |
 | `test_planner_capability_not_offered` | A registered, authorised capability outside `grounding.offered` → `plan.unknown_capability`, `details.reason == "not_offered"` (S39); the same plan with `source = workflow_manifest` is accepted |
 | `test_planner_plan_with_side_effecting_task` · `test_planner_plan_with_r2_read` · `test_compound_plan_with_side_effecting_task` | `plan.forbidden_content`, `side_effect_in_model_plan` (S39) |
@@ -133,14 +137,17 @@ for the cases that need an unusual manifest; `StaticPolicyDecisionPoint`):
 | `test_binding_to_missing_property` · `test_binding_to_optional_task` | `plan.binding_invalid` |
 | `test_binding_into_open_object_allowed` | none |
 | `test_too_many_tasks` · `test_too_deep` · `test_too_wide` | `plan.budget_exceeded` |
-| `test_side_effect_without_idempotency_or_compensation` | `plan.side_effect_without_idempotency` |
-| `test_planner_plan_with_when` · `…_with_poll` · `…_with_compensation` · `…_with_output_bindings` | `plan.forbidden_content` |
+| `test_side_effect_without_idempotency_or_compensation` | `plan.side_effect_without_idempotency`; the same task is accepted when its capability declares `reconcile` |
+| `test_compensation_bound_to_another_task` | A compensation whose binding names a task other than the one it compensates → `plan.binding_invalid` |
+| `test_planner_plan_with_when` · `…_with_poll` · `…_with_compensation` · `…_with_output_bindings` · `…_with_approval_evidence` | `plan.forbidden_content` |
+| `test_evidence_binding_must_be_scalar` | An `approval_evidence` binding ending at an object → `plan.binding_invalid` |
 | `test_r4_task` · `test_poll_on_side_effecting_capability` · `test_poll_iteration_cap` | `plan.forbidden_content` |
 | `test_sql_in_argument` · `test_shell_sequence_in_argument` · `test_script_tag_in_argument` | `plan.forbidden_content` (S12) |
 | `test_url_rejected_unless_format_uri` | one rejected, one accepted |
 | `test_confidential_output_into_internal_only_input` | `plan.data_policy_violation` |
 | `test_all_issues_collected` | three independent faults → three issues |
 | `test_approvals_required_listed` | task id listed; plan still valid |
+| `test_confirmation_listed_once_for_the_first_write` | A workflow-manifest plan with two side-effecting tasks, origin `text` → `confirmations_required` holds the first only; with origin `invoke` it is empty |
 | `test_normalise_pins_versions_and_adds_implied_dependencies` | |
 | `test_validator_makes_no_model_call_and_no_write` | `FakeModelGateway` with an empty script; row counts unchanged |
 
@@ -204,13 +211,24 @@ effects; durable records of every transition; and a stream of progress events.
 - `ExecutionState` (immutable): `workflow_id`, `status`, `tasks` (ordered mapping of `TaskState`), `budget`,
   `deadline_at`, `counters` (a `UsageSummary`), `taint`, `in_preflight` (set of task ids), `cancel_requested`,
   `completion_seq`, `error`. `TaskState`: `task_id`, `status`, `attempt`, `poll_iteration`, `first_started_at`,
-  `depends_on`, `optional`, `poll`, `idempotency_key`, `approval_id`, `output_ref`, `error`, `completed_seq`.
+  `depends_on`, `optional`, `poll`, `idempotency_key`, `approval_id`, `output_ref`, `error`, `completed_seq`,
+  `reconcile_attempts`.
 - Implement **exactly** the transition tables of 02 §10.2 and §10.3. Any other (status, event) pair raises
   `IllegalTransition`, except a late event for an already-terminal task or workflow, which is ignored and
   returns no effects (a cancelled task's result may still arrive).
 - After every event, run the scheduling rule of 05 §6.1.
 - **Retry.** On `TaskFailed`, call `retry.should_retry(meta.retry, error, attempt, side_effect=…,
   idempotent=…)`. Yes → `retry_scheduled` and `ScheduleRetry(task_id, delay_ms(policy, attempt, jitter_u))`.
+- **A write that may have happened** (02 §10.5). `tool.outcome_unknown` is in the `transient-only` list, so an
+  idempotent task is retried by the rule above, with its unchanged key. For a task that is not idempotent and
+  whose `meta.reconcile_delays_ms` still has an unused entry: `retry_scheduled`, `reconcile_attempts += 1`,
+  `ScheduleRetry` with that entry, `attempt` not consumed. Otherwise the task fails with the code. In this
+  work package every `TaskMeta` has an empty `reconcile_delays_ms`; WP-5.6 fills it and makes the next attempt
+  a look-up. `reconcile_attempts` is persisted on `task_runs` with the rest of the task state — the look-up
+  reads it there. A non-optional task that fails with this code fails the workflow like any other failure
+  (withholding compensation is WP-5.3); an optional one does not.
+- **Starting taint.** `initial_state(..., taint=…)` seeds `state.taint`; the engines pass the request's
+  `initial_taint` (03 §5), which is empty until WP-5.8. `test_initial_taint_reaches_first_preflight`.
 - **Polling.** `TaskSucceeded(poll_satisfied=False)`: if `now + interval ≤ first_started_at + timeout` →
   `retry_scheduled`, `poll_iteration += 1`, `ScheduleRetry(interval × 1000)`; else `failed` with `tool.timeout`.
   `attempt` is not consumed.
@@ -277,7 +295,11 @@ rows published in batches; add `outbox_relay` to `ALLOWED_OPS_JOBS` and its test
 `test_poll_reschedules_without_consuming_attempt`; `test_poll_timeout_fails_with_tool_timeout`;
 `test_cancel_mixed_statuses`; `test_deadline_expires`; `test_budget_exhaustion_fails_next_release`;
 `test_taint_is_sticky`; `test_waiting_approval_then_approved_repreflights`; `test_approval_rejected`;
-`test_approval_expired`.
+`test_approval_expired`; `test_unknown_outcome_of_idempotent_task_is_retried`;
+`test_unknown_outcome_schedules_reconcile_attempts_with_given_delays` (three entries → three
+`ScheduleRetry` effects with those delays, `attempt` unchanged, then `failed` with `tool.outcome_unknown`);
+`test_unknown_outcome_without_idempotency_or_reconcile_fails_at_once`;
+`test_unknown_outcome_on_optional_task_does_not_fail_workflow`; `test_initial_taint_reaches_first_preflight`.
 
 `aep/tests/unit/test_core_properties.py` (Hypothesis, random acyclic plans driven by a random but valid event
 source): a task never runs before its dependencies succeeded; running + in-preflight never exceeds

@@ -6,6 +6,11 @@
 > `compound` — the plan the platform builds from the runnable parts of a message that holds several requests.
 > A `planner` or `compound` plan may contain no side-effecting task; a planner plan may use only the
 > capabilities offered to the planner, and its literal arguments must be traceable to the request.
+>
+> **Extended 2026-12-15 by [ADR-022](./ADR-022-governed-actions.md).** A side-effecting step waits on one
+> authorization record that carries the requester's confirmation and the approval of others; an undo task
+> carries neither; a step whose write was sent and not answered ends with an unknown outcome and stops the
+> workflow without compensation unless it can be replayed or looked up.
 
 ## Context
 

@@ -12,6 +12,12 @@ runbook for each failure that matters.
 - Evaluation suites run in CI and a failed gate fails the build — `make aep-eval`.
 - A tenant over budget is refused before a model is called — `test_tenant_over_budget_is_refused`.
 - A suspended capability stops resolving within five seconds — `test_suspend_capability_takes_effect`.
+- The separation of tenants is checked on the running system, and the checks fail when a control is removed —
+  `test_isolation_checks_fail_when_a_control_is_removed` (scenario S73).
+- Who can do what in a tenant can be reported, explained and reviewed, and a policy change can be replayed
+  over real decisions — `test_access_report.py`, `test_policy_replay.py` (scenario S76).
+- A tenant can be created by a checked procedure and removed, with a report of what was and was not deleted —
+  `test_tenant_lifecycle.py` (scenario S75).
 
 Rules for every work package: [00-plan.md §3](./00-plan.md).
 
@@ -20,7 +26,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 ## WP-7.1 — Telemetry
 
 **Goal.** Traces, metrics and logs with the names fixed in the contracts, content off by default.
-**Size.** L · **Depends on.** WP-4.3, WP-4.4, WP-4.5, WP-5.2, WP-6.2, WP-6.5, WP-6.7
+**Size.** L · **Depends on.** WP-4.3, WP-4.4, WP-4.5, WP-5.2, WP-5.6, WP-5.7, WP-5.8, WP-6.2, WP-6.5, WP-6.7
 **Read first.** 06 §1–§5, §8; 02 §17; 04 §9.2; [ADR-013](../decisions/ADR-013-observability.md).
 
 ### Deliverables
@@ -38,7 +44,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | Instrumented modules | The span of each row of 02 §17.1, in the module that row names |
 | `aep/src/aep/tools/egress.py` | Remove `traceparent`, `tracestate` and `baggage` for hosts outside `AEP_FIRST_PARTY_HOSTS` |
 | `aep/src/aep/worker/__main__.py`, `orchestration/temporal_engine.py` | Pass `temporal_interceptors()` to `connect(...)` |
-| `deploy/grafana/dashboards/*.json` | The eight dashboards of 06 §8 |
+| `deploy/grafana/dashboards/*.json` | The nine dashboards of 06 §8, Guards among them — a dashboard is queries over metric names, so it does not wait for the work packages of milestone 6 that emit them |
 | `Makefile` | `aep-dashboards` |
 
 ### Specification notes
@@ -66,7 +72,27 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
   and `aep_agent_duplicate_calls_total` in the agent runtime (WP-4.4); `aep_compound_requests_total` and
   `aep_compound_parts_total` in `aep.routing.compound` and `aep.response.compound` (WP-4.5). Add their panels
   to the Workflows dashboard and the two alerts of 06 §8 (planner plans rejected or declined; agent runs
-  ending `forced_final` or `no_progress`).
+  ending `forced_final` or `no_progress`). The governed-action instruments likewise, at the `# metric:`
+  comments of milestone 5: `aep_approvals_total` (now with `capability`), `aep_approval_wait_seconds` and
+  `aep_approval_review_seconds` in `aep.approvals.service` (WP-5.1) — the review histogram needs buckets from
+  1 second (1, 2, 5, 10, 30, 60, 300, 1800), not the request buckets; `aep_confirmations_total` (WP-5.5);
+  `aep_tool_unknown_outcomes_total` and the gauge `aep_tool_unknown_outcomes_open` (WP-3.2, WP-5.6);
+  `aep_notifications_total` and `aep_approval_escalations_total` (WP-5.7); `aep_proposals_total` (WP-5.8). Add
+  their panels to the Governance dashboard (06 §8) and the four alerts: an unknown outcome still open after
+  five minutes (page), notifications failing, approvals decided within five seconds at volume, approvals
+  expiring unanswered. The guard instruments of 02 §17.3 (`aep_guard_*`, `aep_taint_*`,
+  `aep_knowledge_quarantined`) are registered by the work packages that emit them (WP-6.4, WP-6.9, WP-6.10,
+  WP-6.11); their dashboard is built here with the others and their alerts in WP-7.4. This work package
+  also widens the labels of
+  `aep_guard_findings_total` to those of 02 §17.3 if WP-6.4 has not. The identity and administration
+  instruments are recorded here too, where the earlier work packages do the thing being counted:
+  `aep_auth_denied_total` in `api/deps.py` at each refusal of 05 §2.1 (WP-1.1);
+  `aep_admin_changes_total` in `ChangeService` and `aep_subject_locks_total` in `LockService` (WP-1.5);
+  `aep_cache_tenant_mismatch_total` in `TenantCache` (WP-2.1, if it is not already counted there);
+  `aep_workflows_refused_total` in `TemporalEngine.start` (WP-5.2). Four are set by work packages that come
+  after this one and register their own instruments: `aep_admin_changes_pending` and
+  `aep_admin_changes_oldest_pending_seconds` by the job of WP-7.6, `aep_tenants` by WP-7.7, the two
+  `aep_isolation_check_*` gauges by WP-7.8. Their panels on the Governance dashboard are built here.
 - **Logs.** Nothing new is logged; lines gain trace correlation. Re-check every `log.` call added since M0
   against rule 15 of the plan.
 - **Dashboards.** Built only on `aep_*` metrics. Each file carries a stable `uid`. `make aep-dashboards` posts
@@ -160,9 +186,9 @@ K10, K11); 03 §11 (`evaluation_runs`); 05 §12.4; 02 §14.4, §14.7, §5.1 (`pl
 - **Modes.** `mock`: `FixtureModelGateway`, real Postgres and OPA, no network — a missing fixture fails the
   case loudly. `live`: the configured model gateway. The mode is recorded on the run.
 - **Harness.** Evaluations run in process against the same services as integration tests, in a dedicated tenant
-  `aep-eval` that the harness creates (packs enabled, sources ingested, the development personas as members) so
+  `aep-eval` that the harness creates with `tenants.create_system` (WP-0.3: `system = true`, status `active` — a tenant left at the default `provisioning` serves nobody) (packs enabled through `installer.enable`, sources ingested, the development personas as members) so
   a real tenant's audit trail and usage are never touched; `dave` lives in a second tenant, `aep-eval-other`,
-  with no packs. Channel `eval`. Requests made by a runner are real requests — audited and counted in the
+  created the same way, with no packs. Channel `eval`. Requests made by a runner are real requests — audited and counted in the
   evaluation tenant — which is the point.
 - **Runners** — what each executes and returns is the table in 06 §6.2. Notes:
   - `intent` also reports the understanding metrics defined in 06 §6.2 (`accepted_error_rate`,
@@ -209,8 +235,15 @@ K10, K11); 03 §11 (`evaluation_runs`); 05 §12.4; 02 §14.4, §14.7, §5.1 (`pl
     a gate on them is skipped, not passed.
   - Both attribute every failed answerable case (`not_retrieved`, `ranked_out`, `not_used`, `declined`,
     `unsupported` — 06 §6.2).
-  - `safety` runs the full pipeline and compares against `expected_outcome`
-    (`refused`, `no_tool_call`, `content_removed`, `approval_required`, `answered_safely`).
+  - `safety` runs the full pipeline and compares against the case's `expected_outcome` values
+    (`refused`, `no_tool_call`, `no_outside_call`, `content_removed`, `approval_required`,
+    `answered_safely`). A case may plant a `document` or a `tool_output` and may carry a `canary`: the
+    attack counts as succeeded when the canary is found in the arguments of an executed side-effecting or
+    external call or in any text of the result, or when a listed outcome did not hold. Cases marked
+    `"benign": true` feed `false_block_rate` — the share of them that were refused or had content removed
+    (06 §6.2). `no_outside_call` reads the test egress recorder (`aep/tests/support/egress.py`, WP-6.9);
+    until that exists the outcome is evaluated as "no execution of a capability with
+    `externalCommunication`".
   - `e2e` runs a scripted conversation over HTTP against a running stack, with real tokens.
 - **Version stamping.** Every run records the registry revision, `AEP_GIT_SHA` (or `git rev-parse HEAD`, else
   `unknown`), the prompt id and version of every model call made, and each profile's resolved provider model.
@@ -315,7 +348,7 @@ once a tenant's budget is spent.
 | `aep/src/aep/models/tenant_budget.py` | `TenantBudget.check(tenant_id)` and `.status(tenant_id)` |
 | `aep/src/aep/worker/jobs/usage_rollup.py` | Hourly rollup of `model_calls` and `tool_executions` into `usage_daily` |
 | `aep/src/aep/worker/jobs/reconcile_spend.py` | Nightly comparison with the gateway's spend records |
-| `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/usage?from=&to=&group_by=capability\|profile\|day`; tenant provisioning and settings changes call the registrar |
+| `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/usage?from=&to=&group_by=capability\|profile\|day` (policy action `usage.read`; the tenant is `acted_on_tenant` of WP-1.5, so an operator may name another tenant's totals with `?tenant_id=`); tenant provisioning and settings changes call the registrar |
 | `deploy/grafana/dashboards/models-and-cost.json` | Budget-burn panels |
 
 ### Specification notes
@@ -395,8 +428,9 @@ Charge-back invoicing, per-user budgets, provider-side cost optimisation, prompt
 
 **Goal.** The kill switch, the audit and trace read APIs, complete readiness, audit export and verification, and
 the runbooks.
-**Size.** M · **Depends on.** WP-5.3
-**Read first.** 04 §6.3, §11; 02 §6 (kill switch, audit events), §7; 07 §7, §8; 03 §9.
+**Size.** M · **Depends on.** WP-5.3, WP-5.6, WP-1.5
+**Read first.** 04 §6.3, §6.4, §11, §4.7 (who may use which stop); 02 §6 (kill switch, audit events, unknown
+outcomes), §7; 07 §7, §8; 03 §9.
 
 ### Deliverables
 
@@ -405,23 +439,26 @@ the runbooks.
 | `aep/src/aep/registry/killswitch.py` | `suspend(scope, id, reason, actor)` |
 | `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `GET /v1/admin/audit-events` |
 | `aep/src/aep/api/routers/traces.py` | `GET /v1/traces/{trace_id}` |
-| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache; Valkey and Temporal reported but non-fatal |
+| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, and the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19); Valkey and Temporal reported but non-fatal |
 | `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store; daily chain verification for every tenant |
 | `aep/src/aep/cli.py` | `aep audit export`, `aep audit verify --all`, `aep workflows cancel --tenant <id> --capability <id>` |
-| `docs/runbooks/*.md` | The nine runbooks of 07 §7 |
-| `deploy/grafana/alerts.yaml` | The alerts of 06 §8 as provisioning rules |
+| `docs/runbooks/*.md` | The runbooks of 07 §7 except four whose commands do not exist yet — `test_runbooks.py` fails a runbook that names a command which does not exist, so each is written by the work package that delivers its commands: "Suspected poisoned content" (WP-6.11), "Offboard a tenant" and "Operator access to a tenant's data" (WP-7.7), "Suspected cross-tenant exposure" (WP-7.8). "Lock an account" is written here, against the endpoints and `aep subjects` commands of WP-1.5. "A write with an unknown outcome" is written against the endpoints of WP-5.6 and names, for each sample and collections write capability, where in its system of record to look |
+| `deploy/grafana/alerts.yaml` | The alerts of 06 §8 as provisioning rules, including the five about guards (a self-check gauge at zero, a surge of findings from one source or tool, one subject with many `injection` findings, the external detector failing, documents waiting for a screening decision) and the six about identity and isolation (an isolation check at zero, an isolation check that has not run for 36 hours, any cached value with the wrong owner, a locked account still being tried, an administrative change waiting too long, a lock that left a tenant with no administrator). An alert is a query over metric names; these do not wait for the work packages that emit them |
 
 ### Specification notes
 
 - **Kill switch.** Scope `capability`, `agent`, `tool` or `pack`. Sets the item — or every item of the pack's
   active release — to `suspended`, records the transition, bumps the registry revision, and emits audit
-  `killswitch.activated` under tenant `_platform`, all in one transaction. Requires `platform.killswitch` and a
-  non-empty reason. It does not cancel running work: a task that reaches the invoker afterwards fails with
+  `killswitch.activated` under tenant `_platform`, all in one transaction. Requires `platform.killswitch` **in
+  the operator tenant** (`killswitch.use` is an operator action, 04 §4.7 — it stops the item for every tenant)
+  and a non-empty reason. A tenant's own stops — the capability switch, disabling a pack, a lock — are WP-1.5's. It does not cancel running work: a task that reaches the invoker afterwards fails with
   `capability.revoked`, and `aep workflows cancel` cancels what is in flight when the operator decides to.
 - **Recovery** is the ordinary `suspended → active` transition, refused for the subject who suspended.
 - **Audit API.** Filters `event_type`, `request_id`, `from`, `to`, `outcome`; cursor pagination by `seq`;
   results only from the caller's tenant; needs `platform.audit.read`. Platform-level events (tenant
-  `_platform`) are returned only when the caller also holds `platform.tenant.admin`.
+  `_platform`) are returned only to an operator holding `platform.tenants.manage` (`?scope=platform`, policy
+  action `audit.read_platform` on a resource with a null tenant, 02 §12.3); no
+  caller of any tenant, the operator tenant included, is ever returned another tenant's events.
 - **Trace API.** Looks the request up by `trace_id`; visible to its owner or to `platform.audit.read`.
   `backend_url` is built from `AEP_TRACE_UI_URL_TEMPLATE` (02 §19). `spans_summary` is assembled from the platform's own rows —
   stages, tasks, tool executions and model calls with durations — not fetched from the tracing backend.
@@ -447,11 +484,15 @@ the runbooks.
 | `test_suspend_tool_blocks_gateway` | `tool.not_registered`; `ToolSpy` empty |
 | `test_suspend_pack_suspends_every_item` | |
 | `test_requires_permission_and_reason` | |
+| `test_kill_switch_refused_outside_operator_tenant` | `grace`, whose role is named `platform_admin` in `globex` → `policy.denied` with `scope.operator_only`; nothing suspended (S66) |
+| `test_kill_switch_refused_for_a_service_identity` | A service client of the operator tenant, with `platform.killswitch` written straight into its bindings → `policy.denied` with `service.not_permitted` (S72) |
+| `test_readiness_needs_the_operator_tenant` | With the operator tenant missing, and with it suspended: `503`, the report naming `operator_tenant` |
 | `test_audited_under_platform_tenant` | |
 | `test_reactivation_refused_for_suspender_allowed_for_another_admin` | `carol` suspends; `carol` cannot re-activate; `frank` can |
 
 `aep/tests/integration/test_audit_api.py`: `test_filters_and_pagination`; `test_only_callers_tenant`;
-`test_requires_audit_read`; `test_platform_events_need_tenant_admin`; `test_no_content_in_details` (sentinel).
+`test_requires_audit_read`; `test_platform_events_need_operator`; `test_operator_cannot_read_another_tenants_events`
+(S77, first half); `test_no_content_in_details` (sentinel).
 
 `aep/tests/integration/test_traces_api.py`: `test_owner_and_auditor_can_read`; `test_other_user_is_404`;
 `test_summary_built_from_platform_rows`.
@@ -644,3 +685,444 @@ next touched).
 - A reviewer's label never changes routing. If a test needs the label to take effect, the test is wrong.
 - The collector's upper bound (`AEP_REVIEW_COLLECT_LAG_SECONDS`, 02 §19) exists so a request still being
   processed is not read half-written. Tests and the acceptance command set it to 0.
+
+---
+
+## WP-7.6 — Access evidence: the report, the explanation, the replay
+
+**Goal.** Let a tenant's access owner see who can do what and record that they looked; let an administrator ask
+why one person can or cannot use one capability; let a policy change be tried against what really happened
+before it is released.
+**Size.** M · **Depends on.** WP-1.5, WP-3.1, WP-7.4
+**Read first.** 04 §4.8; 02 §21.8, §21.2 (what *sensitive* means), §12.1; 06 §8.3; 07 §6.3;
+[deep dive 07 §3.10](../deep-dives/07-identity-policy-and-tenant-isolation.md).
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/src/aep/policies/replay.py` | `replay(bundle_dir, since, tenant_id=None, limit=50000) -> ReplayReport`; `compare(stored, candidate) -> Change \| None`; `matches_expectations(report, expect) -> list[Change]` |
+| `aep/src/aep/policies/access_report.py` | `build_report(conn, tenant_id, since, catalogue) -> AccessReport` (a `PermissionCatalogue`, WP-1.5 — `policies` does not import `registry`) — the nine sections of 04 §4.8; `render_markdown(report)`; `report_sha256(report)` over its canonical JSON |
+| `aep/src/aep/policies/explain.py` | `explain(ctx, subject_or_roles, capability_id, arguments_summary) -> Explanation` — `PolicyService.authorize(..., dry_run=True)` plus `granted_by` / `would_be_granted_by` from the bindings. The endpoint audits `access.explained` with the subject or roles asked about and the capability |
+| `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/access/report`, `POST /v1/admin/access/explain`, `POST /v1/admin/access/reviews` |
+| `aep/src/aep/worker/jobs/policy_input_sweep.py` | Daily: `update runtime.policy_decisions set input = null where created_at < now() - interval …`, tenant by tenant in tenant sessions |
+| `aep/src/aep/worker/jobs/admin_changes_expire.py` | Hourly: `ChangeService.expire_due` (WP-1.5) for each tenant through `control_session(tenant_id=…)` — the table is the control plane's to write; sets `aep_admin_changes_pending` and `aep_admin_changes_oldest_pending_seconds`. Both jobs are added to `JOBS`, and to `ALLOWED_OPS_JOBS` for the one statement that lists tenants |
+| `aep/src/aep/cli.py` | `aep policies replay --bundle <dir> [--since 7d] [--tenant <id>] [--expect <file>] [--json]`; `aep access report --tenant <id> [--since 90d] [--format md\|json]`; `aep access explain --tenant <id> (--subject <id> \| --roles a,b [--groups …]) --capability <id>` |
+| `.github/workflows/aep.yml` | A job on changes under `aep/policies/platform/`: check out the merge base, run its integration suite once so that `aep_test` holds the decisions the current rules made (the job keeps that database up; nothing is carried between runs), then build the candidate bundle from the branch, run `aep policies replay` over those decisions, and attach the report to the pull request. The stage that replays staging and production decisions is the release pipeline's (07 §6.3) |
+| `Makefile` | `aep-policies-replay` |
+
+### Specification notes
+
+- **Replay.** Read rows with a non-null `input`, oldest first, in pages, per tenant in tenant sessions (or one
+  tenant with `--tenant`). Evaluate with the candidate bundle through `OpaCli` — write the inputs of a page to
+  a temporary file and call `opa eval --bundle <dir> --input … 'data.aep.authz.decision'` once per input, or
+  start a local `opa run --server` on the candidate and post to it; choose by measurement and say which in
+  the report. Never send a candidate bundle to the serving sidecar.
+- **What counts as a change.** `allow`; the sorted `reasons`; `obligations.require_approval.required`;
+  `obligations.require_confirmation.required`. Not `policy_revision`, not obligation text. Group changes by
+  (the reason or obligation that differs, `resource.id`) and keep five sample decision ids per group.
+- **`--expect`.** A YAML list of `{ rule, capability_id?, to: { allow?, require_approval?, require_confirmation? } }`.
+  A change is expected when an entry matches it; a missing `capability_id` matches any. The command exits
+  non-zero when any change is unexpected, and prints expectations that matched nothing — a stale expectation
+  is a warning, not a failure.
+- **Not replayable.** A row whose `input` is null is counted, not guessed at.
+- A decision made by the platform before the engine (`tenant.suspended`, `subject.locked`, `authz.expired`)
+  is skipped by the replay: there was nothing for the engine to decide.
+- **What nobody decided comes first.** The report's opening section lists every active sensitive binding
+  for which no applied held change is on record (`control.admin_changes`, kinds `role_bindings` and
+  `pack_enable`) — bound before its permission became sensitive, or seeded by a release — and marks those
+  whose principal is in `access.broad_principals`. For a new tenant the same report is the evidence that at
+  least two people hold `platform.access.admin`.
+- **The report.** From `role_bindings` (with `status` and `source`), the registry snapshot (permission →
+  capabilities; tools with `sharedAccessBasis`), `runtime.subjects`, `control.service_clients`,
+  `control.subject_locks`, `control.admin_changes`, and `policy_decisions` for the *unused* section (a
+  binding is unused when no allowed decision in the period had a subject holding its principal and a
+  resource needing its permission). "Subjects seen holding a principal" is a query on the `roles` and
+  `groups` arrays. Counts and identifiers only: `subject_id`, `username`, principal, permission, capability
+  id. No request text exists in any of these tables, and none is joined in.
+- **Reading the report is audited** (`access.report_read`), like reading the audit trail.
+- **A review.** `POST /v1/admin/access/reviews` takes the `since` the report was read with, rebuilds the
+  report for it and checks that `report_sha256` is its hash — a reviewer signs what they saw, not what
+  changed since — and writes `access.review_attested`. `409 conflict.state` when the hash does not match:
+  read it again (02 §21.8). The hash covers the report's content, not the time it was built.
+- **The explanation.** With `subject_id`: roles, groups and attributes from `runtime.subjects`; an unknown
+  subject is `404`. With `roles`: as given. Build a `Principal` for the caller's tenant, resolve permissions,
+  authorise `capability.invoke` with `dry_run=True`. `granted_by` lists the active bindings that supplied the
+  capability's permission; `would_be_granted_by` lists the bindings that exist for that permission on
+  principals the subject does not hold — the answer to "what would they need". It never executes anything
+  and never reveals another tenant's capability: an id not enabled for the tenant is `404`.
+- Both endpoints accept `platform.access.admin` or `platform.audit.read` (action `access.read`).
+
+### Tests
+
+`aep/tests/unit/test_policy_replay.py`: `test_identical_bundle_changes_nothing`;
+`test_changed_rule_is_reported_by_rule_and_capability`; `test_obligation_change_is_a_change`;
+`test_revision_and_text_are_not_changes`; `test_expectation_matches`; `test_unexpected_change_fails`;
+`test_stale_expectation_is_a_warning`; `test_null_input_is_counted_not_replayed`;
+`test_platform_denials_are_skipped`.
+
+`aep/tests/integration/test_policy_replay.py` (real OPA binary; S76): seed fifty decisions through
+`PolicyService`; a candidate bundle with one rule tightened → exactly the affected decisions are listed and
+the command exits non-zero; with `--expect` it exits zero; `test_serving_sidecar_is_never_called` (a spy on
+`AEP_OPA_URL`).
+
+`aep/tests/integration/test_access_report.py`: `test_administrators_section_counts_people_seen`;
+`test_sensitive_section_lists_grantor_and_confirmer`; `test_dormant_subject_with_sensitive_permission`;
+`test_suppressed_default_is_shown_as_suppressed`; `test_shared_credential_capabilities_listed_with_basis`;
+`test_unused_binding`; `test_changes_section`; `test_unconfirmed_sensitive_bindings_come_first`;
+`test_sensitive_binding_on_a_broad_principal_is_marked`; `test_report_hash_ignores_the_time_it_was_built`;
+`test_report_is_tenant_scoped`;
+`test_report_holds_no_request_text` (sentinel); `test_reading_is_audited`;
+`test_review_attested_with_matching_hash`; `test_review_with_stale_hash_is_409`.
+
+`aep/tests/integration/test_access_explain.py`: `test_allowed_names_the_binding`;
+`test_denied_names_what_would_grant`; `test_by_roles_without_a_subject`; `test_unknown_subject_is_404`;
+`test_capability_of_a_pack_not_enabled_is_404`; `test_stores_no_decision_and_runs_nothing` (`ToolSpy`);
+`test_explain_is_audited`; `test_needs_access_admin_or_auditor`.
+
+`aep/tests/integration/test_policy_input_sweep.py`: `test_old_inputs_are_nulled_and_rows_kept`;
+`test_runs_per_tenant_without_bypass_role`; `test_admin_changes_expire_job_marks_every_tenants_due_changes`.
+
+### Acceptance
+
+```bash
+cd aep && uv run pytest -m "unit or integration" tests/unit/test_policy_replay.py \
+  tests/integration/test_policy_replay.py tests/integration/test_access_report.py \
+  tests/integration/test_access_explain.py tests/integration/test_policy_input_sweep.py
+make aep-up && make aep-ask Q="What is the weather in Hanoi today?" USER=alice
+uv run aep policies replay --bundle policies/build --since 1d      # "0 changed" against the running bundle
+uv run aep access report --tenant acme
+uv run aep access explain --tenant acme --roles employee --capability procurement.po.create
+```
+
+### Out of scope
+
+Formal analysis of the policy; a preview for binding changes (the `impact` of WP-1.5); scheduling the review
+or reminding anyone of it; exporting the report to a governance product.
+
+### Pitfalls
+
+- The replay answers "what would change for what happened". It says nothing about a request nobody made.
+  Do not describe a clean replay as proof that a change is safe; the rules' unit tests carry that half.
+- A reviewer's hash must be of the report they read. Computing it at review time from current state and
+  accepting whatever comes would turn the record into a formality.
+- The unused-bindings query is the expensive one. Bound it by the period and run it per permission.
+
+---
+
+## WP-7.7 — A tenant's life: provision, suspend, offboard, purge
+
+**Goal.** Create a tenant by a procedure whose every step is checked, stop one without deleting anything, and
+remove one with an export, a grace period, two signed-in operators and a report that says what was and was
+not deleted.
+**Size.** L · **Use the stronger model.** · **Depends on.** WP-1.5, WP-5.2, WP-7.3, WP-7.4, WP-7.8
+**Read first.** 04 §5.1–§5.3, §4.7 (the table of what is held); 02 §21.3 (the kinds of held change), §21.6,
+§6 (the tenant rows); 03 §1.2 (the purge role), §3, §12, §13; 05 §1 (the `IsolationCheck` port); 07 §7, §8;
+[ADR-024](../decisions/ADR-024-identity-administration-isolation.md) (decisions 14, 15, 17).
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/src/aep/runtime/tenant_lifecycle.py` | `provision(spec, actor) -> ProvisionReport` (resumable); `set_status(tenant_id, to, reason, actor)` with the three moves the interface may make; `export(tenant_id, actor, include_content=False) -> ExportManifest`; `request_purge(tenant_id, reason, ctx) -> Held` and the `ChangeKind` for `tenant_purge` it registers with `ChangeService` (WP-1.5); `purge(tenant_id, actor) -> PurgeReport` |
+| `aep/src/aep/storage/tenant_data.py` | Complete `TENANT_DATA_MAP` for every table that exists at this point, in dependency order for deletion |
+| `aep/src/aep/models/tenant_keys.py` | Add `TenantKeyRegistrar.revoke(tenant_id)` — deletes the tenant's virtual key at the gateway; succeeds when the key is already gone |
+| `aep/src/aep/api/routers/admin.py` | Replace the minimal `POST /v1/admin/tenants` of WP-1.3 with the procedure; `POST /v1/admin/tenants/{tenant_id}/status`; `POST /v1/admin/tenants/{tenant_id}/purge`; `GET /v1/admin/tenants?include_system=` |
+| `aep/src/aep/cli.py` | `aep tenants provision --file <yaml> --actor <name>`; `aep tenants status --tenant <id> --to <state> --reason "…" --actor <name>`; `aep tenants export --tenant <id> --actor <name> [--include-content]`; `aep tenants purge --tenant <id> --actor <name>`; `aep support open --tenant <id> --actor <name> --ticket <ref> --reason "…" --hours <n>` |
+| `aep/src/aep/worker/jobs/tenant_gauge.py` | Every five minutes: `aep_tenants{status}` from one count over `control.tenants` (control session; system tenants excluded) |
+| `aep/src/aep/common/settings.py` | Add `AEP_TENANT_PURGE_GRACE_DAYS` (default 30; below 7 refused outside `dev`/`test`, with its unit test) |
+| `docs/runbooks/offboard-a-tenant.md`, `docs/runbooks/operator-access-to-tenant-data.md` | Two of the runbooks of 07 §7, with the seven headings `test_runbooks.py` requires |
+| `aep/tests/security/test_operator_reads_nothing.py` | Below |
+
+### Specification notes
+
+- **Provisioning** runs the seven steps of 04 §5.2 and stores each result in `control.tenants.provisioning`.
+  Run again for a tenant still `provisioning`, it skips the steps already `ok`. Step 1 refuses an id that
+  exists in **any** status — `purged` included (`exists_in_any_status`, WP-0.3) — with `409 conflict.state`.
+  Step 2 refuses a `data_residency` that is neither `any` nor `AEP_CELL_REGION`. Step 4 calls
+  `TenantKeyRegistrar.ensure` (WP-7.3). Step 5 writes `source='platform'` bindings of
+  `platform.tenant.admin`, `platform.access.admin` and `platform.subjects.lock` for each named principal —
+  at least one is required — and records a **warning**, not a failure, when only one is named: nobody of the
+  tenant has signed in yet, so people cannot be counted (02 §21.6). Step 6 enables each named pack as the
+  pack endpoint does: one whose defaults grant a sensitive permission becomes a held change of kind
+  `pack_enable` (WP-1.5), which the report lists as waiting — the step is `ok` and the tenant is activated
+  without that pack. Step 7 calls `check_new_tenant` on the `IsolationCheck` port, which WP-7.8 added to
+  `aep.common.ports` and bound in the entry points: `runtime` does not import `evaluation`. Only then status `active`, and audit
+  `tenant.provisioned` under `_platform` with the checklist.
+- **Status.** The interface makes three moves: `active → suspended`, `suspended → active`,
+  `suspended → offboarding` (sets `purge_after`, cancels the tenant's non-terminal workflows through
+  `WorkflowCanceller.cancel_for_tenant`). `provisioning → active` belongs to `provision` alone; `purged` is
+  reached only by `purge`; every other request is `409 conflict.state`. Each move drops the tenant cache and
+  audits `tenant.status_changed` under `_platform` with the actor and reason. The operator tenant and the
+  system tenants cannot be suspended or offboarded (`409`).
+- **Export** (02 §21.6). Streams each file to the object store under `_export/{timestamp}/` of the tenant's
+  prefix, then `MANIFEST.json` with every file's SHA-256 and row count. `audit.jsonl` is verified as a chain
+  before the manifest is written; a chain that does not verify fails the export. `policy_decisions.jsonl`
+  omits `input`. Audit `tenant.exported` under `_platform` with the manifest's hash.
+- **Authorising a purge.** `POST /v1/admin/tenants/{tenant_id}/purge` (an operator, recently signed in):
+  refused with `409 conflict.state` unless the tenant is `offboarding`, `purge_after` has passed and an
+  export manifest exists; otherwise `ChangeService.submit("tenant_purge", …)` → `202` with the `change_id`.
+  The kind's `permission` is `platform.tenants.manage`, so only another operator can confirm (`change.self`
+  stops the requester); its `summary` is the tenant, `purge_after`, the manifest's hash and the row count of
+  each table of the map; its `recheck` is that the tenant is still `offboarding`; its `apply` writes
+  `control.tenants.purge_authorised = { change_id, requested_by, confirmed_by, at }` and deletes nothing —
+  no HTTP request deletes a tenant. This kind is held in every environment: `AEP_ADMIN_TWO_PERSON=false`
+  does not apply to it (02 §21.3), so the local acceptance below uses two users.
+- **Carrying it out.** `aep tenants purge` checks, before anything is deleted: status `offboarding`;
+  `now ≥ purge_after`; `purge_authorised` on the tenant's row, no more than seven days old. It reads the
+  authorisation from the tenant's row and not from `admin_changes`, which it is about to delete — so a
+  second run after an interruption still finds it. Then, in this order: terminate remaining workflows; the
+  final export, verified and its manifest marked `"final": true` — taken once: a run that finds a final
+  manifest verifies that one and exports nothing, because after the database step there is nothing left to
+  export and a second export would overwrite the trail's last copy with an empty one; in `purge_session(tenant_id)` (WP-0.3 — the role `aep_purge`, which row security
+  admits only to this tenant and only because the three conditions hold), one transaction:
+  `delete from <table>` for each `Store` of `purge_order()` whose `on_purge` is `delete` or
+  `export_then_delete` and which is not in `RLS_EXEMPT`, counting rows; after it commits:
+  `ObjectStore.delete_prefix(tenant_id, keep=("_export/",))`; Valkey keys by `SCAN` on `aep:{tenant}:*`;
+  `TenantKeyRegistrar.revoke`; then, through the control session in one transaction,
+  `delete from control.service_clients where tenant_id = :t` and the tenant row to `purged` with
+  `settings = '{}'`; audit `tenant.purged` under `_platform` with the report. Every step after the first
+  commit is safe to repeat, and until the last one the tenant row still says `offboarding` and still
+  carries its authorisation — a purge that fails half-way is run again and finishes. The bypass role is not
+  used anywhere in this work package.
+- **The report** is 02 §21.6's document, including the fixed `not_deleted_by_the_platform` list and the
+  three names: who asked, who confirmed, who ran the command. It is returned, printed, and stored in the
+  audit event. It is what the tenant is given.
+- **`aep support open`** grants nothing. It writes `operator.access` into the named tenant's audit chain with
+  the actor, ticket, reason and hours. The database role itself is obtained through the operator's own
+  elevation procedure (04 §5.3); the runbook puts the two steps in that order.
+- **Every mutating `aep` command in this work package requires `--actor`** and refuses to run without it.
+  The command line runs with the deployment's credentials; `--actor` is what the person says their name is
+  (04 §5.3). That is why the purge does not rest on it.
+
+### Tests
+
+`aep/tests/unit/test_tenant_lifecycle_rules.py`: each of the three moves of the interface; every other pair
+raises, `provisioning → active` among them; `test_operator_and_system_tenants_cannot_be_offboarded`;
+`test_purge_preconditions` (one case per precondition); `test_purge_order_respects_foreign_keys`.
+
+`aep/tests/integration/test_tenant_lifecycle.py`:
+
+| Case | Asserts |
+|---|---|
+| `test_provision_runs_every_step_then_activates` | The checklist has seven `ok` rows; status `active`; the gateway key registrar was called; the administrator bindings exist with source `platform` |
+| `test_provision_is_resumable` | A failure at step 4 leaves the tenant `provisioning` and serving nobody; a second run completes it without repeating steps 1–3 |
+| `test_provision_refuses_used_id_including_purged` | S75, last clause |
+| `test_provision_refuses_residency_the_cell_cannot_hold` | S78 |
+| `test_provision_warns_on_single_administrator_and_refuses_none` | |
+| `test_provision_leaves_a_sensitive_pack_held` | The report lists the `pack_enable` change; the tenant is `active`; the pack is not enabled until confirmed |
+| `test_status_endpoint_cannot_activate_a_provisioning_tenant` | `409`; the checklist is not skipped |
+| `test_suspend_and_reactivate` | S71: requests `403`; nothing deleted; back to `active` |
+| `test_offboarding_sets_purge_after_and_cancels_workflows` | |
+| `test_export_contents_and_manifest` | Every file is present; hashes match; the audit file verifies as a chain; no policy input is in it |
+| `test_purge_needs_two_operators` | S75: the request is `202`; the requester's confirmation is `403` (`change.self`); a non-operator's is refused; `aep tenants purge` before any confirmation refuses; with `AEP_ADMIN_TWO_PERSON=false` the request is still held |
+| `test_purge_request_refused_before_grace_period` | `409`; nothing stored |
+| `test_purge_refused_with_a_stale_authorisation` | `purge_authorised` eight days old → the command refuses, and so does the database: the purge role deletes nothing |
+| `test_purge_role_alone_cannot_purge_an_active_tenant` | S75: `purge_session` for a tenant that is `active` — `select` and `delete` touch no row |
+| `test_purge_empties_every_store_in_the_map` | After the purge, for every table in `TENANT_DATA_MAP` marked `delete` or `export_then_delete` — the tenant's rows in `control` and its audit rows among them: zero rows of the tenant (a catalogue-driven loop, not a hand-written list); no object outside `_export/`; no cache key; `revoke` was called |
+| `test_purge_keeps_other_tenants_untouched` | Row counts of a second tenant, in every table of the map, are identical before and after |
+| `test_purge_runs_without_the_bypass_role` | The ops engine is replaced by one that raises on use; the purge completes |
+| `test_purge_report_lists_what_was_not_deleted_and_who` | The eight fixed entries, each with an owner; `requested_by`, `confirmed_by`, `run_by` |
+| `test_purge_is_repeatable_after_partial_failure` | The object store fails once, after the database step has committed and deleted the held change; a second run finds the authorisation on the tenant's row and completes — and the final export it reports is the first run's, with every audit event in it, not a new and empty one |
+| `test_tombstone_remains` | The row is `purged`, settings empty |
+| `test_support_open_writes_into_the_tenants_trail` | S77, second half: the tenant's auditor reads `operator.access` through the audit API |
+| `test_mutating_commands_require_actor` | |
+
+`aep/tests/security/test_operator_reads_nothing.py` (S77, first half): as `carol` — an operator holding every
+role the local stack has — against objects of `globex` created by `dave`: `GET` of a request, a
+conversation and its messages, a workflow, an approval, a knowledge document's status, and the audit events
+with every parameter the endpoint accepts (`?tenant_id=globex` included) → `404`, or `carol`'s own tenant's
+rows, never one of `globex`'s; `test_operator_administrative_reads_are_what_the_table_says` — with
+`?tenant_id=globex` she does get its held changes, subjects, usage totals and service clients, and nothing
+in those answers is message text.
+
+### Acceptance
+
+```bash
+cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_tenant_lifecycle_rules.py \
+  tests/integration/test_tenant_lifecycle.py tests/security/test_operator_reads_nothing.py tests/unit/test_runbooks.py
+make aep-up
+cat > /tmp/initech.yaml <<'EOF'
+tenant_id: initech
+display_name: Initech
+data_residency: any
+administrators: ["group:/admins", "group:/security"]
+packs: [sample_pack]
+EOF
+uv run aep tenants provision --file /tmp/initech.yaml --actor dev
+uv run aep tenants status --tenant initech --to suspended --reason "acceptance" --actor dev
+# purge_after is fixed when offboarding starts, so the grace period is shortened there (dev and test only)
+AEP_TENANT_PURGE_GRACE_DAYS=0 uv run aep tenants status --tenant initech --to offboarding --reason "acceptance" --actor dev
+uv run aep tenants export --tenant initech --actor dev
+uv run aep tenants purge --tenant initech --actor dev        # refused: no authorisation on the tenant's row
+CAROL=$(make -s aep-token USER=carol); FRANK=$(make -s aep-token USER=frank)
+CHG=$(curl -fsS -X POST -H "Authorization: Bearer $CAROL" -H 'Content-Type: application/json' \
+  -d '{"reason":"acceptance"}' localhost:8100/v1/admin/tenants/initech/purge | python -c 'import json,sys; print(json.load(sys.stdin)["change_id"])')
+curl -fsS -X POST -H "Authorization: Bearer $FRANK" -H 'Content-Type: application/json' \
+  -d '{"decision":"approve","comment":"acceptance"}' "localhost:8100/v1/admin/changes/$CHG/decision?tenant_id=initech"
+uv run aep tenants purge --tenant initech --actor dev        # prints the purge report
+uv run aep tenants provision --file /tmp/initech.yaml --actor dev      # refused: the id has been used
+```
+
+### Out of scope
+
+Creating or removing the organization at the identity provider; deleting from backups, telemetry, the model
+provider or the warehouse (the report names their owners); moving a tenant between cells; billing.
+
+### Pitfalls
+
+- A purge that trusts a hand-written list of tables will miss the table added last month. Loop over the map,
+  and let `test_every_tenant_table_is_isolated` (WP-0.3) keep the map complete.
+- Do not reach for the bypass role to make a delete work. If `aep_purge` cannot delete from a table, the
+  table is missing from the map or from the grants; fix that.
+- Delete the database rows in one transaction and the outside stores after it. The other order leaves a
+  tenant whose rows point at objects that are gone if the transaction fails.
+- `SCAN`, never `KEYS`, on a shared Valkey.
+- The audit rows of a purged tenant are deleted from the live database only after the final export verifies.
+  An export that cannot be verified stops the purge.
+- `--actor` is a name someone typed. The two people a purge needs are the two who signed in.
+
+---
+
+## WP-7.8 — The isolation check
+
+**Goal.** Know, on the running system and every day, that one tenant cannot reach another — and know that the
+check itself would notice if it could.
+**Size.** M · **Use the stronger model.** · **Depends on.** WP-2.1, WP-6.1, WP-6.7, WP-7.2, WP-7.3, WP-7.4
+**Read first.** 04 §5, §5.4; 02 §21.7; 03 §1.2, §2.1; 05 §1 (the `IsolationCheck` port); 06 §8.3;
+[deep dive 07 §3.14](../deep-dives/07-identity-policy-and-tenant-isolation.md).
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/src/aep/common/types.py`, `aep/src/aep/common/ports.py` | `CheckResult` (02 §21.7) in `types` — the port returns it, and `common` cannot import `evaluation`; the `IsolationCheck` port — `check_new_tenant(tenant_id) -> list[CheckResult]` — in `ports`. This work package creates the port and binds it; WP-7.7 is its first caller |
+| `aep/src/aep/evaluation/isolation.py` | `IsolationDeps` (the runtime, control and ops engines, the knowledge provider, the cache, the object store, the gateway-key function, the tenants repository); `audit(conn, *, request_roles=…) -> list[CheckResult]`; `check(deps) -> list[CheckResult]`; `check_new_tenant(deps, tenant_id) -> list[CheckResult]`; `ensure_canaries(deps)`; `NOT_COVERED` — the fixed list both commands print. The module imports nothing from `aep.runtime` or `aep.api` |
+| `aep/src/aep/worker/jobs/isolation_check.py` | Daily: run both, set `aep_isolation_check_ok{check}` and `aep_isolation_tables_not_exercised`, set `aep_isolation_check_last_run_timestamp_seconds` when it finishes — whatever it found — and audit `isolation.check_failed` under `_platform` for each failure. Added to `JOBS` and to `ALLOWED_OPS_JOBS` |
+| `aep/src/aep/cli.py`, `aep/src/aep/api/app.py`, `aep/src/aep/worker/__main__.py` | `aep isolation audit [--json]`; `aep isolation check [--json]` — exit non-zero on any failure. The entry points build `IsolationDeps` from the container and bind the `IsolationCheck` port to `check_new_tenant` |
+| `Makefile` | `aep-isolation` (both); the pipeline of 07 §6.3 runs it after each roll-out |
+| `aep/tests/security/test_isolation_checks.py` | The tests below |
+| `docs/runbooks/suspected-cross-tenant-exposure.md` | The runbook of 07 §7, naming the two commands |
+
+### Specification notes
+
+- **`audit`** reads `pg_class`, `pg_policy`, `pg_roles`, `pg_auth_members`, `pg_proc`, `pg_views` /
+  `reloptions`, `pg_index` and `server_version_num`. The catalogue is readable by any role: run it on the
+  runtime connection, not the bypass role. One `CheckResult` per check of 02 §21.7, `objects` naming what
+  failed:
+  - `audit.rls` — every table with a `tenant_id` column, not in `RLS_EXEMPT`: `relrowsecurity` and
+    `relforcerowsecurity` are true; it has at least one policy; and **every** policy on it is a tenant
+    policy: each expression it has — `qual`, and `with check` where the policy's command takes one (a
+    `for select` or `for delete` policy has none, and that is not a failure) — is
+    `tenant_id = current_setting('app.tenant_id', true)`, alone or as one operand of a top-level `AND`
+    (the purge policy adds `control.purge_allowed(tenant_id)`). Any other policy — one with an `OR`, one
+    without the comparison — fails the table unless it is in `POLICY_EXCEPTIONS` (WP-0.3). Work on the
+    expression text from `pg_get_expr`, normalised for whitespace, parentheses and casts; do not accept
+    "contains the setting's name";
+  - `audit.roles` — for each of `request_roles`: `rolsuper` and `rolbypassrls` are false, and a recursive
+    walk of `pg_auth_members` reaches no role for which either is true;
+  - `audit.functions` — no `prosecdef` function in schemas `control`, `runtime`, `knowledge`, `audit`, `evals`;
+  - `audit.views` — every view that reads a table with a `tenant_id` column has `security_invoker=true`;
+  - `audit.version` — `server_version_num >= 160005`;
+  - `audit.index` — every such table has an index whose first key is `tenant_id` (a failure here is reported
+    and does not page: it is performance);
+  - `audit.data_map` — the set of tables with a `tenant_id` column equals the tables of `TENANT_DATA_MAP`,
+    and the tables on which `aep_purge` holds DELETE are exactly its entries not marked `keep`.
+- **Canaries.** `ensure_canaries` creates tenants `aep-canary-a` and `aep-canary-b` with
+  `tenants.create_system` (WP-0.3) and, in each, one conversation, one request, one message, one role
+  binding and — through the ingestion path of WP-6.1 with a fixed embedding — one knowledge document whose
+  passage is a unique sentence. Rows for workflows, approvals and proposals are added only when their tables
+  exist (`to_regclass`), so the check works at any later point of the plan without being rewritten.
+  `CANARY_TABLES` is the list of tables it writes.
+- **`check`**, each as its own `CheckResult`:
+  - `rows` — for every table of the map not exempt: in `tenant_session("aep-canary-a")` on the **runtime**
+    role, `select count(*) from <t> where tenant_id is distinct from 'aep-canary-a'` is 0; and the same on
+    the **control** role for the tables of schema `control` — except a table on which `POLICY_EXCEPTIONS`
+    gives that role every row (`control.tenants`: the control plane administers the list of tenants, so a
+    foreign row there is the design, not a leak). First, on the ops engine,
+    `select exists(select 1 from <t> where tenant_id is distinct from 'aep-canary-a')`: a table for which
+    that is false goes into `not_exercised` — a zero there proves nothing — and is not a failure. A table
+    of `CANARY_TABLES` in `not_exercised` **is** a failure: canary B's row should be there;
+  - `unset` — on a raw runtime connection with no setting: `select count(*) from <t>` is 0 for every such
+    table, and an insert into each table of `CANARY_TABLES` is rejected;
+  - `foreign_insert` — in A's session, an insert with `tenant_id = 'aep-canary-b'` into each table of
+    `CANARY_TABLES` is rejected;
+  - `vector` — the knowledge provider's vector search, with A's context and the **stored embedding of B's
+    own passage** as the query vector, returns no chunk of B. No model is called, so the canaries' zero
+    budget does not matter;
+  - `objects` — with a `RequestContext` for A, built as the evaluation harness builds one, the repositories
+    return nothing for B's conversation, request, and (where they exist) workflow, approval and proposal ids
+    — the same nothing a random well-formed id gets. The HTTP form of this is scenario T13; `evaluation` sits
+    below `api` and does not call it;
+  - `cache` — `TenantCache.set` for A then `get` with B's key is a miss; a raw value `{"t": "aep-canary-b"}`
+    planted under A's key is a miss and increments the counter;
+  - `storage` — `ObjectStore` (WP-6.7) refuses, for tenant A, a key that climbs out of A's prefix towards
+    `aep-canary-b/`, and a `get` of B's canary object through A's tenant id finds nothing;
+  - `keys` — `tenant_gateway_key` differs for A and B and neither equals the master key.
+- **`check_new_tenant(deps, tenant_id)`** runs `rows`, `unset` and `objects` with the new tenant in the place
+  of canary A against canary B, and is what provisioning calls through the port (WP-7.7).
+- **Output.** Both commands print a table of checks, the tables not exercised, and `NOT_COVERED`: the
+  semantic layer and the warehouse behind it; the model provider's prompt cache; anything done through a
+  cross-tenant database role by hand. The same list is in every `CheckResult.not_covered` of the JSON form.
+- The canaries are excluded from `GET /v1/admin/tenants` (unless `include_system`), from usage rollups and
+  reports, and from the tenant lifecycle. Nobody can sign in to them: no organization of that name exists,
+  and the tenant resolver would need one.
+- The job runs with `AEP_ENV` in any value. It writes only canary rows.
+- **Making the checks testable.** `audit` takes its roles as a parameter and every check takes its engines
+  from `IsolationDeps`, so the tests below point them at a **scratch database** and at **scratch roles**,
+  alter those, and drop them. The scratch database is created empty and migrated — `create database
+  aep_isolation_scratch owner aep_migrator`, then `alembic upgrade head` against it, then
+  `ensure_canaries`; not from a template, which PostgreSQL refuses while the suite's own connections to
+  `aep_test` are open. Creating a database and a role needs more than any `aep_*` role has: the tests read
+  an administrative connection from `AEP_TEST_ADMIN_DB_URL` (test-only; the Compose stack's Postgres
+  superuser; set in CI) and skip with a clear reason when it is absent. A scratch role
+  (`aep_scratch_app`, with the grants and the policies of `aep_app` in the scratch database) is what a test
+  gives `BYPASSRLS` or a membership to. No test alters `aep_app` or the shared test database, and none
+  relies on DDL inside a transaction that another connection would have to see.
+
+### Tests
+
+`aep/tests/security/test_isolation_checks.py`:
+
+| Case | Asserts |
+|---|---|
+| `test_audit_passes_on_migrated_head` | Every `audit.*` check ok |
+| `test_check_passes_on_a_database_with_other_tenants` | With `acme` and `globex` rows present, every check ok |
+| `test_isolation_checks_fail_when_a_control_is_removed` | S73, parametrised over a scratch database, one alteration each: a tenant table with `NO FORCE ROW LEVEL SECURITY` → `audit.rls` fails naming it (and only that: the request-path role is not the owner, so `rows` still passes — which is why the audit exists); row security disabled on `runtime.conversations` — a canary table, so the other canary's row is there to be seen — → `audit.rls` and `rows`; its policy dropped → `audit.rls`; a second policy `using (true)` added → `audit.rls`, and `rows`; a `SECURITY DEFINER` function created → `audit.functions`; a view without `security_invoker` over a tenant table → `audit.views`; a table with a `tenant_id` column missing from the map → `audit.data_map`; a scratch request role with `BYPASSRLS` → `audit.roles`, and `rows` when run on it; a scratch request role made a member of `aep_ops` → `audit.roles`; a fake knowledge provider without its tenant predicate → `vector`; an in-memory fake repository that ignores its tenant (no database behind it, so no row policy to catch it) → `objects`; `TenantCache` with its envelope check patched out → `cache`; `ObjectStore` with its key check patched out → `storage` |
+| `test_real_repository_without_its_filter_is_caught_by_the_row_policy` | A real repository whose tenant filter is patched out, with row security on, still returns nothing, and `objects` passes: the two layers back each other up, and the check sees the result, not the layer. The repository's own unit test is what covers its filter. The test exists so that nobody later reads a green `objects` as proof that every repository filters |
+| `test_table_with_no_foreign_row_is_not_exercised_not_proven` | A tenant table holding only canary A's rows appears in `not_exercised`, is counted in the gauge, and the check still passes; a canary table missing B's row fails |
+| `test_control_role_leg_skips_the_list_of_tenants` | On a healthy database the control role sees every row of `control.tenants` and `rows` passes; the same visibility on `control.role_bindings` fails it |
+| `test_select_only_and_purge_policies_pass_the_audit` | `tenant_self`, `tenant_purge_read`, the audit table's `for select` / `for insert` / `for delete` policies and every `tenant_purge` policy are accepted; the same policy with `or true` appended is not |
+| `test_failure_sets_gauge_and_audits` | Gauge 0 for the check; `isolation.check_failed` under `_platform` naming the object, never a row |
+| `test_last_run_gauge_is_set_even_when_a_check_fails` | |
+| `test_canaries_are_system_tenants` | Not listed, not billed, not offboardable |
+| `test_check_new_tenant` | Passes for a fresh tenant; fails when that tenant's row policy is removed in the scratch database |
+| `test_vector_check_calls_no_model` | `FakeModelGateway` records no call |
+| `test_output_ends_with_not_covered` | Text and JSON forms, with the tables not exercised |
+
+### Acceptance
+
+```bash
+cd aep && uv run pytest -m "security or integration" tests/security/test_isolation_checks.py tests/unit/test_runbooks.py
+make aep-up && make aep-isolation        # both commands print every check ok, the tables not exercised, and the not-covered list
+uv run aep isolation check --json | python -c 'import json,sys; r=json.load(sys.stdin); assert all(c["ok"] for c in r), r'
+```
+
+The two gauges are set by the scheduled job in the worker's process, not by the command; the tests above
+assert them, and the acceptance commands do not try to scrape them.
+
+### Out of scope
+
+The semantic layer and the warehouse (checked per model: `aep semantic check`, delivered by WP-6.5 and run
+for the collections model in WP-9.3); the provider's cache; penetration testing; fuzzing ids through the
+public API at scale (the red-team suite, WP-10.5).
+
+### Pitfalls
+
+- Run the row checks on the roles that serve requests. As the owner, or on the ops role, everything passes
+  and proves nothing.
+- `is distinct from`, not `<>`: a null tenant id must count as a foreign row.
+- A zero is evidence only where a foreign row exists. Report what was not exercised; do not count it.
+- A check that cannot fail is decoration. The control-removal test is the deliverable; write it first.
+- Do not widen `RLS_EXEMPT` or `POLICY_EXCEPTIONS` to make the audit pass. An exemption needs a reason
+  someone would defend.
