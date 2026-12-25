@@ -36,7 +36,8 @@ chooses among declared jobs, and deterministic logic governs what happens next.
 - **Feedback and review are part of the platform**: a rating endpoint, an opt-in review queue of requests that
   were not understood, and an export that turns reviewed items into dataset lines and suggested examples. Changes
   reach production only through a pack release and its evaluation gate.
-- **Coverage rules** (K1–K4) are validation warnings that the release reviewer must clear.
+- **Coverage rules** (K1–K4 at the time of this decision; later reviews added to them — 08 §12 has the
+  current list) are validation warnings that the release reviewer must clear.
 
 ## Alternatives
 
@@ -67,7 +68,7 @@ chooses among declared jobs, and deterministic logic governs what happens next.
   supply an argument value.
 - Lookup runs with the caller's identity through the invoker and the tool gateway, so policy, tenant isolation,
   audit and rate limits apply. Clarification options can only contain records the caller may see. Lookup
-  capabilities must be read-only and at most tier R1 (validation rule S15).
+  capabilities must be read-only and at most tier R1 (validation rule SF15).
 - Examples and descriptions are pack content: reviewed, signed and versioned with the release. A malicious
   example can misroute a request only among capabilities the caller is already authorised for.
 - The review queue exposes user questions to reviewers. It is off by default, needs

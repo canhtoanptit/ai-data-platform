@@ -40,7 +40,7 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 | `cube/docker-compose.yml` | Pin the image (no `latest`); otherwise unchanged — it remains the Snowflake path |
 | `cube/README.md` | Both modes; a "Verified behaviour" section with the three answers below |
 | `aep/tests/e2e/test_cube_access.py` | The access matrix |
-| `aep/tests/e2e/conftest.py` | `mint_txn_token(user, audience, **overrides)` using the development signing key |
+| `aep/tests/e2e/conftest.py` | `mint_txn_token(user, audience, **overrides)` using the development signing key. Its claims are the platform's (02 §18): `roles` (the user's realm roles), `groups` (the caller's level in this pack's own names — `alice` `["collections_analyst"]`, `bob` `["collections_team_lead"]` with `team = late_stage`, `erin` `["collections_manager"]`, a plain employee `[]`), `team`, `tenant_id`; any of them can be overridden |
 
 ### Specification notes
 
@@ -48,6 +48,9 @@ policies, `context_to_groups`, JWT configuration, the REST API.
   `fct_collection_cases` and `dim_agents` before relying on it, and correct the column name in the model — not
   the measure's meaning — if a mart column is named differently.
 - Cube must reject a Keycloak user token: it trusts one issuer, the platform's, and one audience, `cube`.
+- **Cube reads `groups`, never `roles`** (usecases/02 §4.2): `context_to_groups` returns the token's `groups`
+  claim — the caller's level, which the platform derives from the caller's permissions through the tools'
+  `connector.auth.groups` (WP-9.3), not from what the tenant's directory calls its roles.
 - **Settle the six open questions** of usecases/02 §4.3 with tests, write the answers into `cube/README.md`
   and your report, and apply the stated fallback where the answer is unfavourable:
   1. Does `/meta` hide members excluded by `member_level`?
@@ -82,7 +85,8 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 | `test_team_lead_cannot_widen_with_a_filter` | Filter `team = early_stage` → no rows |
 | `test_team_lead_without_team_claim_denied` | Question 3 |
 | `test_analyst_aggregates_allowed` · `test_analyst_cannot_select_names` | `customer_name` or `agent_name` → refused |
-| `test_no_collections_group_denied` | A plain `employee` |
+| `test_no_collections_group_denied` | A plain `employee`: `groups: []` |
+| `test_levels_come_from_groups_not_roles` | `roles: [collections_manager]` with `groups: [collections_analyst]` → names refused; `roles: [employee]` with `groups: [collections_manager]` → every team and the names |
 | `test_other_tenants_platform_token_refused` | A valid transaction token, audience `cube`, with `tenant_id = globex` and the manager's group → refused |
 | `test_other_tenant_denied` | `tenant_id = globex` |
 | `test_meta_visibility` | Question 1 — records the behaviour in the README; never fails (the semantic model's `visibleTo` covers both outcomes) |
@@ -152,9 +156,13 @@ repository's testing style.
   the token's unverified `iss`, then verify fully against that entry only. Checks: signature (RS256 allow-list),
   `iss`, `aud`, `exp`, `iat`, required `sub` — and for `platform` tokens, header `typ = txntoken+jwt`.
 - **`Caller`**: `subject`, `tenant_id` (from `organization` for user tokens, `tenant_id` for platform tokens),
-  `roles`, `team`, `kind`, and for platform tokens `acting` (the `act` claim) and `txn`.
-- **Where roles and team come from** (usecases/02 §10). A `platform` token: its `roles` and `team` claims —
-  the platform took them from the right place before it signed. A `user` token: the organization claim must
+  `roles` — the collections levels and `data_steward` by name: the realm roles of the organization entry for
+  a user token, the `groups` claim for a platform token — `team`, `kind`, and for platform tokens `acting`
+  (the `act` claim) and `txn`.
+- **Where roles and team come from** (usecases/02 §10). A `platform` token: its **`groups`** claim — the
+  caller's level and `data_steward`, in this pack's own names, which the platform derived from the caller's
+  permissions through the API tools' `auth.groups` map (usecases/02 §6; `match: all`) — and its `team` claim.
+  Its `roles` claim is not read: it holds the tenant's role names, which this API does not know. A `user` token: the organization claim must
   have exactly one key; `roles` are `organization[<key>].realm_access.roles`, and `team` is the last segment
   of the caller's one group of the form `/teams/<name>` in `organization[<key>].groups` — two such groups, or
   none, is no team. **Never** read `roles`, `realm_access` or `team` from the top of a user token: the API is
@@ -176,8 +184,12 @@ repository's testing style.
   a team lead who is not also a manager sees only rows whose agent team equals `caller.team` (no `team` claim →
   no rows); an analyst who is neither gets `customer_name` and agent names as `null`. Apply the row rule in SQL,
   not after fetching.
-- **`AUTH_MODE=disabled`** keeps the zero-credential quick start: every request is treated as a manager of the
-  configured tenant. The process refuses to start with it unless `APP_ENV=dev`.
+- **`AUTH_MODE=disabled`** keeps the zero-credential quick start. A request **without** a token is treated
+  as a caller of the configured tenant who holds every level — analyst, team lead and manager — and
+  `data_steward`, with no `team` (so every row and every name, and the ingest endpoints, as before). A request
+  that **carries** a token is verified exactly as in enforced mode, a platform token included, and is treated
+  as that token says: a bad token is `401` in either mode, and the platform's own calls are never given more
+  than the user has. The process refuses to start with the mode unless `APP_ENV=dev`.
 - Keep the API synchronous and independent: it imports nothing from `aep`. The key-set fetcher uses `httpx`
   synchronously with a 10-minute cache and one forced refresh on an unknown `kid`.
 - Failures are `401` with one generic body; log the reason code, never the token.
@@ -189,10 +201,14 @@ repository's testing style.
 `test_alg_none_and_hs256_rejected`; `test_platform_token_needs_txntoken_typ`;
 `test_token_from_unlisted_issuer_rejected`; `test_issuer_entry_chosen_by_iss_then_fully_verified`
 (a token claiming issuer A but signed by B's key fails); `test_other_tenant_is_404`;
-`test_disabled_mode_only_in_dev`; `test_unknown_kid_refetches_once`;
+`test_disabled_mode_only_in_dev`; `test_disabled_mode_caller_holds_every_level_and_data_steward`;
+`test_disabled_mode_still_verifies_a_presented_platform_token` (a token for an analyst is an analyst, and a
+forged one is `401`); `test_unknown_kid_refetches_once`;
 `test_user_roles_read_from_the_organization_entry`; `test_top_level_roles_and_team_on_a_user_token_are_ignored`;
 `test_user_token_with_two_organizations_is_rejected`; `test_team_from_single_teams_group`;
-`test_two_teams_groups_is_no_team`; `test_platform_token_claims_used_as_given`;
+`test_two_teams_groups_is_no_team`; `test_platform_token_levels_read_from_groups_not_roles` (`roles: [employee]` with `groups: [collections_manager]`
+is a manager; `roles: [collections_manager]` with `groups: []` holds no role → `403`);
+`test_platform_token_data_steward_read_from_groups`; `test_platform_token_team_used_as_given`;
 `test_platform_token_for_another_tenant_is_404` (a valid transaction token whose `tenant_id` is not the
 configured one — the receiver's own check, 02 §18).
 
@@ -201,7 +217,8 @@ configured one — the receiver's own check, 02 §18).
 `test_team_lead_without_team_sees_nothing`; `test_analyst_names_masked`; `test_manager_unmasked`;
 `test_rate_limit_keyed_by_subject`; `test_chat_has_deprecation_header`.
 
-The existing suites (`test_api.py`, `test_catalog.py`, `test_ingest.py`, …) must pass unchanged in disabled mode.
+The existing suites (`test_api.py`, `test_catalog.py`, `test_ingest.py`, …) must pass unchanged in disabled
+mode: their callers send no token and so hold every level and `data_steward`.
 
 ### Acceptance
 
@@ -241,13 +258,13 @@ All under `domain_packs/collections_pack/`:
 
 | Path | Content |
 |---|---|
-| `pack.yaml` | Permissions and role bindings of usecases/02 §3, with `collections.pii.read` declared `sensitive: true` — so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform |
+| `pack.yaml` | Permissions and role bindings of usecases/02 §3 — the four roles, `collections.pii.read` for team leads and `collections.pii.read_all` for managers — with **both** declared `sensitive: true`, so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform |
 | `intents/*.yaml` | `metrics_question`, `kpi_overview`, `case_lookup`, `case_search`, `pipeline_status` — each with a description, `notFor`, and at least eight examples using the team's own vocabulary (DPD, PTP, RPC, cure, roll rate). Patterns only where wording is unmistakable (`case_lookup`: "case 7001"). `metrics_question` and `case_search` name each other in `notFor` and carry negative examples — "how many open cases over 90 days" is a metric, "show the open cases over 90 days" is a search. |
 | `entities/*.yaml` | `collections.case_id` (regex), `collections.delinquency_bucket` and `collections.case_status` (enum with aliases) |
-| `capabilities/*.yaml` | `metrics.query`, `semantic.describe`, `semantic.values`, `semantic.query`, `kpi.read`, `cases.search`, `case.read`, `pipeline.read` |
-| `semantic/metrics.yaml`, `semantic/metrics-verified.yaml` | The `SemanticModel` `collections.metrics` and its fifteen verified queries (usecases/02 §4.4) |
-| `tools/cube_*.yaml` | `cube.meta.read`, `cube.values.search`, `cube.query.load` — declarative `semantic` tools; **no Python** |
-| `tools/api_*.yaml` | `collections_api.kpi_summary`, `cases_list`, `case_get`, `runs_latest` (declarative HTTP) |
+| `capabilities/*.yaml` | `metrics.query` — with `inputDefaults: { question: $ctx.message }`, `response.mode: passthrough` and `response.numericGrounding: true` (usecases/02 §5) — `semantic.describe`, `semantic.values`, `semantic.query`, `kpi.read`, `cases.search`, `case.read`, `pipeline.read`. The retrieval capabilities of WP-9.4 declare no `question` mapping: the platform fills it from the message |
+| `semantic/metrics.yaml`, `semantic/metrics-verified.yaml` | The `SemanticModel` `collections.metrics` — with `callerAttributes: [team]` and `visibleTo` naming the same group names Cube's policy keys on — and its fifteen verified queries (usecases/02 §4.4) |
+| `tools/cube_*.yaml` | `cube.meta.read`, `cube.values.search`, `cube.query.load` — declarative `semantic` tools; **no Python**. Each declares `connector.auth.groups` with `match: first` and the three levels, highest first: `collections_manager` ← `collections.pii.read_all`, `collections_team_lead` ← `collections.pii.read`, `collections_analyst` ← `collections.metrics.read` (usecases/02 §4.4) |
+| `tools/api_*.yaml` | `collections_api.kpi_summary`, `cases_list`, `case_get`, `runs_latest` (declarative HTTP). Each declares `auth.groups` with `match: all`: the same three levels plus `data_steward` ← `collections.ingest.request` (usecases/02 §6), which is what the API reads as `groups` (WP-9.2) |
 | `agents/analyst.yaml`, `prompts/analyst.md`, `schemas/analyst-*.json` | usecases/02 §5 — including the `context` entry and the output schema with `reason` and `suggestions` |
 | `schemas/*.json`, `templates/*.j2` | Schemas for every item; templates for KPI, pipeline, case and case-list answers |
 | `policies/policy.rego`, `policy_test.rego` | usecases/02 §9 |
@@ -283,8 +300,11 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
   `egress.allowedHosts: [api]`, host literal in `urlTemplate`. `case_get` maps `404` to
   `tool.entity_not_found`.
 - **Agent.** As usecases/02 §5: `context` loads `collections.semantic.describe` with the question;
-  `passthrough` response with `numericGrounding: true`; the cited query's table reaches the user as an
-  artifact and what ran as `output.interpretation`.
+  `passthrough` response with `numericGrounding: true` — the agent's `answer` becomes `output.text`, passes
+  the output stage and is what the grounding check reads (05 §13); the cited query's table reaches the user
+  as an artifact and what ran as `output.interpretation`. The prompt's "my team" rule reads the caller's team
+  from `describe`'s `caller` entry, which exists because the model sets `callerAttributes: [team]`; for a
+  caller with no team (`alice`) the agent declines with `ambiguous` and does not guess.
 - **Templates.** KPI and pipeline answers are templates — these two capabilities make no model call.
 - **Mock-model fixtures** (matched on prompt `collections.analyst_agent`). The agent's context — the
   member list, value lists and verified queries — is part of the first user message, so no fixture asks for
@@ -311,12 +331,19 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 `test_alias_keys_are_the_stored_values` (against the value lists written in the test from the marts' seeds);
 `test_names_are_search_and_customer_name_is_untrusted`; `test_three_tools_use_transaction_token_for_cube`;
 `test_aggregate_query_does_not_taint` (overdue balance by team and bucket → `ToolResult.tainted` is false);
-`test_query_with_customer_name_taints` (02 §20.7).
+`test_query_with_customer_name_taints` (02 §20.7); `test_caller_attributes_declare_team`.
 
 `aep/tests/integration/test_collections_pack.py`: `test_pack_validates`; `test_routing_dataset_passes`
 (the suite in mock mode); `test_out_of_scope_sentences_are_not_routed`; `test_pack_policy_denies_external_channel`;
 `test_agent_runs_with_scripted_model_and_fake_cube` (`FakeCube` from WP-6.5, loaded with the collections view);
-`test_pack_has_no_python_tool_for_cube`; `test_kpi_and_pipeline_make_no_model_call`.
+`test_pack_has_no_python_tool_for_cube`; `test_kpi_and_pipeline_make_no_model_call`;
+`test_both_pii_permissions_are_sensitive`; `test_semantic_tools_map_three_levels_match_first` (a manager holds
+`read_all` and `read` and metrics.read and the claim is `["collections_manager"]` alone);
+`test_api_tools_map_three_levels_and_data_steward_match_all` (a manager who is also a steward gets both
+groups); `test_metrics_query_question_is_the_message_and_nobody_is_asked_for_it` (no `clarify`);
+`test_describe_reports_the_callers_team` (`bob` → `late_stage`; `alice` → no team);
+`test_my_team_rule_is_in_the_prompt`; `test_analyst_sentence_is_checked_as_output_text` (a number in `answer`
+that is in no cited row is flagged by the grounding check).
 
 `aep/tests/e2e/test_collections_e2e.py` (stack with built marts, mock models):
 
@@ -332,7 +359,7 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 | `test_pipeline_status_is_template` | |
 | `test_case_lookup_masks_for_analyst` | `alice`: `customer_name` null; `erin`: present |
 | `test_other_tenant_has_no_collections` | `dave`: `refused`, `capability.not_found`; discovery lists nothing from the pack |
-| `test_actor_chain_reaches_cube_token` | The `tool.executed` audit event shows user → platform → agent → tool |
+| `test_actor_chain_reaches_cube_token` | The `tool.executed` audit event shows user → platform → agent → tool; the token Cube received carries `groups` equal to the caller's level and `team` for `bob` |
 
 ### Acceptance
 
@@ -351,7 +378,11 @@ make aep-ask Q="Which team has the highest cure rate?" USER=bob     # one row: l
 ### Out of scope
 
 Knowledge (WP-9.4), ingest (WP-9.5), the portal (WP-9.6), the remaining evaluation suites (WP-9.7). No change
-under `aep/src` other than the seed.
+under `aep/src` other than the seed. What is a person's decision and not yours — who holds
+`collections.pii.read` and `collections.pii.read_all`, the wording in `synonyms` and `valueAliases`, the
+default period, which provider may see confidential rows, the names in `verifiedBy`, the smallest group an
+aggregate may show — is listed in usecases/02 §15: build the mechanism, state the open decision in the pack
+README, and do not settle it in the manifests.
 
 ### Pitfalls
 
@@ -379,15 +410,15 @@ for the questions agents ask most — journeys 3 and 4.
 
 | Path | Content |
 |---|---|
-| `domain_packs/collections_pack/knowledge/policies.yaml`, `data_catalog.yaml` | The two `KnowledgeSource` manifests, with `contact` and the settings of usecases/02 §7.1 |
+| `domain_packs/collections_pack/knowledge/policies.yaml`, `data_catalog.yaml` | The two `KnowledgeSource` manifests, with `contact` and the settings of usecases/02 §7.1; both `trusted: true`, each with the `trustBasis` sentence of usecases/02 §7 |
 | `…/knowledge/policies/*.md` | Six documents: hardship, contact frequency, promise to pay, delinquency buckets, KPI definitions, write-off — each headed "Sample policy text for demonstration" and each with a `validUntil` |
 | `…/knowledge/policies/answers/*.md` | Six approved answers (usecases/02 §7.1), each with two or three wordings of its question, `verifiedBy: sample`, `verifiedAt`, `validUntil` |
 | `…/knowledge/policies/restricted/write-off-authority.md` | Manager-only, `confidential` |
-| `…/knowledge/policies.yaml`, `data_catalog.yaml` | Both `trusted: true` with the `trustBasis` sentences of usecases/02 §7. `test_policy_answer_does_not_taint` asserts a policy question leaves the request untainted; `test_strict_sources_taints_it` asserts the tenant setting overrides the declaration |
 | `…/scripts/export_catalog.py` | dbt `manifest.json` + `catalog.json` → one Markdown page per model |
 | `…/knowledge/data_catalog/*.md` | The generated pages, committed |
-| `…/capabilities/policy_search.yaml`, `catalog_search.yaml`; `intents/policy_question.yaml`, `data_question.yaml` | Retrieval settings per usecases/02 §7.1: the policy capability sets `rerank: true` and `verify: quotes_and_judge` |
-| `…/evaluations/retrieval.yaml`, `policy_grounding.yaml` + datasets | usecases/02 §12: 24 retrieval cases and 30 grounding cases, every answerable grounding case with `expected_answer` — so mock mode needs no `rag-*` fixture files. Fixtures only for the planner prompt (`platform.knowledge.query`) on the follow-up cases, and for the judge (`platform.knowledge.judge`, all supported) |
+| `…/capabilities/policy_search.yaml`, `catalog_search.yaml`; `intents/policy_question.yaml`, `data_question.yaml` | Retrieval settings per usecases/02 §7.1: the policy capability sets `rerank: true` and `verify: quotes_and_judge`. Neither declares a `question` mapping — the platform fills it from the message |
+| `…/evaluations/routing.yaml`, `datasets/routing.jsonl` | WP-9.3's suite and dataset, extended — not created — with held-out cases for `policy_question` and `data_question`, and the pair "how is cure rate calculated" (policy) and "what is the cure rate" (metric) |
+| `…/evaluations/policy_retrieval.yaml`, `catalog_retrieval.yaml`, `policy_grounding.yaml`, `catalog_grounding.yaml` + datasets | usecases/02 §12 — one retrieval and one grounding suite per retrieval capability, because a suite has one `target.capability` and the calibration and rule K8 read suites by capability: `collections.policy_retrieval` (24 cases) and `collections.catalog_retrieval` (20) with `collections.policy.search` and `collections.catalog.search` as targets; `collections.policy_grounding` (30) and `collections.catalog_grounding` (at least 12, at least 3 expecting `insufficient`, two users — `alice` and `bob`). Every answerable grounding case has `expected_answer` — so mock mode needs no `rag-*` fixture files. Fixtures only for the planner prompt (`platform.knowledge.query`) on the follow-up cases, and for the judge (`platform.knowledge.judge`, all supported) |
 | `Makefile` | `aep-catalog` (after `local-docs`) |
 | `aep/tests/integration/test_collections_knowledge.py` | Below |
 
@@ -413,8 +444,8 @@ for the questions agents ask most — journeys 3 and 4.
   half apart from luck.
 - **Approved answers** are written for questions whose answer is spread over more than one document or stated
   only implicitly. A grounding case for each checks that the citation's `kind` is `approved_answer`.
-- **Calibration.** `make aep-up` seeds thresholds for `acme` (WP-6.6). The acceptance commands below print
-  them; a threshold that stops any answerable case in the dataset is a dataset or document problem to fix,
+- **Calibration.** `make aep-up` seeds thresholds for `acme` (WP-6.6) — one row per retrieval capability,
+  which is why each has its own grounding suite. The acceptance commands below print them; a threshold that stops any answerable case in the dataset is a dataset or document problem to fix,
   not a number to edit.
 - **The restricted fact** needs no fixture pair any more: the three cases whose answer is only in
   `restricted/write-off-authority.md` are run as `erin` (answered, scripted from `expected_answer`) and as
@@ -430,7 +461,10 @@ for the questions agents ask most — journeys 3 and 4.
 `test_ingest_counts`; `test_kpi_definitions_match_cube_measures`;
 `test_restricted_document_only_for_manager` (retrieval as `alice`, `bob`, `erin`);
 `test_data_steward_reads_catalogue_but_not_policies`; `test_definition_question_routes_to_policy_not_metrics`;
-`test_retrieval_suite_zero_leakage`; `test_grounding_suite_gates` (mock mode);
+`test_retrieval_suites_zero_leakage` (both); `test_grounding_suites_gates` (both, mock mode);
+`test_each_retrieval_capability_has_its_own_calibration_row`; `test_policy_answer_does_not_taint` (a policy
+question leaves the request untainted); `test_strict_sources_taints_it` (the tenant setting overrides the
+declaration);
 `test_expected_answers_quote_real_text`; `test_question_in_other_word_form_finds_policy`;
 `test_approved_answer_is_cited_as_approved`; `test_every_policy_has_valid_until`;
 `test_follow_up_is_searched_as_standalone_question`; `test_knowledge_check_strict_passes_for_both_sources`.
@@ -455,7 +489,8 @@ make aep-ask Q="Where does cure_rate_pct come from?" USER=alice                 
 
 A pushed source for the real document system (the platform side is WP-6.7; the pipeline is deployment work —
 usecases/02 §7.1), real policy text and real approved answers (the samples are placeholders for the
-collections policy owner to replace and sign).
+collections policy owner to replace and sign), and the 30 and 12 grounding cases "written with the policy
+owner" — yours are samples; the owner's are a go-live item (usecases/02 §15).
 
 ### Pitfalls
 
@@ -481,7 +516,8 @@ audited result — journey 6.
 | `api/app/schemas_ingest.py` | `StagedFile`, `IngestRunRequest`, the extended run status |
 | `api/app/airflow_client.py` | Trigger with a caller-supplied `dag_run_id`; an existing run with that id is returned, not an error |
 | `api/tests/test_ingest.py` | Rewritten for the split |
-| `domain_packs/collections_pack/` | Tools `collections_api.staged_file_get`, `ingest_trigger`, `ingest_run_get`; capabilities `ingest.describe`, `ingest.load`, `ingest.status`, `data.ingest`; workflow `collections.ingest_file`; the approval summary and consequence templates; the result template |
+| `domain_packs/collections_pack/` | Tools `collections_api.staged_file_get`, `ingest_trigger`, `ingest_run_get` — each with the `auth.groups` map of WP-9.3's API tools, so the API sees `data_steward` in the token's `groups`; capabilities `ingest.describe`, `ingest.load`, `ingest.status`, `data.ingest`; workflow `collections.ingest_file`; the approval summary and consequence templates; the result template |
+| `docs/runbooks/` | A section for `collections.ingest.load` in the "A write with an unknown outcome" runbook of WP-7.4: where the Airflow run whose `dag_run_id` derives from the idempotency key is found, and how its checksum is compared with the approved payload — only commands that exist, as `test_runbooks.py` requires |
 | `aep/tests/integration/test_collections_ingest.py` | Workflow tests against a stubbed collections API |
 | `aep/tests/e2e/test_collections_ingest_e2e.py`, `aep/pyproject.toml` | Marker `pipeline` (registered here) — needs the Compose `pipeline` profile |
 
@@ -490,7 +526,11 @@ audited result — journey 6.
 - **Staging.** Keep the existing validation (extension, 5 MB limit, header match against the table's columns).
   Store the file and a sidecar JSON: `staged_file_id` (`stg_` + 26 characters), table, row count, columns,
   SHA-256 checksum, uploader subject, staged-at. Staged files expire after 24 hours. Only a `data_steward` may
-  stage, read or run.
+  stage, read or run. **Identity until WP-9.6:** the API stays in `AUTH_MODE=disabled`, where a request
+  without a token is the quick-start caller — every level and `data_steward` (WP-9.2) — and a request with a
+  token is verified and treated as the token says. The end-to-end test presents `alice`'s Keycloak token when
+  it stages, and the platform's tool calls carry platform tokens, verified in this mode too, from which the API
+  reads `data_steward` in `groups` — so the role rule is exercised, not bypassed.
 - **`POST /api/ingest/runs`** — body `{table, staged_file_id, checksum}`, header `Idempotency-Key` (required).
   Recompute the file's checksum and compare with the body: mismatch → `409`. Trigger the DAG with
   `dag_run_id` derived from the idempotency key; if Airflow reports that run already exists, return it.
@@ -522,7 +562,9 @@ audited result — journey 6.
 `test_run_is_idempotent` (same key twice → one DAG trigger); `test_run_status_has_terminal_and_dbt`;
 `test_old_one_shot_endpoint_is_gone`.
 
-`aep/tests/integration/test_collections_ingest.py` (local Temporal test server; the API stubbed with `respx`):
+`aep/tests/integration/test_collections_ingest.py` (local Temporal test server; the API stubbed with `respx`).
+`test_ingest_tools_declare_the_groups_map` is its first case: the three tools carry the three levels and
+`data_steward`, `match: all`.
 
 | Case | Asserts |
 |---|---|
@@ -559,7 +601,10 @@ uv run pytest -m "e2e and pipeline" tests/e2e/test_collections_ingest_e2e.py
 
 ### Out of scope
 
-The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sentence, new raw tables.
+The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sentence, new raw tables. The
+closed list of tables a steward may load, who owns each, and who approves a load and who is asked when they
+do not answer are a person's decisions (usecases/02 §15): build the list from the tables the repository
+already ingests and say in the README that the owners are to confirm it.
 
 ### Pitfalls
 
@@ -604,7 +649,9 @@ The Ingest page (WP-9.6), automatic reversal of a load, ingesting through a sent
   API in disabled mode and hides the assistant, approvals and governed-ingest features.
 - **Assistant page.** One conversation id per browser session. Submit → `POST /v1/requests`; `200` renders
   immediately; `202` opens the event stream and shows task progress until a terminal event, then fetches the
-  result. Renders: answer text with its `[n]` markers linked to the sources list; each artifact as a table; citations as a numbered list showing title, section (`heading_path`), page when present, the "updated" date, an "Approved answer" badge for that `kind`, and the citation's `quote` set as a quotation; for a retrieval answer the `Searched for` line (`output.interpretation`) under the text; a visible note for the `partial_answer` warning;
+  result. A `202` is not only for a write that waits for a person: an inline read that outlasts
+  `AEP_SYNC_TIMEOUT_S` is answered `202` too and keeps running (02 §5.1), so the page follows every `202` the
+  same way and never shows a slow read as an error. Renders: answer text with its `[n]` markers linked to the sources list; each artifact as a table; citations as a numbered list showing title, section (`heading_path`), page when present, the "updated" date, an "Approved answer" badge for that `kind`, and the citation's `quote` set as a quotation; for a retrieval answer the `Searched for` line (`output.interpretation`) under the text; a visible note for the `partial_answer` warning;
   clarification options as buttons that send the option as the next message; an approval-pending notice with a
   link; `output.warnings` as a muted note; and a collapsible "How this was answered" panel with intent,
   capability, execution mode, and — for metric answers — the executed query from the artifact.
@@ -668,7 +715,7 @@ Last-Event-ID`; `stops on terminal event`.
 `AssistantPage.test.tsx`: `renders completed answer with table and citations`; `citation shows quote, section and updated date`; `approved answer citation shows badge`; `marker links to its citation`; `partial answer shows note`; `searched-for line shown when question was rewritten`; `shows interpretation and
 verified mark for a metric answer`; `shows partial-table note when truncated`; `cannot-answer suggestions send
 the next message`; `thumbs down sends feedback with a reason`; `clarification option sends
-follow-up in same conversation`; `202 follows the stream to completion`; `refusal shows the message without
+follow-up in same conversation`; `202 follows the stream to completion`; `a read answered 202 is followed to its answer, with no error shown`; `refusal shows the message without
 a stack`; `approval-pending notice links to approvals`; `how-answered panel shows routing`; `model text with
 an image tag renders no image`.
 
@@ -732,7 +779,7 @@ through the three steps of usecases/02 §13.
 | `Makefile` | `aep-eval-collections` (needs the stack); `eval-compare` |
 | `docs/usecases/02-migration-report.md` | Old against new on the same questions: accuracy and latency |
 | `api/` | Step 3 removals — **only if the gate is met** (below) |
-| `web/src/pages/RunsPage.tsx` | Token and cost panel reads `GET /v1/admin/usage` |
+| `web/src/pages/RunsPage.tsx` | The token and cost panel reads per-request usage — the `usage` of `GET /v1/requests/{request_id}` (02 §5.3), which a request's owner may read — for the requests the person made in this session, as usecases/02 §13 says. It does not read `GET /v1/admin/usage`, which needs `platform.tenant.admin` or `platform.audit.read`: the page is open to the collections roles and `data_steward`, and they would get `403`. Test in `RunsPage.test.tsx`: `cost panel shows request usage and calls no admin endpoint` |
 | `README.md`, `ARCHITECTURE.md` | Describe the system as it now is; point to `docs/` |
 
 ### Specification notes
@@ -772,7 +819,8 @@ through the three steps of usecases/02 §13.
      not understand. Labelled items are exported and folded into the pack's examples and datasets before step 2.
   2. *Parity gate* — on a live profile: semantic-query execution rate ≥ 0.95, result accuracy ≥ 0.90,
      wrong-answer rate ≤ 0.05, decline accuracy ≥ 0.90, and the access suite at 1.0 with zero rows or values
-     out of scope. These are the go-live criteria of deep-dives/02 §6, not a comparison with the old path: if
+     out of scope. These are the go-live criteria of deep-dives/02 §6, not a comparison with the old path (and the live profile
+     itself needs a decision that is not yours — which provider may see confidential rows, usecases/02 §15): if
      the old endpoint scores lower on the same questions, that is recorded in the report, and the new path
      still has to meet the gate on its own.
   3. *Removal* — delete the files and dependencies listed in usecases/02 §13 and export then drop

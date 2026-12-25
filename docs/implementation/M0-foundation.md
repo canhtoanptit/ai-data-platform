@@ -24,15 +24,15 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Content |
 |---|---|
-| `aep/pyproject.toml` | Project `aep`, `requires-python = ">=3.12,<3.13"`, hatchling build with `packages = ["src/aep"]`, script `aep = "aep.cli:app"`. Runtime dependencies for this work package only: `fastapi`, `uvicorn[standard]`, `pydantic>=2`, `pydantic-settings`, `structlog`, `python-ulid`, `typer`. Dev group: `pytest`, `pytest-asyncio`, `pytest-cov`, `hypothesis`, `ruff`, `mypy`, `import-linter`, `httpx`. `[tool.uv] exclude-newer` set seven days before today. pytest: `asyncio_mode = "auto"`, markers `unit`, `integration`, `security`, `e2e`, `needs_time_skipping`; `pythonpath = ["../domain_packs"]`. |
+| `aep/pyproject.toml` | Project `aep`, `requires-python = ">=3.12,<3.13"`, hatchling build with `packages = ["src/aep"]`, script `aep = "aep.cli:app"`. Runtime dependencies for this work package only: `fastapi`, `uvicorn[standard]`, `pydantic>=2`, `pydantic-settings`, `structlog`, `python-ulid`, `typer`. Dev group: `pytest`, `pytest-asyncio`, `pytest-cov`, `hypothesis`, `ruff`, `mypy`, `import-linter`, `httpx`. `[tool.uv] exclude-newer` set seven days before today. pytest: `asyncio_mode = "auto"`, markers `unit`, `integration`, `security`, `e2e`, `needs_time_skipping`; `pythonpath = ["../domain_packs"]`; `addopts = "--import-mode=importlib"` — several work packages add a test file with the same name in two directories (`test_discovery.py`, `test_retry.py`, `test_confirmation.py`, …) and the test directories carry no `__init__.py`, so without this pytest stops with "import file mismatch". |
 | `aep/.python-version` | `3.12` |
 | `aep/src/aep/__init__.py` | `__version__ = "1.0.0"` — the platform version packs declare compatibility against |
 | `aep/src/aep/<module>/__init__.py` | An empty package for **every** module in the 05 §1 map, so import contracts can be declared now |
-| `aep/src/aep/common/settings.py` | `Settings` with every variable in 02 §19 and `validate_for_env()` |
+| `aep/src/aep/common/settings.py` | `Settings` with **every** variable in 02 §19, each with its "local" default and type, and `validate_for_env()`. Later work packages do not add variables: they add only the start-up refusals, validation and tests for the variables they use. |
 | `aep/src/aep/common/ids.py` | `new_id(prefix)`, `is_id(value, prefix)`, the prefix table as an `Enum` |
 | `aep/src/aep/common/hashing.py` | `canonical_json`, `sha256_hex` exactly as 02 §3.10 |
 | `aep/src/aep/common/clock.py` | `Clock` protocol (`now() -> datetime`, UTC-aware), `SystemClock` |
-| `aep/src/aep/common/errors.py` | `ErrorCategory`, `ErrorSpec`, `ERROR_CATALOGUE` (every row of 02 §4.2), `PlatformError`, `ErrorInfo` |
+| `aep/src/aep/common/errors.py` | `ErrorCategory`, `ErrorSpec`, `ERROR_CATALOGUE` (one entry per code of 02 §4.2; the row `plan.*` stands for every code of 02 §9.3 and is expanded to one entry each), `PlatformError`, `ErrorInfo` |
 | `aep/src/aep/common/types.py` | `Actor`, `Taint`, `ExecutionBudget`, `UsageSummary`, `JsonValue` (02 §3). `Principal` and `RequestContext` arrive in WP-1.1. |
 | `aep/src/aep/observability/logging.py` | structlog JSON configuration; `bind_request(request_id, trace_id, tenant_id)` |
 | `aep/src/aep/api/main.py` | `create_app(container=None) -> FastAPI`; module-level `app` |
@@ -41,7 +41,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | `aep/src/aep/cli.py` | Typer app with `aep version` |
 | `aep/.importlinter` | The layer contract (siblings joined with `:`), the `forbidden` pairs and the three further contracts in 05 §1. A `forbidden` contract naming a module that does not exist yet is added by the work package that creates the module. |
 | `aep/Dockerfile` | Two-stage, same pattern as `api/Dockerfile`: non-root user, `python:3.12-slim`, `uv sync --locked --no-dev` in the builder |
-| `aep/tests/conftest.py`, `aep/tests/support/determinism.py` | `settings` fixture; `FixedClock`, `SequentialIds` |
+| `aep/tests/conftest.py`, `aep/tests/support/determinism.py` | `settings` fixture; `FixedClock`, `SequentialIds`. `aep/tests/conftest.py` is the one conftest every test directory sees (`unit`, `integration`, `security`, `e2e`): shared fixtures are added there, or in a module under `aep/tests/support/` that it imports |
 | `aep/README.md` | What the project is, how to run and test it |
 | `.github/workflows/aep.yml` | Jobs: lint (`ruff check`, `ruff format --check`, `mypy --strict src`, `lint-imports`), unit tests with coverage. Third-party actions pinned by commit SHA. |
 | `Makefile` | Add `aep-lint`, `aep-test`, `aep-dev` (07 §4) |
@@ -68,7 +68,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture` |
 | `test_ids.py` | `test_format_and_prefix`; `test_unknown_prefix_rejected`; `test_ids_sort_by_creation_time` |
 | `test_hashing.py` | `test_key_order_does_not_matter`; `test_unicode_preserved`; `test_nan_rejected`; `test_known_answer` (a fixed input with its expected SHA-256 hard-coded) |
-| `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message` |
+| `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message` |
 | `test_health.py` | `test_live`; `test_ready` |
 | `test_import_contracts.py` | Runs `lint-imports` as a subprocess and asserts exit code 0 |
 
@@ -106,13 +106,13 @@ and §3.8 (machine callers); 01 §5.
 | File | Content |
 |---|---|
 | `docker-compose.yml` | One change: `postgres.image` → `pgvector/pgvector:0.8.7-pg16` |
-| `deploy/compose/aep.yml` | As 07 §2.3, without `temporal` and `aep-worker` (added in WP-5.2) and with `aep-migrate` running `aep version` until WP-0.3 |
+| `deploy/compose/aep.yml` | As 07 §2.3, without `temporal` and `aep-worker` (added in WP-5.2) and with `aep-migrate` running `aep version` until WP-0.3 (WP-0.3 gives it the command and the environment of 07 §2.3) |
 | `deploy/postgres/init-aep.sh` | As 07 §3.1 |
 | `deploy/keycloak/aep-realm.json` | Realm per 04 §2.1–§2.4 |
 | `deploy/keycloak/bootstrap.py` | Applies through the admin REST API, idempotently, what the export does not carry (07 §3.4): each organization's groups, the realm role assigned to each group, each user's organizations and groups, the service client `kb-sync-acme` with its own roles mapper. Standard library and `httpx` only. `make aep-up` runs it after Keycloak is healthy |
 | `deploy/litellm/config.mock.yaml`, `config.live.yaml` | As 07 §3.2, §3.3 |
 | `aep/src/aep/devtools/mock_llm.py` | A minimal OpenAI-compatible server: `GET /health`; `POST /v1/chat/completions` → HTTP 422 `{"error":{"message":"no fixture matched"}}`; `POST /v1/embeddings` → HTTP 501. Completed in WP-2.2. |
-| `aep/src/aep/devtools/dev_keys.py` | Generates an RSA-2048 key pair into `.dev/` if absent |
+| `aep/src/aep/devtools/dev_keys.py` | `generate_dev_keys()`, also runnable as `python -m aep.devtools.dev_keys`: writes an RSA-2048 private key to `AEP_TXN_SIGNING_KEY_FILE` (default `.dev/txn_signing_key.pem`, mode `0600`) if absent. `make aep-up` needs it before the transaction-token service exists, so it is delivered here; WP-5.4 adds the `aep dev keys` command that calls the same function |
 | `aep/policies/platform/authz.rego` | A placeholder that denies everything: `package aep.authz` with `decision := {"allow": false, "reasons": ["policy.not_installed"], "obligations": {}, "policy_revision": "bootstrap"}`. Replaced in WP-3.1. |
 | `Makefile` | `COMPOSE_AEP`; `aep-dev-keys`, `aep-policies` (for now: copy `aep/policies/platform` to `aep/policies/build/platform`), `aep-up`, `aep-down`, `aep-reset-identity`, `aep-token` |
 | `.env.example` | A new section listing every new variable with its default, commented out, in the file's existing style |
@@ -229,34 +229,39 @@ Kubernetes.
 |---|---|
 | `aep/pyproject.toml` | Add `sqlalchemy[asyncio]>=2`, `asyncpg`, `alembic`, `psycopg[binary]` |
 | `aep/alembic.ini`, `aep/migrations/env.py` | Synchronous Alembic using `AEP_DB_MIGRATIONS_URL` |
-| `aep/migrations/versions/0001_base.py` | 03 §3 and §9 verbatim via `op.execute`, the row-level-security pattern of §2.1 on each tenant-scoped table, the grant block of §12. First statement: assert the `vector` extension exists. |
+| `aep/migrations/_helpers.py` | `rls(table, *, auditor_read=False)` — `table` is the schema-qualified name, `"runtime.requests"`; emits `enable` and `force row level security`, the `tenant_isolation` and `tenant_purge` policies of 03 §2.1 and, with `auditor_read=True`, the `auditor_read` policy; and `apply_grants()` — executes the grant block of 03 §12 plus `purge_grants()`, skipping a statement whose table does not exist (`to_regclass(...) is null`), so it is idempotent and runs at any revision. Every migration that creates a tenant table uses `rls()` and ends with `apply_grants()`. |
+| `aep/migrations/versions/0001_base.py` | 03 §3 and §9 verbatim via `op.execute`; `rls()` on each tenant-scoped table of the migration (the audit table's own policies of 03 §9 are written out); `apply_grants()` as its last statement. First statement: assert the `vector` extension exists. |
 | `aep/src/aep/storage/engine.py` | `Engines` holding three async engines: runtime, control, ops |
-| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `ops_session(job_name)`, `purge_session(tenant_id)` — async context managers yielding an `AsyncConnection` inside a transaction. `purge_session` connects with `AEP_DB_PURGE_URL` (an engine created on first use and only by the purge command — add the setting; it has a default in `dev`/`test` only) and sets the tenant exactly as `tenant_session` does |
+| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `platform_session()`, `ops_session(job_name)`, `purge_session(tenant_id)` — async context managers yielding an `AsyncConnection` inside a transaction. `platform_session()` is a session on the request-path role with `app.tenant_id = '_platform'`, for what the runtime records on its own account (`auth.denied`, a system model call); `control_session("_platform")` is the control-plane equivalent (03 §2.1 "The platform's own rows"). `purge_session` connects with `AEP_DB_PURGE_URL` (an engine created on first use and only by the purge command; the setting has a default in `dev`/`test` only, which `Settings` already carries) and sets the tenant exactly as `tenant_session` does |
 | `aep/src/aep/storage/tables.py` | SQLAlchemy Core `Table` definitions matching the DDL (extended by each migration-bearing work package) |
 | `aep/src/aep/storage/repositories/tenants.py` | `get(tenant_id)`, `list(include_system=False)`, `create(...)`, `create_system(tenant_id, display_name)` (`system = true`, status `active`, a zero budget — for the evaluation, containment and canary tenants, which are never provisioned), `update_settings(..., expected_version)`, `set_status(...)`, `exists_in_any_status(tenant_id)` |
-| `aep/src/aep/storage/tenant_data.py` | `Store`, `TENANT_DATA_MAP`, `RLS_EXEMPT`, `POLICY_EXCEPTIONS` (the policies that are not a tenant comparison, each with its reason, exactly as 03 §2.1 lists them: `tenant_admin` on `control.tenants`, and `auditor_read` — `for select to aep_auditor using (true)` — on `audit.audit_events` and on each runtime table that role is granted in 03 §12), `purge_order()`, `purge_grants() -> list[str]` (03 §12) with the tables of migration 0001. Every later work package that adds a tenant-scoped table adds its entry here in the same change (00-plan rule 4 allows the edit) and calls `purge_grants()` in its migration's grant step |
-| `aep/src/aep/observability/audit.py` | `AuditEmitter.emit(conn, event: AuditEvent)` implementing the chain of 03 §9.1; `verify_chain(conn, tenant_id)` |
+| `aep/src/aep/storage/tenant_data.py` | `Store`, `TENANT_DATA_MAP`, `RLS_EXEMPT`, `POLICY_EXCEPTIONS` (the policies that are not a tenant comparison, each with its reason, exactly as 03 §2.1 lists them: `tenant_admin` on `control.tenants`, and `auditor_read` — `for select to aep_auditor using (true)` — on `audit.audit_events` and on each runtime table that role is granted in 03 §12), `purge_order()`, `purge_grants() -> list[str]` (03 §12) with the tables of migration 0001. Every later work package that adds a tenant-scoped table adds its entry to `TENANT_DATA_MAP` in the same change (00-plan rule 4 allows the edit); `apply_grants()` at the end of its migration then grants the purge role the new table |
+| `aep/src/aep/observability/audit.py` | `AuditEmitter.emit(conn, event: AuditEvent)` implementing the chain of 03 §9.1; `AuditEmitter.emit_platform(event)`, which opens its own `platform_session()` transaction and writes the event under `_platform`; `verify_chain(conn, tenant_id)` |
+| `aep/src/aep/observability/counters.py` | A minimal in-process counter registry: `inc(name, **labels)` and `value(name, **labels) -> int` (a dict keyed by name and sorted labels; `reset()` for tests). Work packages that must count something before the metrics module exists (WP-1.5, WP-2.1) use it, and their tests read it with `value`. WP-7.1 exports these counters as metrics |
 | `aep/src/aep/cli.py` | `aep db upgrade`, `aep audit verify --tenant`, `aep dev seed` |
-| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`, status `active`; the tenant-plane platform role bindings of 04 §2.3 (`source='platform'`) for both; the operator bindings (`platform_admin`, `registry_approver`) **for the operator tenant only** — and, so that scenario S66 has something to defeat, a `role:platform_admin` binding of `platform.killswitch` written straight into `globex`, which the resolver must ignore; the service client `kb-sync-acme` registered to `acme` |
+| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`, status `active`; the tenant-plane role bindings of 04 §2.3 for the `platform.*` permissions only (`source='platform'`; pack permissions arrive through `installer.enable` in WP-1.3 — 04 §2.3 "Where each seed comes from") for both; the operator bindings (`platform_admin`, `registry_approver`) **for the operator tenant only** — and, so that scenario S66 has something to defeat, a `role:platform_admin` binding of `platform.killswitch` written straight into `globex`, which the resolver must ignore; the service client `kb-sync-acme` registered to `acme` |
 | `aep/src/aep/api/routers/health.py` | `ready` now checks the runtime database |
-| `deploy/compose/aep.yml` | `aep-migrate` runs `alembic upgrade head && aep dev seed` |
-| `aep/tests/integration/conftest.py` | `db` (session-scoped: migrate `aep_test`), per-test truncation, `tenant_session` helper |
-| `.github/workflows/aep.yml` | Integration job with a Postgres service (`pgvector/pgvector:0.8.7-pg16`) running `init-aep.sh` |
+| `deploy/compose/aep.yml` | `aep-migrate` runs `alembic upgrade head && aep dev seed`, with the environment of 07 §2.3: the migrations URL, the control and ops URLs (service name `postgres`, not `localhost`), `AEP_PACKS_DIR`, `AEP_PACKS_AUTOLOAD` and the read-only packs volume. WP-1.3's seed needs them to install and enable the autoloaded packs |
+| `Makefile` | Add `aep-test-int` (07 §4): `pytest -m "integration or security"` against the Compose `postgres`, `opa` and `valkey`. The target exports `AEP_TEST_ADMIN_DB_URL` for the Compose Postgres superuser when it is not already set — without it the database tests would skip and the run would look green |
+| `aep/tests/conftest.py` (extended), `aep/tests/support/db.py` | `db` (session-scoped: migrate `aep_test`) and the `tenant_session` helper, in `tests/support/db.py` and exposed as fixtures by `aep/tests/conftest.py`, so `integration`, `security` and `e2e` tests all see them. These helpers need a connection that row security does not bind: the tables are under *forced* row security, which holds the owner too (03 §2.1), and nobody but the purge role may delete an audit row. So cleanup, and every test step that inserts a row directly or tampers with one, uses `admin_conn()` from `tests/support/db.py` — a superuser connection read from `AEP_TEST_ADMIN_DB_URL` (02 §19; the local Compose Postgres superuser; set in CI). It exists only in tests: nothing under `aep/src` reads that variable. Per-test cleanup deletes, through it, every row **except** the seed rows: `control.tenants` rows `_platform`, `acme`, `globex` and the operator tenant, the `source = 'platform'` role bindings and the service client `kb-sync-acme`; the fixture `reseed()` (from `tests/support/db.py`) re-runs the idempotent seed of `devtools/seed.py` and is what a test calls after it has changed one of those rows, and the cleanup calls it once per session. A test that needs another state inserts its own rows and removes them |
+| `.github/workflows/aep.yml` | Integration job with a Postgres service (`pgvector/pgvector:0.8.7-pg16`) running `init-aep.sh`, with `AEP_TEST_ADMIN_DB_URL` set to that service's superuser: without it the database tests cannot clean up, and a skipped test fails the job |
 
 ### Specification notes
 
 - `tenant_session` begins a transaction, executes `select set_config('app.tenant_id', :t, true)`, yields, and
-  commits or rolls back. It validates the tenant-id pattern first and refuses `_platform`. Never
+  commits or rolls back. It validates the tenant-id pattern first and refuses `_platform`, so a tenant id that came out of a token can never select the platform's rows. Never
   `set_config(..., false)`: a session-level setting survives on a pooled connection and becomes the next
   request's tenant.
-- The runtime engine sets `statement_timeout` to `AEP_DB_STATEMENT_TIMEOUT_MS` on connect (add the setting,
-  default 10 000). The control and ops engines do not: migrations and sweeps run long.
+- The runtime engine sets `statement_timeout` to `AEP_DB_STATEMENT_TIMEOUT_MS` on connect (the setting
+  exists with its default of 10 000). The control and ops engines do not: migrations and sweeps run long.
 - Migration 0001 also asserts `server_version_num >= 160005` (03 §2.1 rule 4) with a message naming the
   reason. No statement in `aep/src` or `aep/migrations` issues `SET ROLE`, `SET SESSION AUTHORIZATION` or
   creates a `SECURITY DEFINER` function; a view over a tenant-scoped table is created
   `with (security_invoker = true)`.
 - `control_session` uses the control engine. With a `tenant_id` it also sets the tenant setting (needed to write
-  tenant-scoped control tables under row-level security); without one it can touch only global tables.
+  tenant-scoped control tables under row-level security); without one it can touch only global tables. It
+  accepts `"_platform"` (a registry transition, a platform audit event); `platform_session()` is the same for
+  the request-path role.
 - `ops_session(job_name)` uses the bypass role. `job_name` must be in `ALLOWED_OPS_JOBS` — a frozenset in the
   same module, initially `{"retention_sweep", "usage_rollup", "audit_export", "janitor"}`. Anything else raises.
   A job that handles tenants one at a time lists them once through the ops session and then opens a
@@ -266,7 +271,12 @@ Kubernetes.
 - `AuditEvent` is a Pydantic model with the columns of `audit.audit_events` minus `seq`, `prev_hash`,
   `event_hash`; `event_type` is validated against the catalogue (02 §16.2), kept as a `frozenset` in the module.
 - The emitter is called **inside the caller's transaction** — the event commits or rolls back with the state
-  change it describes.
+  change it describes. A second `app.tenant_id` in one transaction would trip the policy's `with check`, so an
+  event written to a tenant's trail *and* under `_platform` is two transactions: the tenant's with the change,
+  then `emit_platform(event)` once that has committed. If the second fails it is logged and counted
+  (`counters.inc("platform_audit_copy_failed")`) and the tenant's
+  trail is complete without it (03 §2.1). Model calls of a system context (tenant `_platform`) are stored
+  through `platform_session()`.
 - `verify_chain` streams rows in `seq` order, recomputes each hash and returns the first mismatching `seq` or `None`.
 
 ### Tests
@@ -280,15 +290,16 @@ Kubernetes.
 | `test_cannot_insert_for_another_tenant` | Insert with a mismatched `tenant_id` is rejected by the policy |
 | `test_runtime_role_cannot_write_control` | `aep_app` insert into `control.tenants` → permission denied |
 | `test_platform_tenant_cannot_be_used` | `tenant_session("_platform")` raises |
+| `test_platform_session_writes_platform_rows` | Through `platform_session()` and through `control_session("_platform")` an audit event under `_platform` is written and read back; `AuditEmitter.emit_platform(event)` writes one under `_platform` in its own transaction; a session on `acme` cannot read it |
 | `test_ops_session_requires_allowed_job` | Unknown job name raises before any query |
-| `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison of `tenant_id` with `app.tenant_id`, alone or AND-ed with more, never with an OR (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep`; it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
+| `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison of `tenant_id` with `app.tenant_id`, alone or AND-ed with more, never with an OR (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep` (the audit table has the same expression as two policies, `tenant_purge_select` and `tenant_purge_delete`, and the test accepts those two instead); it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
 | `test_request_path_roles_cannot_bypass` | `aep_app`, `aep_control` and `aep_purge` are neither superuser nor `BYPASSRLS`, and `pg_auth_members` gives none of them a role that is |
 | `test_purge_role_matches_the_map` | The tables on which `aep_purge` holds DELETE are exactly the entries of `TENANT_DATA_MAP` that are not marked `keep` and not in `RLS_EXEMPT`; it holds INSERT or UPDATE on nothing; it holds nothing on a table without a row policy (`control.service_clients` among them) |
-| `test_purge_session_is_confined_to_its_tenant` | With `acme` made purgeable in the test (status `offboarding`, `purge_after` in the past, `purge_authorised` set now): in `purge_session("acme")`, `delete from runtime.conversations` removes `acme`'s rows and leaves `globex`'s; `select` shows no `globex` row; with no tenant set, a delete removes nothing |
-| `test_purge_role_can_touch_nothing_of_a_tenant_that_may_not_be_purged` | In `purge_session("acme")`, one condition missing at a time — `acme` is `active`; `purge_after` is in the future; `purge_authorised` is null; it is eight days old — `select count(*)` is 0 and a delete removes nothing, on a runtime table and on `audit.audit_events`. The role cannot update `control.tenants` to make it otherwise |
+| `test_purge_session_is_confined_to_its_tenant` | With `acme` made purgeable in the test (status `offboarding`, `purge_after` in the past, `purge_authorised` set now): in `purge_session("acme")`, `delete from runtime.subjects` removes `acme`'s rows and leaves `globex`'s; `select` shows no `globex` row; with no tenant set, a delete removes nothing |
+| `test_purge_role_can_touch_nothing_of_a_tenant_that_may_not_be_purged` | In `purge_session("acme")`, one condition missing at a time — `acme` is `active`; `purge_after` is in the future; `purge_authorised` is null; it is eight days old — `select count(*)` is 0 and a delete removes nothing, on `runtime.subjects` and on `audit.audit_events` (the only tenant tables at migration 0001). The role cannot update `control.tenants` to make it otherwise |
 | `test_only_the_purge_role_can_delete_audit_rows` | A delete on `audit.audit_events` fails for `aep_app`, `aep_control` and `aep_ops`; an update fails for all four, `aep_purge` included |
 | `test_no_definer_functions_and_views_run_as_caller` | No function in the five schemas is `SECURITY DEFINER`; a view whose base table has a `tenant_id` column has `security_invoker=true` |
-| `test_decider_constraints` | A `subject_locks` row lifted by its locker, an `admin_changes` row applied by its requester, and a `purge_authorised` whose requester and confirmer are the same, are rejected by the database |
+| `test_decider_constraints` | Inserted through `admin_conn()`, so that it is the constraint and not a row policy that answers: a `subject_locks` row lifted by its locker, an `admin_changes` row applied by its requester, and a `purge_authorised` whose requester and confirmer are the same, are rejected by the database |
 | `test_statement_timeout_on_runtime_pool` | `select pg_sleep(…)` beyond the limit fails on the runtime engine and not on the ops engine |
 
 `aep/tests/integration/test_audit.py`:
@@ -298,7 +309,7 @@ Kubernetes.
 | `test_chain_is_gapless_under_concurrency` | 50 events from 10 concurrent tasks → `seq` 1..50, chain verifies |
 | `test_chains_are_per_tenant` | Two tenants each start at `seq = 1` |
 | `test_update_and_delete_are_denied` | As `aep_app` and `aep_control`: `UPDATE` and `DELETE` raise (S26) |
-| `test_tampering_is_detected` | Modify a row as the migrator → `verify_chain` returns that `seq` |
+| `test_tampering_is_detected` | Modify a row through `admin_conn()` — no application role can, and under forced row security neither can the owner → `verify_chain` returns that `seq` |
 | `test_unknown_event_type_rejected` | Validation error before any SQL |
 | `test_rollback_removes_event` | An exception in the surrounding transaction leaves no audit row |
 
@@ -328,11 +339,15 @@ Any table beyond migration 0001. Retention jobs. Audit export.
 - The row-security pattern is two policies per table (03 §2.1): `tenant_isolation` for the request-path
   roles and `tenant_purge` for the purge role, whose extra condition is the function
   `control.purge_allowed`. Create that function in migration 0001, as an ordinary (invoker's rights) SQL
-  function, before the first policy that uses it; write a small helper, `rls(table, *, auditor_read=False)`,
-  that emits both policies — and, for the tables 03 §12 grants to `aep_auditor`, the `auditor_read` policy
-  that role needs to see anything under forced row security — and use it in every migration. The migration
-  that creates such a table passes `auditor_read=True`; the audit table's own variant (select, insert and
-  delete policies, 03 §9) is written out in migration 0001.
+  function, before the first policy that uses it; `rls()` (in `_helpers.py`) emits both policies — and, for
+  the tables 03 §12 grants to `aep_auditor`, the `auditor_read` policy that role needs to see anything under
+  forced row security. Every migration uses it; the migration that creates such a table passes
+  `auditor_read=True`. The audit table's own variant (select and insert policies for the request-path roles,
+  `tenant_purge_select` and `tenant_purge_delete`, 03 §9) is written out in migration 0001. On a `control`
+  table `rls()` still emits `for all`: the request-path role's grants there are read-only, so the policy
+  gives it no more than `select`.
+- Migration 0001 runs `apply_grants()` before the tables of later migrations exist; it skips their
+  statements, and each later migration runs it again.
 - `control.tenants.status` defaults to `provisioning`. The seed and the test fixtures insert `active`
   explicitly; a tenant left `provisioning` serves nobody, which is what a half-made tenant should do.
 - `set_config(..., true)` is transaction-local. Outside a transaction it has no lasting effect — always inside `begin()`.

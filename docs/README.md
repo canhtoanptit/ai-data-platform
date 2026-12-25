@@ -68,7 +68,13 @@ best practice, who must be involved, and what changed in the design as a result.
 | [06 Guardrails and untrusted content](./deep-dives/06-guardrails-and-untrusted-content.md) | Text the platform did not write: where it enters, what a run that read it may still do, what reaches a screen, and how that is known to hold | The way out is computed from where a tool can connect, not declared; an agent that has read untrusted text sends nothing outside; taint is set by source trust and by what was actually returned, carried by conversations, and containable by a step with a closed output; every text of a result is checked — links must be ones the run was given; detectors are sensors with a watch-only mode; every pack is tested with a hostile model before release (ADR-023, WP-6.8 – 6.11) |
 | [07 Identity, policy and tenant isolation](./deep-dives/07-identity-policy-and-tenant-isolation.md) | Who a request is for, what they may do, who decides that, and what keeps tenants apart — the step every other step relies on | A role, a group and an attribute count only in the tenant whose organization granted them; machine callers are registered to one tenant; an account can be locked at once and a mover's running work loses the role they lost; platform-wide actions belong to an operator tenant, and a tenant's own administrators grant within a ceiling and, where it matters, with a second person; every decision's input is kept so a policy change is replayed before release; stronger separation and residency are a cell; a tenant is provisioned by a checked procedure and removed with a report; the separation is audited and attempted on the running system every day (ADR-024, WP-1.5, WP-7.6 – 7.8) |
 
-Every step of the request flow has now been reviewed this way.
+Every step of the request flow has now been reviewed this way — and then the set was read as a whole, by
+four independent readers: six requests followed from token to answer, every name checked against its one
+definition, and the plan walked in build order. Reviews made one after another each change documents the
+earlier ones relied on; that reading found where they no longer agreed, and the documents were corrected
+(dated notes in [ADR-016](./decisions/ADR-016-one-execution-model.md),
+[ADR-022](./decisions/ADR-022-governed-actions.md) and
+[ADR-024](./decisions/ADR-024-identity-administration-isolation.md) say what changed and why).
 
 ### Implementation — how it gets built
 
@@ -197,18 +203,21 @@ tested step in a work package rather than assumed:
 | How reliably a live classifier splits a message into parts without splitting single requests, and whether the three-word joining rule is the right threshold | deep dive 04 §6; WP-7.2 (`compound_recall`, `false_split_rate`); WP-9.7 for collections |
 | How often a live planner respects the values rule on its first attempt, and how useful an agent's answer on its announced last step is | deep dive 04 §6; WP-7.2 (`valid_rate`, `pass_k`, stop reasons) |
 | With each use case's process owner: which sequences are processes to be authored as workflows — and the decision that a model-written plan never writes | deep dive 04 §5–§6; ADR-021 "Revisit when" |
-| With each system-of-record owner: that it honours an idempotency key or offers a look-up, a version to write against and an undo — and how often real calls end unanswered | deep dive 05 §5–§6; WP-5.6; rule S20 |
+| With each system-of-record owner: that it honours an idempotency key or offers a look-up, a version to write against and an undo — and how often real calls end unanswered | deep dive 05 §5–§6; WP-5.6; rule SF20 |
 | With each control owner: the route table, the evidence, the acknowledgements and the sign-in age; then, from real use, how long approvers take, how often requesters cancel at confirmation, and whether the fifteen-minute and five-second starting values are right | deep dive 05 §3.14, §6; WP-5.7 (`aep approvals report`, the drill) |
 | That the identity provider issues `auth_time` and honours `max_age` on re-authentication for the portal client | WP-0.2, WP-5.1, WP-9.6 |
 | With the security owner: the list of internal hosts, the link allow-list and the choice (and licence) of a detector, if any; then, from real use, the false-positive rate of each guard on the tenant's own text before any setting is moved to `enforce` | deep dive 06 §5–§6; WP-6.10; `aep guards evaluate`, `aep guards report` |
-| With each knowledge source's owner: whether it is `trusted`, and the sentence that says who may publish and who reviews; with the data protection owner: the identifiers of each domain | deep dive 06 §3.3, §5; rules S28, S30 |
+| With each knowledge source's owner: whether it is `trusted`, and the sentence that says who may publish and who reviews; with the data protection owner: the identifiers of each domain | deep dive 06 §3.3, §5; rules SF28, SF30 |
 | How often real documents trip the screening patterns, what a detector costs in latency, and how many answers lose a link or a value they should have kept | deep dive 06 §9; first deployment |
 | With the identity team: the groups that carry each role, who decides their membership, that directory mappers target one organization, and that the leaver process calls the lock; with each tenant: who its first two administrators are | deep dive 07 §5–§6; WP-0.2; WP-7.7 (provisioning) |
 | With the security owner and each tenant's access owner: which permissions are sensitive beyond what the platform computes, which principals are too broad to hold them, and how often the access report is reviewed | deep dive 07 §3.8, §3.10; WP-1.5, WP-7.6 |
-| With each owner of a third-party system a tool reaches with its own credential: the sentence that says what that credential can read or change and why every holder of the capability may have it | deep dive 07 §3.5; rule S31 |
+| With each owner of a third-party system a tool reaches with its own credential: the sentence that says what that credential can read or change and why every holder of the capability may have it | deep dive 07 §3.5; rule SF31 |
 | With counsel and each tenant: the residency a tenant requires, the grace period before a purge, how long backups and the provider keep data after it, and the conditions under which an operator may read a tenant's data | deep dive 07 §3.11, §3.12, §3.13; WP-7.7 |
 | The starting values of this step — 30 s lock cache, 15 min sign-in age for administration, 72 h for a held change, 30 days of decision inputs, 20 concurrent workflows per tenant, 30 days before a purge — against real use | deep dive 07 §9; first deployment |
 | Whether the pinned Temporal offers task-queue fairness keyed by tenant, and under which option name | WP-5.2 |
+| With each owner of a system the assistant reads on a person's behalf: that its row and column rules key on the *level* the platform sends (derived from the pack's permissions), and that the same people hold the matching roles on any path that reaches the system directly | usecases/02 §3, §15; 02 §18 |
+| The timeout of the proxy or gateway in front of the API, against `AEP_SYNC_TIMEOUT_S`; and that every client follows a `202` for a read as it does for an approval | 02 §5.1; WP-3.3, WP-9.6 |
+| For each use case, the list of things only its people can supply before it goes live | usecases/02 §15 for collections |
 
 Regulatory statements in 04 §11 are context for a conversation with counsel, not legal advice.
 
@@ -262,7 +271,8 @@ Regulatory statements in 04 §11 are context for a conversation with counsel, no
 | **Isolation audit / isolation check** | A read of the database catalogue for what separation requires, and an attempt by one canary tenant to reach another through every layer; daily, after each deployment, at provisioning |
 | **Access report** | Counts and identifiers of who holds what in a tenant, what is unused and who is dormant; read and attested by the tenant's access owner |
 | **Policy replay** | Evaluating a candidate policy bundle over the stored inputs of real decisions and listing every decision that would change |
-| **Inline / durable engine** | In-process execution for short read-only plans; Temporal for anything that writes, waits or must survive a restart |
+| **Inline / durable engine** | In-process execution for read-only plans; Temporal for anything that writes, waits for a person or must survive a restart. What a plan does selects the engine, never how long it may take: a read that outlasts the caller's wait is answered `202` and finishes inline |
+| **Downstream group** | What a system of record's own access rules key on. A tool may declare which group each of its pack's permissions stands for; the platform then sends those groups, not the caller's roles, so the tenant's role bindings decide what a caller reaches there |
 | **Semantic layer** | Cube: named measures and dimensions with access rules, instead of model-written SQL |
 | **Semantic model** | A pack's curated view of the semantic layer for the assistant: allow-listed members, the words users say, how values are found, verified queries |
 | **Verified query** | A question with a typed query that a named person checked; offered to the agent as an example and shown on matching answers as a mark of trust |

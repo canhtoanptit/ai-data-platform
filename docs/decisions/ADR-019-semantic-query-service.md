@@ -44,7 +44,7 @@ a small curated model, vocabulary, values grounded in data, verified queries, be
 - **Evaluation separates "declined" from "wrong".** New gated metrics: `wrong_answer_rate` (≤ 5 %) and
   `decline_accuracy` (≥ 90 %), with `result_accuracy` raised to ≥ 90 % on a live profile; at least thirty
   benchmark questions per model.
-- Semantic tools must authenticate **as the caller** (validation rule S16).
+- Semantic tools must authenticate **as the caller** (validation rule SF16).
 
 ## Alternatives
 

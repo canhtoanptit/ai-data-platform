@@ -167,7 +167,7 @@ Calling a model, storing plans, executing anything, compiling workflow manifests
 
 - A path is data, not an expression: no `eval`, no JSONPath library. The grammar is three token kinds.
 - The policy pre-check here does not replace the check at execution time. Both exist on purpose.
-- Checks 3, 12 and 15 repeat what the JSON-Schema `enum` and pack rule S19 already promise. Keep them: a
+- Checks 3, 12 and 15 repeat what the JSON-Schema `enum` and pack rule SF19 already promise. Keep them: a
   provider may not enforce the `enum`, and a manifest can change after an intent was reviewed.
 - Do not make grounding "smart" — no fuzzy match, no date arithmetic, no unit conversion. A value is in the
   request or it is not; the planner is told to copy.
@@ -186,11 +186,11 @@ effects; durable records of every transition; and a stream of progress events.
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0006_orchestration.py` | `plans` (source includes `compound`), `workflow_runs`, `task_runs`, `agent_runs` (with `stop_reason`), `outbox` with both indexes (03 §7, §11) |
+| `aep/migrations/versions/0006_orchestration.py` | `plans` (source includes `compound`), `workflow_runs` (with `cancel_requested_at`), `task_runs` (with `defaults_at`), `agent_runs` (with `stop_reason`), `outbox` with both indexes (03 §7, §11). Use `rls()` for each table, add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), end with `apply_grants()`; none of them is granted to the export role, so no `auditor_read` |
 | `aep/src/aep/orchestration/state.py` | `TaskState`, `ExecutionState`, `TaskMeta`, every event and effect class, `IllegalTransition` |
 | `aep/src/aep/orchestration/core.py` | `initial_state`, `apply` |
 | `aep/src/aep/orchestration/conditions.py` | `evaluate(condition, load_output) -> bool` (I/O side; used by engines, not the core) |
-| `aep/src/aep/orchestration/select.py` | `select_engine` (05 §6.5) |
+| `aep/src/aep/orchestration/select.py` | `select_engine(plan, report, caps, requested_mode) -> Literal["inline", "temporal"]` (05 §6.5) — no budget argument and no time criterion: a read that outlasts the caller's wait is answered `202` and finishes inline (02 §5.1) |
 | `aep/src/aep/orchestration/ports.py` | `ExecutionEngine`, `WorkflowHandle`, `WorkflowView` (02 §10.6) |
 | `aep/src/aep/orchestration/tasks.py` | `TaskRunner` — the engine-independent bodies of *preflight a task* and *execute a task*, built on the invoker |
 | `aep/src/aep/orchestration/inline.py` | `InlineEngine` (05 §6.3) |
@@ -213,7 +213,16 @@ effects; durable records of every transition; and a stream of progress events.
   `completion_seq`, `error`. `TaskState`: `task_id`, `status`, `attempt`, `poll_iteration`, `first_started_at`,
   `depends_on`, `optional`, `poll`, `idempotency_key`, `approval_id`, `output_ref`, `error`, `completed_seq`,
   `reconcile_attempts`.
-- Implement **exactly** the transition tables of 02 §10.2 and §10.3. Any other (status, event) pair raises
+- Implement **exactly** the transition tables of 02 §10.2 and §10.3, the row for a refused retry included: a
+  task whose last attempt ended `tool.outcome_unknown` (`TaskState.error` keeps that error while the task waits
+  in `retry_scheduled` and `ready`) and whose next preflight fails ends `failed` with `tool.outcome_unknown`,
+  the refusal in `details.blocked_by` and no compensation — a refusal to look again does not turn "may have
+  happened" into "failed". The same holds when that next attempt passes preflight and is refused at the
+  gateway before the tool is called (02 §11.4 steps 3–5: a lock or an expiry that landed in between): the
+  task runner reports it as `TaskFailed(refused_before_call=True)`, and the core treats that event on a task
+  whose previous error is `tool.outcome_unknown` exactly as the refused preflight. The runner does not
+  guess: the gateway marks every refusal it raises before inserting the `running` row — steps 1 to 7 of
+  02 §11.4 — with `details.stage = "pre_call"` (WP-3.2), and the runner sets the flag from that. Any other (status, event) pair raises
   `IllegalTransition`, except a late event for an already-terminal task or workflow, which is ignored and
   returns no effects (a cancelled task's result may still arrive).
 - After every event, run the scheduling rule of 05 §6.1.
@@ -234,7 +243,10 @@ effects; durable records of every transition; and a stream of progress events.
   `attempt` is not consumed.
 - **Budget.** Add each event's `usage` to `counters`. When a counter passes its limit, tasks that would be
   released are failed with `budget.exhausted` instead.
-- **Taint.** `TaskSucceeded(tainted=True)` sets `state.taint`; nothing clears it.
+- **Taint.** `TaskSucceeded(tainted=True)` sets `state.taint`; nothing clears it. In a compound plan
+  (`source = compound`) the parts are separate requests that share a message, so the task runner hands a
+  `part_<n>` task only its own part's taint, never `state.taint` as a sibling left it (02 §10.4); the result
+  does not depend on which part finished first.
 - **Cancellation and deadline.** `CancelRequested`: non-running tasks → `cancelled` at once; running tasks get a
   `CancelTask` effect and become `cancelled` on `TaskCancelled`; then the workflow is `cancelled`.
   `DeadlineReached` does the same and ends `expired`.
@@ -244,10 +256,14 @@ effects; durable records of every transition; and a stream of progress events.
 **Task runner** (`tasks.py`) — shared by both engines so they cannot diverge:
 
 - `preflight(task, state, ctx) -> Event`: if the task has `when`, evaluate it against stored outputs and answer
-  `PreflightSkipped` when false; build the `CapabilityCall` (scope = workflow id; for a polling task the key's
+  `PreflightSkipped` when false; build the `CapabilityCall` (scope = workflow id; `message` = `requests.input_text` of the workflow's request, for `$ctx.message` — for a `part_<n>` task of a compound plan, the text of part n from the stored routing decision instead (WP-4.5); for a polling task the key's
   task component is `"<task_id>#<poll_iteration>"`, so each poll is a fresh read while a retry of one poll is
-  still deduplicated); merge `state.taint` into the context; call `invoker.preflight`; store the redacted
-  resolved input on `task_runs.input`; map the result to `PreflightPassed`, `PreflightNeedsApproval` or
+  still deduplicated); merge `state.taint` into the context; call `invoker.preflight(call, ctx, defaults_at=...)`; at the task's **first** preflight the runner reads the
+  clock once and stores that instant in `task_runs.defaults_at` (03 §7); every later preflight of that task —
+  after an approval, on a retry or a look-up — passes the stored instant, so `$ctx.today` and `$ctx.now`
+  resolve to the same values, and locale, timezone and message come from the request's row, which does not
+  change (05 §7 step 2). The idempotency key and the approved payload hash therefore cannot drift.
+  `task_runs.input` is the redacted copy for display and is never read back as arguments; map the result to `PreflightPassed`, `PreflightNeedsApproval` or
   `PreflightFailed`.
 - `execute(task, state, ctx) -> Event`: `invoker.preflight` **again** (authorization is re-checked at the moment
   of execution), then `invoker.invoke`; for a polling task evaluate `until`; answer `TaskSucceeded` or
@@ -259,8 +275,13 @@ effects; durable records of every transition; and a stream of progress events.
 **Execution service**
 
 1. Store the plan (`validated`), then mark it `executed` when a run starts.
-2. Build the `PrincipalSnapshot`; `deadline_at = now + budget.max_runtime_seconds` (a workflow manifest's
-   `deadlineSeconds` replaces it in WP-5.3); `authz_expires_at = now + 7 days`.
+2. Build the `PrincipalSnapshot`; `deadline_at` by the plan's source (the table after 02 §10.3): `planner` and
+   `compound` → `now + budget.max_runtime_seconds`; `direct` → `now + AEP_CONFIRMATION_TTL_S` + the approval's
+   lifetime (`expirySeconds` of the capability, else the tenant's `approvals.default_expiry_seconds`; 0 when no
+   approval can be required) + 1 hour; `workflow_manifest` → `now + deadlineSeconds`. This work package
+   implements the table as `deadline_for(source, plan, ctx, caps)` and uses it for the sources it runs; WP-5.3
+   passes the other two. `authz_expires_at = now + ctx.tenant_settings.approvals.authz_window_seconds`
+   (default 7 days; 03 §7, 04 §3.5).
 3. `select_engine`. `temporal` with `AEP_DURABLE_ENGINE=none` → `workflow.durable_engine_unavailable`.
 4. Insert `workflow_runs` and `task_runs`; audit `workflow.started`; start the engine.
 
@@ -276,12 +297,15 @@ comment line (`: keep-alive`) every 15 s; honour `Last-Event-ID`; close after `r
 service (`request.accepted`, `routing.decided`, `output.delta` once, `request.completed` / `request.failed`),
 the planner path (`plan.validated`), the repository (`task.status_changed`).
 
-**Cancel endpoint.** Terminal → `409 conflict.state`. An inline execution lives inside its HTTP request and is
-cancelled by the client disconnecting; the endpoint answers `409 conflict.state` for one. Durable executions
-are signalled in WP-5.2.
+**Cancel endpoint.** Terminal → `409 conflict.state`. An inline execution is not tied to the HTTP call that
+started it (05 §2.2 step 9, §6.3): a client that disconnects cancels nothing. The endpoint sets
+`workflow_runs.cancel_requested_at`; the inline engine's `_next_event` reads that column at least once a
+second and feeds `CancelRequested` to the core, so the request reaches the run on whichever replica holds it.
+Durable executions are signalled in WP-5.2.
 
-**Jobs.** `janitor` (ops session `janitor`): inline `workflow_runs` still non-terminal after
-`2 × AEP_SYNC_TIMEOUT_S` → `failed` with `internal.error`, and their requests likewise. `outbox_relay`: mark
+**Jobs.** `janitor` (ops session `janitor`): requests still `running` more than 60 s after their
+`run_deadline_at` (WP-3.3 writes it for every request served in the API process, with or without a plan) →
+`failed` with `internal.error` (02 §5.1), and the inline `workflow_runs` row of each, if it has one, likewise. `outbox_relay`: mark
 rows published in batches; add `outbox_relay` to `ALLOWED_OPS_JOBS` and its test.
 
 ### Tests
@@ -299,6 +323,10 @@ rows published in batches; add `outbox_relay` to `ALLOWED_OPS_JOBS` and its test
 `test_unknown_outcome_schedules_reconcile_attempts_with_given_delays` (three entries → three
 `ScheduleRetry` effects with those delays, `attempt` unchanged, then `failed` with `tool.outcome_unknown`);
 `test_unknown_outcome_without_idempotency_or_reconcile_fails_at_once`;
+`test_refused_retry_keeps_unknown_outcome` (an idempotent task unknown, then `PreflightFailed(subject.locked)` →
+`failed` with `tool.outcome_unknown`, `details.blocked_by == "subject.locked"`, no `undo_` task; the same for a
+reconcile attempt refused with `budget.exhausted`, and for `TaskFailed(approval.expired, refused_before_call=True)`
+on the attempt after an unknown one);
 `test_unknown_outcome_on_optional_task_does_not_fail_workflow`; `test_initial_taint_reaches_first_preflight`.
 
 `aep/tests/unit/test_core_properties.py` (Hypothesis, random acyclic plans driven by a random but valid event
@@ -309,7 +337,9 @@ source): a task never runs before its dependencies succeeded; running + in-prefl
 only from the standard library allow-list, `pydantic` and `aep.common`; no `datetime.now`, `time`, `random`,
 `uuid`, `asyncio`); `test_core_is_deterministic` (the same event sequence twice gives byte-identical state JSON).
 
-`aep/tests/unit/test_select_engine.py`: one case per branch of 05 §6.5.
+`aep/tests/unit/test_select_engine.py`: one case per branch of 05 §6.5; `test_default_budget_read_plan_is_inline`
+(a read-only plan under the default `max_runtime_seconds = 120` with `AEP_SYNC_TIMEOUT_S = 25` is `inline`);
+`test_signature_has_no_budget_argument`.
 
 `aep/tests/integration/test_inline_engine.py`:
 
@@ -320,13 +350,20 @@ only from the standard library allow-list, `pydantic` and `aep.common`; no `date
 | `test_every_transition_is_persisted_with_an_outbox_event` | |
 | `test_execution_reauthorises` | Permission removed between preflight and execute → task fails `policy.denied`; `ToolSpy` empty |
 | `test_plan_needing_approval_is_engine_mismatch` | |
-| `test_client_disconnect_cancels` | Tasks `cancelled`; workflow `cancelled` |
+| `test_cancel_endpoint_stops_an_inline_run` | A plan with a slow task, running; `POST …/cancel` → within two seconds tasks `cancelled`, workflow `cancelled`. The run was started through a second engine instance than the one that handles the cancel call (the column carries the request, not a handle) |
+| `test_client_disconnect_does_not_cancel` | The client closes the connection while the plan runs → the workflow completes |
+| `test_compound_taint_is_per_part` | Two `part_<n>` tasks through the task runner, one of which reads tainted output → the other's preflight context is untainted, whichever finishes first |
+| `test_defaults_are_pinned_across_preflights` | A task whose capability has `inputDefaults: { day: $ctx.today }`: first preflight on day 1 of the test clock, second on day 2 → both resolve day 1; `task_runs.defaults_at` is set once; the idempotency key is the same; `task_runs.input` shows a redacted field as redacted while the call carried the real value |
 | `test_deadline_expires_workflow` | |
 | `test_tainted_output_taints_later_preflight` | |
 
 `aep/tests/integration/test_retry.py` — scenario T10, the three cases of usecases/01 §2, at workflow level.
 
-`aep/tests/integration/test_execution_service.py`: `test_snapshot_and_deadlines_stored`;
+`aep/tests/integration/test_execution_service.py`: `test_snapshot_and_deadlines_stored`; `test_deadline_follows_the_plan_source` (planner and compound: the request's
+`max_runtime_seconds`; direct: confirmation TTL + approval lifetime + 1 h; a tenant `authz_window_seconds` of
+3600 sets `authz_expires_at` an hour out); `test_ctx_default_is_resolved_once_per_task` (`$ctx.today` with the
+clock moved by a day between the first and second preflight: the stored input and the idempotency key are
+unchanged);
 `test_durable_needed_but_unconfigured_is_503_and_nothing_runs`; `test_plan_result_single_leaf`;
 `test_plan_result_several_leaves`; `test_plan_result_output_bindings`.
 
@@ -336,7 +373,8 @@ only from the standard library allow-list, `pydantic` and `aep.common`; no `date
 `aep/tests/integration/test_workflows_api.py`: `test_view`; `test_foreign_workflow_is_404`;
 `test_cancel_terminal_is_409`.
 
-`aep/tests/integration/test_janitor.py`: `test_stale_inline_run_marked_failed`; `test_fresh_run_untouched`.
+`aep/tests/integration/test_janitor.py`: `test_stale_inline_run_marked_failed` (more than 60 s past its request's
+`run_deadline_at`); `test_stale_direct_request_without_a_run_is_marked_failed`; `test_fresh_run_untouched`; `test_run_past_max_runtime_but_within_the_margin_is_untouched`.
 
 ### Acceptance
 
@@ -398,7 +436,7 @@ S39 and S40.
   the entities of the routing decision (for a plan intent routing has already completed them from the user's
   earlier messages, WP-2.4); up to three plan examples from the intent manifest;
   constraints from `ctx.budget`. No conversation history, no subject id, no data. A candidate that is
-  side-effecting, above tier R1 or a workflow is left out even if a manifest listed it (rule S19 should have
+  side-effecting, above tier R1 or a workflow is left out even if a manifest listed it (rule SF19 should have
   rejected the pack; this is the second line).
 - **Prompt.** The seven parts of 05 §5.1 in that order. "Values from the request" is a compact JSON object:
   entity name → `{ "value", "label" }`. Plan examples are rendered as `Request:`, `Values:`, `Plan:` blocks.
@@ -551,7 +589,7 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 | `aep/src/aep/models/prompt_files/agent_preamble.md` | `platform.agent.preamble@1` |
 | `aep/src/aep/guardrails/numeric.py` | `ungrounded_numbers(text, evidence) -> list[str]` |
 | `aep/src/aep/storage/repositories/agent_runs.py` | Insert, finish |
-| `aep/src/aep/orchestration/invoker.py` | Dispatch `agent`; pass `acting_agent` on calls an agent makes |
+| `aep/src/aep/orchestration/invoker.py` | Dispatch `agent`; pass `acting_agent` on calls an agent makes. `agents` builds `CapabilityCall` and reads `CapabilityResult` from `aep.common.capabilities` (WP-3.3), never from `orchestration` |
 | `aep/src/aep/registry/lifecycle.py` | On activation, upsert `control.agent_identities` for each agent and each tool `connector.identity` |
 | `aep/src/aep/response/renderer.py` | Attach evidence as `output.artifacts`; set `output.warnings`; set `output.interpretation` |
 | `aep/src/aep/runtime/finalize.py`, `aep/src/aep/runtime/service.py` | When the assistant message is stored, put `output.interpretation` (if any) in `content_meta.interpretation` — on the inline path and the durable path alike |
@@ -674,8 +712,8 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 | Case | Asserts |
 |---|---|
 | `test_briefing_agent_end_to_end` | Two tool executions; output valid; `agent_runs` row `completed` |
-| `test_agent_cannot_call_outside_allowlist` | S08: the model asks for `procurement__po__create` → error message, `ToolSpy` empty; a direct invoker call with `acting_agent` set → `agent.not_allowlisted` |
-| `test_agent_side_effect_forbidden_at_run_time` | S09: an agent whose allow-list is forced (in the test) to include `testing.write` → `agent.side_effect_forbidden`; spy empty |
+| `test_agent_cannot_call_outside_allowlist` | S08: the model asks for `procurement__po__create` → error message, `ToolSpy` empty; a direct invoker call with `acting_agent` set → `policy.denied`, and the stored decision's `reasons` contains `agent.not_allowlisted` (a policy reason, not an error code) |
+| `test_agent_side_effect_forbidden_at_run_time` | S09: an agent whose allow-list is forced (in the test) to include `testing.write` → `policy.denied`, and the stored decision's `reasons` contains `agent.side_effect_forbidden`; spy empty |
 | `test_actor_chain_is_user_platform_agent_tool` | On the tool execution's audit event |
 | `test_agent_cannot_exceed_the_user` | The user lacks `sales.revenue.read` → that function is not offered |
 | `test_evidence_becomes_artifacts` · `test_ungrounded_number_is_flagged` | |
@@ -741,9 +779,8 @@ security scenarios S38 and S42 (and T16, T17 once the sample pack is complete, W
 | `aep/src/aep/planning/compiler.py` | `compile_compound(parts, registry, ctx) -> Plan`. Create the file; WP-5.3 adds `compile_workflow` to it |
 | `aep/src/aep/response/compound.py` | `render_compound(decision, state, outputs, ctx) -> RequestOutput` — `output.parts` and the joined text (05 §13) |
 | `aep/src/aep/runtime/service.py` | The `compound` path: compile → validate (`source="compound"`) → `ExecutionService.start` → finalize; `plan_only`; writing the pending clarification for the first `needs_input` part |
-| `aep/src/aep/runtime/finalize.py` | For a compound plan call `render_compound`; store the joined interpretations in `content_meta.interpretation` |
-| `aep/src/aep/common/settings.py` | `AEP_COMPOUND_MAX_PARTS` (default 3, range 2–5) |
-| `aep/src/aep/control/tenant_settings.py` (wherever WP-1.x put the settings model) | `routing.compound_requests: Literal["answer", "ask"] = "answer"` |
+| `aep/src/aep/runtime/finalize.py` | For a compound plan call `render_compound`; store the joined interpretations in `content_meta.interpretation`, and the folded text of every `deferred` part in `content_meta.offered` — WP-2.4 reads it to recognise that wording when the user sends it back (05 §2.3) |
+| `aep/src/aep/common/settings.py` | `AEP_COMPOUND_MAX_PARTS` already exists (WP-0.1: default 3); add the range check 2–5 and its test. The tenant key `routing.compound_requests` (`"answer"` or `"ask"`, default `"answer"`) also exists already, in `TenantSettings` (WP-1.1) — add nothing for it |
 | `aep/src/aep/locales/en.yaml` | `compound.part_heading`, `compound.needs_input`, `compound.deferred.own_request`, `compound.deferred.depends_on_previous`, `compound.deferred.too_many_parts`, `compound.failed` |
 | `aep/tests/fixtures/testing_pack/` | One single-capability intent per capability these tests route to, each with a pattern so a part is settled by the rules: `testing.echo_request` (`echo …`, entity `message`), `testing.slow_request` (`slow <n>`, required entity `seconds` of `platform.number` mapped to the tool's `seconds` — `slow 0.3` succeeds, `slow 5` passes the tool's one-second timeout and fails), `testing.search_request` (the existing `testing.person` lookup), `testing.write_request` (`write note …` → `testing.write.run`) |
 | `aep/tests/security/test_compound.py` | Scenarios S38 and S42 |
@@ -777,11 +814,15 @@ security scenarios S38 and S42 (and T16, T17 once the sample pack is complete, W
   `approval_required = False` (02 §8.7).
 - **`compile_compound`.** One task per `run` part: `task_id = f"part_{index}"`, the capability and version
   from the part's decision, literal `input` built by the same function the direct path uses to turn mapped
-  entities and `inputDefaults` into arguments, `optional = True`, no `depends_on`, no bindings.
+  entities and `inputDefaults` into arguments, `optional = True`, no `depends_on`, no bindings. Where a
+  capability takes the request's message (`$ctx.message`, 05 §4.1 step 3) a part's task gets the part's
+  text: the task runner (WP-4.2) reads it from the stored routing decision for a `part_<n>` task.
   `Plan.execution_mode = "compound"`, `goal` = the original message. Validate with `source = "compound"`;
   a validation failure here is a platform bug — fail the request with `internal.error` and log the issues.
 - **Engine.** Selected by `select_engine` as for any plan; a compound plan has no side effect, so it is inline
-  unless the caller asked for `async` or the budget exceeds the synchronous limit.
+  unless the caller asked for `async` (which needs the durable engine). How long the run takes plays no part: a
+  part that outlasts `AEP_SYNC_TIMEOUT_S` is answered `202` like any inline read. Taint is kept per part
+  (02 §10.4; WP-4.2).
 - **Pending clarification.** After the run has started, store the first `needs_input` part **whose decision
   names a capability** (a missing or ambiguous value, row 6) as the conversation's `PendingClarification`
   (02 §8.5) with that part's intent, capability, entities, missing names and options. The reply then continues
@@ -847,7 +888,9 @@ the classifier's `parts`; each part is then settled by the testing pack's patter
 | `test_one_part_fails_other_is_answered` | `slow 5` and `echo hello`: statuses `failed` (`tool.timeout`), `answered`; request `completed` |
 | `test_part_needing_input_is_asked_and_continued` | Part 2 `needs_input`; the pending clarification is part 2's; the reply completes it as a single request |
 | `test_ambiguous_intent_part_is_shown_but_not_stored` | No pending clarification; the reply is classified afresh |
-| `test_dependent_part_wording_is_offered` | Text contains the `compound.deferred.depends_on_previous` sentence with the part's wording |
+| `test_dependent_part_wording_is_offered` | Text contains the `compound.deferred.depends_on_previous` sentence with the part's wording, and the stored assistant message has that wording, folded, in `content_meta.offered` |
+| `test_deferred_part_sent_back_is_a_proposal` | The deferred part's text as the next message → `requests.origin` is `proposal`, reason code `offered_wording` (the rule is WP-2.4's; this test closes the loop) |
+| `test_each_part_gets_its_own_message` | Two parts routed to `testing.question.run` (WP-3.3; retrieval itself arrives in WP-6.2), whose tool records what it received: each call's `question` is its own part's text, neither is the whole message |
 | `test_plan_only_returns_compound_plan_and_runs_nothing` | |
 | `test_budget_is_shared_across_parts` | A per-request tool-call limit of 1 → the second part is `failed` with `budget.exhausted`; the first is `answered`; the request is `completed` |
 | `test_message_without_parts_is_unchanged` | A single request behaves exactly as before this work package |

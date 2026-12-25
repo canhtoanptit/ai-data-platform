@@ -119,7 +119,7 @@ spec:
 `dataProtection.identifiers` tells the platform what it cannot know by itself: the shapes of this domain's
 identifiers — an account number, a case reference, a national identity number. For every tenant that enables
 the pack they are redacted from logs, audit details and traces like any other personal data (04 §9.2), and in
-a result's text they are kept only when the run actually read them (02 §20.5). At most 20; rule S30 checks
+a result's text they are kept only when the run actually read them (02 §20.5). At most 20; rule SF30 checks
 each. The list is written with the data protection owner, whose name goes in `owner`.
 
 Rules: `metadata.id` equals the directory name and, when set, `pythonPackage`. Every permission used by any
@@ -176,8 +176,8 @@ spec:
     sideEffect: false
     reversible: true
     idempotent: true
-    externalCommunication: false      # true when the tool can reach a host outside the enterprise (rule S27)
-    boundedOutput: false              # true: the output can only choose among listed values (§7, rule S29)
+    externalCommunication: false      # true when the tool can reach a host outside the enterprise (rule SF27)
+    boundedOutput: false              # true: the output can only choose among listed values (§7, rule SF29)
     undoes: []                        # capability ids this one reverses, when it is used as a compensation (§7)
   approval:
     mode: policy                      # none | policy | always
@@ -206,7 +206,7 @@ spec:
 | `executionType` | `implementation` | Notes |
 |---|---|---|
 | `tool` | `toolRef: <tool id>@<major>` | The tool's schemas must be compatible with the capability's (§12, rule C4). For a `semantic` tool (§5) the capability omits `inputSchema` and `outputSchema`: both are fixed by the operation (02 §11.6). |
-| `retrieval` | `knowledgeSources: [<id>…]` and the optional settings below | Input schema is fixed: `{ "question": string }`. Output schema is `RagAnswer` (02 §14.3). |
+| `retrieval` | `knowledgeSources: [<id>…]` and the optional settings below | Input schema is fixed: `{ "question": string }`, and `question` is filled from the user's message without the manifest saying so (`$ctx.message`, §4.2). Output schema is `RagAnswer` (02 §14.3). |
 | `agent` | `agentRef: <agent id>@<major>` | Schemas must equal the agent's |
 | `workflow` | `workflowRef: <workflow id>@<major>` | Schemas must equal the workflow's |
 
@@ -231,8 +231,8 @@ models a deployment runs and are produced there by `aep knowledge calibrate` (02
 | Field | Rule |
 |---|---|
 | `risk.sideEffect: true` | Requires `tier` ≥ R2 and one of: `idempotent: true`, a `reconcile` look-up, or a compensation on every workflow step that uses it |
-| `risk.idempotent: true` on a write | The tool must say how: `idempotency.supported: true` (the system of record returns the first result for a repeated key) or `idempotency.natural: true` (the operation sets a state; repeating it changes nothing). The platform replays an unanswered call on the strength of this claim (rule S26) |
-| `risk.undoes` | The capabilities this one reverses. A workflow step may name a capability as its `compensation` only if that capability lists the step's capability here (rule S24) |
+| `risk.idempotent: true` on a write | The tool must say how: `idempotency.supported: true` (the system of record returns the first result for a repeated key) or `idempotency.natural: true` (the operation sets a state; repeating it changes nothing). The platform replays an unanswered call on the strength of this claim (rule SF26) |
+| `risk.undoes` | The capabilities this one reverses. A workflow step may name a capability as its `compensation` only if that capability lists the step's capability here (rule SF24) |
 | `risk.tier: R3` | Requires `approval.summaryTemplate` |
 | `risk.tier: R4` | Allowed in a manifest so the capability is *visible as prohibited*; it can never execute |
 | `approval.mode: always` | Approval on every call regardless of tier |
@@ -248,8 +248,9 @@ models a deployment runs and are produced there by `aep knowledge calibrate` (02
 | `executionType: workflow` | The capability's tier must be ≥ the highest tier among its steps. Approval is demanded at the side-effecting **step**, not at the workflow capability itself, because that is where the concrete payload exists. |
 | `response.mode: template` | A template file must exist for locale `en`; other locales are `<name>.<lang>.md.j2`. Every value a response template interpolates is escaped for Markdown, so text from a tool cannot become a link, an image or a heading; a value used as a link target goes through the `url` filter, and the link is kept only if its host is on the tenant's allow-list (02 §20.4). Approval, confirmation and proposal templates produce plain text: their values are cleaned, not escaped (05 §13). No filter switches either off (rule C13) |
 | `risk.externalCommunication` | Must be `true` when the capability's tool lists an egress host that is not internal to the deployment, or is an MCP tool on an outside server (02 §20.8). Reading from outside is sending to outside: the arguments are a message. Such a capability needs approval in a run that has read untrusted content, and an agent that has read untrusted content cannot call it at all |
-| `risk.boundedOutput` | `true` only with `sideEffect: false`, execution type `tool` or `agent`, and a *closed* output schema: an object with `additionalProperties: false` whose properties are booleans, enums of at most 50 values, integers whose range is at most 100, arrays of unique enum values, or such objects — no free string, no date, no other number (rule S29). Its result does not taint the run even though it read untrusted text (§7; 02 §20.7), and it is the output alone: no interpretation, no artifacts, no citations. A later step that would send the value outside the enterprise, directly or through other steps, is treated as tainted |
-| `inputDefaults` values | A literal, or one of `$ctx.locale`, `$ctx.timezone`, `$ctx.today`, `$ctx.now` |
+| `risk.boundedOutput` | `true` only with `sideEffect: false`, execution type `tool` or `agent`, and a *closed* output schema: an object with `additionalProperties: false` whose properties are booleans, enums of at most 50 values, integers whose range is at most 100, arrays of unique enum values, or such objects — no free string, no date, no other number (rule SF29). Its result does not taint the run even though it read untrusted text (§7; 02 §20.7), and it is the output alone: no interpretation, no artifacts, no citations. A later step that would send the value outside the enterprise, directly or through other steps, is treated as tainted |
+| `inputDefaults` values | A literal, or one of `$ctx.locale`, `$ctx.timezone`, `$ctx.today`, `$ctx.now`, `$ctx.message`. `$ctx.message` is the user's own message, cleaned — for a string input only. An agent capability whose input is the user's question declares `question: $ctx.message`; without it the intent has a required input nothing fills, which rule C7 rejects and which at run time would ask the user what their question is. Each `$ctx.…` value is resolved once per task and kept (05 §7), so a write that waits overnight for its approver still runs with the day it was asked on |
+| `response.mode: passthrough` | The output is the reply's `data`. If the output schema has a top-level string `answer`, that is the reply's text: it is shown through the output guards like any text a model wrote, and `response.numericGrounding: true` checks its numbers against the cited results (05 §13) |
 | `planning.freeTextInputs` | Names of string inputs a model-written plan may fill with its own words — a question for a document capability or an agent. Every other literal in such a plan must be traceable to the request (02 §9.3 check 15). Each named input must be a top-level string property with `maxLength` ≤ 500 (rule C11). A `retrieval` capability's `question` is free text without being listed. Leave it empty for identifiers, dates, names and amounts. |
 | `data.redact*Fields` | Dotted paths into the input or output; applied before anything is stored or logged |
 
@@ -352,8 +353,11 @@ spec:
   timeoutSeconds: 10
   retryPolicy: transient-only
   rateLimit: { perTenantPerMinute: 120 }       # a side-effecting tool may add perSubjectPerHour: <1–10000>
-  idempotency: { supported: false }   # supported: true — keyHeader (default Idempotency-Key); the system of
-                                      # record must return the first result for a repeated key.
+  idempotency: { supported: false }   # supported: true — keyHeader (default Idempotency-Key) or keyField (a
+                                      # body property); the system of record must return the first result
+                                      # for a repeated key. With supported: false a keyHeader or keyField
+                                      # may still be named: the key is then sent as a reference the system
+                                      # stores and does not honour — what a `reconcile` look-up searches by.
                                       # natural: true — repeating the call with the same arguments changes
                                       # nothing more (it sets a state). A write that is `idempotent` is one
                                       # or the other.
@@ -361,7 +365,12 @@ spec:
     identity: connector.weather       # becomes a row in control.agent_identities
     auth:
       mode: none                      # none | api_key | oauth_client_credentials | transaction_token | token_exchange
-      # sharedAccessBasis: "text"     # required with api_key and oauth_client_credentials (rule S31): what this
+      # groups:                       # with transaction_token: what the downstream's access rules key on,
+      #   match: first                # derived from this pack's permissions (02 §18). first = the first
+      #   from:                       # entry whose permission the caller holds; all = every such entry
+      #     - { group: collections_manager, permission: collections.pii.read_all }
+      #     - { group: collections_analyst, permission: collections.metrics.read }
+      # sharedAccessBasis: "text"     # required with api_key and oauth_client_credentials (rule SF31): what this
                                       # credential can read or change in the target system, and why every
                                       # holder of the calling capability's permission may have that
     egress:
@@ -403,7 +412,7 @@ implementation:
 ```
 
 A `semantic` tool omits `inputSchema` and `outputSchema`, must use `connector.auth.mode: transaction_token`
-with the model's audience, and lists exactly the model's host under `egress.allowedHosts` (rule S16). A model
+with the model's audience, and lists exactly the model's host under `egress.allowedHosts` (rule SF16). A model
 normally has three tools — one per operation — each behind its own capability, so policy, audit and rate limits
 see listing values and running a query as different actions.
 
@@ -628,7 +637,7 @@ approved by a person, who sees the value.
 1. Steps that read and validate, so that everything is known before anything changes.
 2. The side-effecting step, with the state it relied on among its arguments and its evidence declared. The
    requester's confirmation and the approval both happen here, on the resolved payload.
-3. Its `compensation`. An undo runs without a new confirmation or approval, so it is held to rule S24: the
+3. Its `compensation`. An undo runs without a new confirmation or approval, so it is held to rule SF24: the
    compensation capability declares, under `risk.undoes`, the capability it reverses; it is not of a higher
    tier; and its `input` uses only literals, workflow inputs and the output of the step it undoes. Step ids
    beginning `undo_` are reserved for the tasks the platform creates from these declarations.
@@ -845,7 +854,7 @@ Full-time employees receive 15 days of paid annual leave per calendar year. …
 | `parser` | `markdown` reads `text/markdown` and `text/plain`. `docling` also reads PDF, DOCX, PPTX and HTML; it needs the platform's `docling` extra and is allowed only with `loader.type: push`. |
 | `chunking.contextualize` | `true` generates a short context per chunk with a model at ingestion (05 §10.2). Costs one small call per chunk; turn it on when the retrieval suite shows chunks being missed, not by default. |
 | `contact` | Whom to ask when the assistant finds nothing — a team or a channel, never a secret or a personal phone number |
-| `trusted`, `trustBasis` | `trusted: true` says that text in this source was reviewed by someone answerable for it. Two things then change: a chunk that screening flags is still served, and reading the source does not taint a run (02 §20.7) — so an agent that read only this source can still propose an action that needs no second person. `trustBasis` (20–300 characters, rule S28) states who may publish and who reviews; it is shown by `aep knowledge check` and read at security review. A wiki anyone can edit, a ticket queue, a mailbox and anything fetched from the web are not trusted, whatever their classification. For a source loaded from the pack's own files (`local_files`) the declaration is enough: the content is part of the signed release. For any other loader it takes effect only in a tenant that lists the source in `guards.trusted_sources` — who can publish to a tenant's system is that tenant's fact, not the pack's. A tenant may also set `guards.strict_sources` and ignore every declaration |
+| `trusted`, `trustBasis` | `trusted: true` says that text in this source was reviewed by someone answerable for it. Two things then change: a chunk that screening flags is still served, and reading the source does not taint a run (02 §20.7) — so an agent that read only this source can still propose an action that needs no second person. `trustBasis` (20–300 characters, rule SF28) states who may publish and who reviews; it is shown by `aep knowledge check` and read at security review. A wiki anyone can edit, a ticket queue, a mailbox and anything fetched from the web are not trusted, whatever their classification. For a source loaded from the pack's own files (`local_files`) the declaration is enough: the content is part of the signed release. For any other loader it takes effect only in a tenant that lists the source in `guards.trusted_sources` — who can publish to a tenant's system is that tenant's fact, not the pack's. A tenant may also set `guards.strict_sources` and ignore every declaration |
 | `defaultAcl`, `documentAcl` | `local_files` only. An ACL that resolves to empty fails ingestion for that document. |
 | `aclSync` | `push` only, and required there — below |
 | `kind: approved_answer` | An answer a named person has verified, for a question the documents answer badly or in too many places. One chunk, matched on its `questions` as well as its text, cited like any passage and shown as approved. It expires: without `validUntil` it does not ingest, and after it, it is not retrieved. |
@@ -947,6 +956,8 @@ spec:
     view: collections                 # exactly one view — the governed facade, never a raw cube
     audience: cube                    # audience of the caller's transaction token
   classification: confidential        # the most sensitive data this model can return
+  callerAttributes: [team]            # attributes of the caller that `describe` reports as `caller` (02 §11.6),
+                                      # so "my team" is a known value and not a guess. Only what is listed.
   measures:
     - { name: case_count, additive: true, synonyms: [number of cases, volume] }
     - { name: total_delinquent_amount, additive: true, synonyms: [overdue amount, arrears] }
@@ -981,8 +992,9 @@ spec:
 | `additive` | `true` for a measure that may be summed across rows (counts, amounts). Required for `share_of_total`. Rates and averages are not additive. |
 | `values` | How a string dimension's values are found. `enumerate`: few and stable (a status, a team, a bucket) — the platform lists them and checks every filter against the list. `search`: many or changing (a customer, a product) — found by a search, as the caller. `none`: never listed and never checked (free text). Default `search`. |
 | `valueAliases` | For an `enumerate` dimension: wording that should resolve to a stored value. The key is the stored value exactly. |
-| `untrusted` | `true` for text written by people outside the organisation (a customer's name, a note). Such a dimension may not be `enumerate`, and the model's `values` and `query` tools must declare `outputTrust: untrusted` (rule S17). |
-| `visibleTo` | Roles for which the member is described to the model. Presentation only — it stops the assistant proposing members a caller's data policy would refuse. The semantic layer still enforces. |
+| `untrusted` | `true` for text written by people outside the organisation (a customer's name, a note). Such a dimension may not be `enumerate`, and the model's `values` and `query` tools must declare `outputTrust: untrusted` (rule SF17). |
+| `visibleTo` | The groups for which the member is described to the model — checked against the `groups` the caller's transaction token for this model carries (02 §18), which are this pack's own names when its semantic tools declare `connector.auth.groups`, and the tenant's roles otherwise. Presentation only — it stops the assistant proposing members a caller's data policy would refuse. The semantic layer still enforces. |
+| `callerAttributes` | Names of principal attributes (at most 5) whose value for the caller is given to the agent in `describe`. An attribute is a fact about the person the tenant's directory asserted (04 §2.5); nothing else about the caller is exposed |
 | `defaults.dateRange` | Applied only when a query has no period, and always shown to the user as "(default period)". |
 | `classification` | Every `semantic` tool on the model declares a `dataClassification` at least this high. |
 
@@ -1047,8 +1059,8 @@ reference prompt and output schema to copy.
 | `approved` → `active` | `platform.registry.activate` | Signature verified (outside `dev`); every suite in the release has a passing run recorded **for this release** (`aep eval run --release <id>`) in the mode `AEP_EVAL_GATE_MODE` requires; a containment report is stored for this release with no failed check (`aep guards containment --release <id>`, 06 §8.2); no id/version collision with another pack; if the pack ships a policy file, the running policy bundle contains exactly that file (04 §4.2) |
 | `active` → `deprecated` | `platform.registry.activate` | A newer version is active, or a retirement date is set |
 | `deprecated` → `retired` | `platform.registry.activate` | No in-flight workflow pins the version (or `force` with a comment) |
-| `active`/`deprecated` → `suspended` | `platform.killswitch` | Reason required |
-| `suspended` → `active` | `platform.registry.activate`, **not the person who suspended** | Comment required |
+| `active`/`deprecated` → `suspended` | `platform.killswitch` | Reason required. The emergency stop may suspend one item — a capability, agent or tool — and not its whole release (02 §6); that item then differs from its release until the stop is lifted |
+| `suspended` → `active` | `platform.registry.activate`, **not the person who suspended** | Comment required. For a release: the transition endpoint. For one item that was stopped on its own: `POST /v1/admin/kill-switch/lift`, which returns it to the status its release has |
 
 Activating a release sets the previous active version of each of its items to `deprecated` in the same
 transaction and bumps `control.registry_revision`. Every transition writes `control.registry_transitions` and
@@ -1096,7 +1108,7 @@ kept out that nobody has decided on; and the containment report for the release 
 no failed check. For who the pack lets do what: every permission the platform reports as sensitive, and every
 default binding that grants one — to which role, and whether that role is as narrow as the permission needs;
 and every tool that acts with a credential of its own, with its `sharedAccessBasis` read and accepted by the
-owner of the system it reaches (rule S31).
+owner of the system it reaches (rule SF31).
 
 ---
 
@@ -1171,7 +1183,7 @@ Rules for tool authors:
    success, returning the original result. `ctx.http` adds the header itself when the manifest declares
    `idempotency.supported`. Declare a write idempotent only if a repeat is truly harmless — the upstream
    replays by key, or the call sets a state — because the platform will repeat an unanswered call on that
-   declaration (rule S26).
+   declaration (rule SF26).
 7. **Report success only from the system of record's response.** If the upstream answer is ambiguous, raise
    `ToolError("tool.outcome_unknown")` — never `tool.business_rule` or a guess. `ctx.http` raises it for you
    when a request was sent and not answered; the platform then replays, looks the action up or stops, and never
@@ -1240,7 +1252,7 @@ failure, each with a rule id, a file and a JSON path.
 | C4 | Capability → tool: every required tool input is satisfiable from the capability input schema; the tool output satisfies the capability output schema |
 | C5 | Capability → agent / workflow: schemas are equal |
 | C6 | Workflow: step ids unique, none beginning `undo_`; references resolve to declared inputs or earlier steps' output schemas; the step graph is acyclic; `output` references resolve |
-| C7 | Intent with `strategy: single`: every `mapsTo` names a property of the primary capability's input schema; every required capability input is covered by an entity, a schema default or an `inputDefaults` entry — or is marked askable by an entity `prompt`; an entity with `many: true` maps to a property of type `array`. With `strategy: plan`, `mapsTo` is not used |
+| C7 | Intent with `strategy: single`: every `mapsTo` names a property of the primary capability's input schema; every required capability input is covered by an entity, a schema default or an `inputDefaults` entry — a retrieval capability's `question` is covered without one (§4.1) — or is marked askable by an entity `prompt`; an entity with `many: true` maps to a property of type `array`. With `strategy: plan`, `mapsTo` is not used |
 | C8 | Templates: each response and approval template renders against an example generated from the schema, in a sandboxed environment |
 | C9 | Agent `context`: at most two entries; each names a capability in `allowedCapabilities`; each argument is a literal or `$input.<property>` naming a property of the agent's input schema; together they satisfy the capability's required inputs |
 | C10 | Intent `planExamples` (only with `strategy: plan`; at most 3): each file parses; its `tasks` use only the intent's `capabilities`; and it passes the plan checks of 02 §9.3 that need no caller and no tenant — 1–3, the type part of 4, 6–15 — as a `planner` plan, with capabilities resolved from the pack being validated and its declared dependencies, and the example's `entities` and `request` as grounding |
@@ -1248,41 +1260,42 @@ failure, each with a rule id, a file and a JSON path.
 | C12 | Workflow step `approvalEvidence`: only on a step whose capability has `sideEffect: true`; at most 8 entries; each `label` at most 60 characters; each `ref` resolves to a scalar, or an array of scalars, in the output schema of a step this one depends on |
 | C13 | Templates: none uses the `safe` filter, `Markup`, an `autoescape` block or a `filter` block. An interpolation that begins a link destination — directly after `](`, after a reference definition's `]:`, or after `<` in an autolink — uses the `url` filter. A value interpolated anywhere else, including the middle of a literal URL, is escaped like any other, and the link rule of 02 §20.4 decides at run time |
 
-**Safety**
+**Safety** — ids `SF1`…`SF31`. (They are not written `S<n>`: `S01`…`S80` are the security scenarios of
+04 §12, which are tests, not rules.)
 
 | Id | Rule |
 |---|---|
-| S1 | `sideEffect: true` ⇒ tier ≥ R2 and (`idempotent: true`, or `reconcile` declared, or compensated wherever used) |
-| S2 | Tier R3 ⇒ `approval.summaryTemplate` present |
-| S3 | A capability's tier ≥ its tool's `riskTier`; a workflow capability's tier ≥ the maximum of its steps |
-| S4 | Agent `allowedCapabilities`: no side effects, tier ≤ R1, not `agent` or `workflow` type |
-| S5 | Agent and capability limits within platform maxima; an agent's `allowedCapabilities` has at most 12 entries; `longTermMemory` false |
-| S6 | No tool input schema has a property whose name or description indicates free-form `sql`, `query_string`, `command`, `script`, `code`, or an unconstrained `url` (a `format: uri` property must carry an `enum` or a `pattern` anchored to a host) |
-| S7 | HTTP tools: the URL host is literal; no argument placeholder appears in the scheme, host or port |
-| S8 | `egress.allowedHosts` contains no wildcard-only entry and no IP literal in a private range unless the pack is `trusted_in_process`; a tool using `auth.mode: transaction_token` lists only first-party hosts (`AEP_FIRST_PARTY_HOSTS`) |
-| S9 | Policy file: package is `aep.packs.<pack id>`; defines only `deny` and `require_approval`; uses no network, runtime or crypto built-ins; `opa test` passes |
-| S10 | Knowledge source with `loader.type: local_files`: `defaultAcl` non-empty; `classification` set; no `aclSync`; `parser` is `markdown` |
-| S11 | Intent patterns and entity `mentionPatterns` compile and pass the backtracking check (no nested quantifiers over overlapping classes); at most 20 patterns per intent and 5 per entity type; every `mentionPatterns` entry has a named group `value`; an intent has at least one pattern or one example |
-| S12 | No manifest, prompt, template or fixture contains a string matching a secret pattern |
-| S13 | Pack Python imports nothing from `aep` except `aep.sdk`, and none of `httpx`, `requests`, `urllib`, `socket`, `subprocess`, `os.system`, `eval`, `exec` |
-| S14 | An `EvaluationSuite` of type `retrieval` has at least one case with `forbidden_documents`; a pack with any routable capability has at least one `routing` suite |
-| S15 | A `lookup` entity type names a capability that resolves (R1), is not side-effecting, has tier R0 or R1 and execution type `tool`; `queryArgument` is a string property of its input schema; `resultsPath` resolves to an array in its output schema whose items declare `valueField` and `labelField`; `maxOptions` is between 2 and 10 |
-| S16 | A `semantic` tool: `modelRef` resolves (R1); `operation` is one of the three; it declares no schemas; `sideEffect` is false and `riskTier` is R0 or R1; `connector.auth.mode` is `transaction_token` with exactly the model's `audience` — a shared service credential is rejected, because the semantic layer must see the caller; `egress.allowedHosts` is exactly the host of the model's `baseUrl`; `dataClassification` is at least the model's `classification` |
-| S17 | A `SemanticModel`: `provider` is known; `baseUrl` has a literal first-party host; member names are unique and at most 60; `defaults.timeDimension`, every `valueAliases` owner and every member in a verified query is declared; `valueAliases` only on an `enumerate` dimension; an `untrusted` dimension is not `enumerate`, and when the model has one, its `values` and `query` tools declare `outputTrust: untrusted`; limits within the platform maxima; each verified query validates against the query input schema, has an id unique in the model, at least one question, `verifiedBy` and `verifiedAt`, and `parameters` naming only `date_range`, `compare_date_range` or a declared dimension; no two verified queries share a folded question; at most 100 verified queries |
-| S18 | Knowledge source with `loader.type: push`: `aclSync` present with `maxAgeHours` between 1 and 168; no `defaultAcl` or `documentAcl`; every `principalMap.to` is a `role:` or `group:` principal and no `from` repeats; `classification` set. Any knowledge source: a `confidential` or `restricted` classification never appears with a `tenant:` principal in `defaultAcl` or a `documentAcl` rule; `contact` is at most 120 characters (it is shown to users, and S12 applies to it as to any manifest string); `parser: docling` only with `loader.type: push` |
-| S19 | Intent with `strategy: plan`: `capabilities` has 2 to 12 entries; each is `sideEffect: false`, tier R0 or R1, and not of type `workflow`. `planExamples` only with `strategy: plan` |
-| S20 | A capability with `sideEffect: true` and tier R3 declares `risk.idempotent: true` or `reconcile`. An action that can neither be repeated safely nor looked up cannot be high-impact |
-| S21 | `confirmation.mode: never` only on a capability with tier R2 and `risk.reversible: true` |
-| S22 | `approval.routes`: at most 8; every `when` condition names a path that resolves in the input schema and a known `op`; the last route has no `when` and no earlier one lacks it; `minApprovals` 1–3; every principal in `approverPrincipals` and `escalation.principals` starts `role:`, `group:` or `user:`; `escalation.afterSeconds` between 300 and the approval's expiry. `approval.acknowledgements`: at most 5, each at most 200 characters |
-| S23 | `reconcile`: the capability resolves (R1), has execution type `tool`, no side effect and tier R0 or R1; its output schema has a boolean `found` and an `output` whose schema equals this capability's output schema or `null`; every `input` value is a literal, `$ctx.idempotency_key`, or `$args.<path>` resolving in this capability's input schema; together they satisfy the lookup's required inputs |
-| S24 | Workflow step `compensation`: the compensation capability lists the step's capability under `risk.undoes`; its tier is not higher than the step capability's; every reference in its `input` is to the workflow's input or to the output of the step it compensates |
-| S25 | Agent `mayPropose`: at most 5 entries; each resolves (R1), is routable, is not of type `agent`, has tier ≤ R3 and declares `proposal.summaryTemplate`; none also appears in `allowedCapabilities` |
-| S26 | A capability with `sideEffect: true` and `risk.idempotent: true`: its tool declares `idempotent: true` and exactly one of `idempotency.supported: true` and `idempotency.natural: true` |
-| S27 | A capability whose tool is external — `is_external` (02 §20.8) over its `egress.allowedHosts`, or over the host of its MCP server — declares `risk.externalCommunication: true`. The validator is given the deployment's internal hosts as a parameter; the rule is checked at validation with the author's list and again when the release is installed, with that deployment's |
-| S28 | A knowledge source with `trusted: true` has a `trustBasis` of 20 to 300 characters. The report notes, for each such source whose loader is not `local_files`, that the declaration takes effect only in a tenant that lists the source in `guards.trusted_sources` (02 §20.7) |
-| S29 | `risk.boundedOutput: true` only on a capability with `sideEffect: false` and execution type `tool` or `agent`, whose output schema is closed. Closed is defined by what is allowed, and everything else is refused: the root is `type: object` with `properties` and `additionalProperties: false`; each property is `type: boolean`; or has an `enum` of at most 50 scalar values or a `const`; or is `type: integer` with `minimum` and `maximum` and `maximum − minimum ≤ 100`; or is `type: array` with `uniqueItems: true` and `items` that is such an enum; or is another such object. Any other type (`string` without `enum`, `number`, `null`), any `format`, and any of `$ref`, `oneOf`, `anyOf`, `allOf`, `not`, `if`, `patternProperties`, a list of types, or an empty schema makes it not closed. For an agent, `cited_calls` is not judged: the runtime removes it from a bounded result |
-| S30 | `dataProtection.identifiers`: at most 20; ids unique and matching `^[a-z][a-z0-9_]*$`; each `pattern` compiles, passes the backtracking check of S11, has a minimum match width of at least 6 (as the regular-expression parser reports it), and matches each of its 1 to 5 `examples` in full; `label` and `owner` present. In text the pattern is searched for between word boundaries |
-| S31 | A tool whose `connector.auth.mode` is `api_key` or `oauth_client_credentials` has a `sharedAccessBasis` of 20 to 300 characters; a tool with any other mode has none. The report lists every such tool with its basis and the capabilities over it, for the reviewer |
+| SF1 | `sideEffect: true` ⇒ tier ≥ R2 and (`idempotent: true`, or `reconcile` declared, or compensated wherever used) |
+| SF2 | Tier R3 ⇒ `approval.summaryTemplate` present |
+| SF3 | A capability's tier ≥ its tool's `riskTier`; a workflow capability's tier ≥ the maximum of its steps |
+| SF4 | Agent `allowedCapabilities`: no side effects, tier ≤ R1, not `agent` or `workflow` type |
+| SF5 | Agent and capability limits within platform maxima; an agent's `allowedCapabilities` has at most 12 entries; `longTermMemory` false |
+| SF6 | No tool input schema has a property whose name or description indicates free-form `sql`, `query_string`, `command`, `script`, `code`, or an unconstrained `url` (a `format: uri` property must carry an `enum` or a `pattern` anchored to a host) |
+| SF7 | HTTP tools: the URL host is literal; no argument placeholder appears in the scheme, host or port |
+| SF8 | `egress.allowedHosts` contains no wildcard-only entry and no IP literal in a private range unless the pack is `trusted_in_process`; a tool using `auth.mode: transaction_token` lists only first-party hosts (`AEP_FIRST_PARTY_HOSTS`) |
+| SF9 | Policy file: package is `aep.packs.<pack id>`; defines only `deny` and `require_approval`; uses no network, runtime or crypto built-ins; `opa test` passes |
+| SF10 | Knowledge source with `loader.type: local_files`: `defaultAcl` non-empty; `classification` set; no `aclSync`; `parser` is `markdown` |
+| SF11 | Intent patterns and entity `mentionPatterns` compile and pass the backtracking check (no nested quantifiers over overlapping classes); at most 20 patterns per intent and 5 per entity type; every `mentionPatterns` entry has a named group `value`; an intent has at least one pattern or one example |
+| SF12 | No manifest, prompt, template or fixture contains a string matching a secret pattern |
+| SF13 | Pack Python imports nothing from `aep` except `aep.sdk`, and none of `httpx`, `requests`, `urllib`, `socket`, `subprocess`, `os.system`, `eval`, `exec` |
+| SF14 | An `EvaluationSuite` of type `retrieval` has at least one case with `forbidden_documents`; a pack with any routable capability has at least one `routing` suite |
+| SF15 | A `lookup` entity type names a capability that resolves (R1), is not side-effecting, has tier R0 or R1 and execution type `tool`; `queryArgument` is a string property of its input schema; `resultsPath` resolves to an array in its output schema whose items declare `valueField` and `labelField`; `maxOptions` is between 2 and 10 |
+| SF16 | A `semantic` tool: `modelRef` resolves (R1); `operation` is one of the three; it declares no schemas; `sideEffect` is false and `riskTier` is R0 or R1; `connector.auth.mode` is `transaction_token` with exactly the model's `audience` — a shared service credential is rejected, because the semantic layer must see the caller; `egress.allowedHosts` is exactly the host of the model's `baseUrl`; `dataClassification` is at least the model's `classification`. `connector.auth.groups` is accepted only with `transaction_token`; the tools of one model declare the same `groups` (all, or none), since what `describe` shows must be what `query` will be allowed; and when they declare it, every name in the model's `visibleTo` lists is one of its groups |
+| SF17 | A `SemanticModel`: `provider` is known; `baseUrl` has a literal first-party host; member names are unique and at most 60; `defaults.timeDimension`, every `valueAliases` owner and every member in a verified query is declared; `valueAliases` only on an `enumerate` dimension; an `untrusted` dimension is not `enumerate`, and when the model has one, its `values` and `query` tools declare `outputTrust: untrusted`; limits within the platform maxima; each verified query validates against the query input schema, has an id unique in the model, at least one question, `verifiedBy` and `verifiedAt`, and `parameters` naming only `date_range`, `compare_date_range` or a declared dimension; no two verified queries share a folded question; at most 100 verified queries |
+| SF18 | Knowledge source with `loader.type: push`: `aclSync` present with `maxAgeHours` between 1 and 168; no `defaultAcl` or `documentAcl`; every `principalMap.to` is a `role:` or `group:` principal and no `from` repeats; `classification` set. Any knowledge source: a `confidential` or `restricted` classification never appears with a `tenant:` principal in `defaultAcl` or a `documentAcl` rule; `contact` is at most 120 characters (it is shown to users, and SF12 applies to it as to any manifest string); `parser: docling` only with `loader.type: push` |
+| SF19 | Intent with `strategy: plan`: `capabilities` has 2 to 12 entries; each is `sideEffect: false`, tier R0 or R1, and not of type `workflow`. `planExamples` only with `strategy: plan` |
+| SF20 | A capability with `sideEffect: true` and tier R3 declares `risk.idempotent: true` or `reconcile`. An action that can neither be repeated safely nor looked up cannot be high-impact |
+| SF21 | `confirmation.mode: never` only on a capability with tier R2 and `risk.reversible: true` |
+| SF22 | `approval.routes`: at most 8; every `when` condition names a path that resolves in the input schema and a known `op`; the last route has no `when` and no earlier one lacks it; `minApprovals` 1–3; every principal in `approverPrincipals` and `escalation.principals` starts `role:`, `group:` or `user:`; `escalation.afterSeconds` between 300 and the approval's expiry. `approval.acknowledgements`: at most 5, each at most 200 characters |
+| SF23 | `reconcile`: the capability resolves (R1), has execution type `tool`, no side effect and tier R0 or R1; its output schema has a boolean `found` and an `output` whose schema equals this capability's output schema or `null`; every `input` value is a literal, `$ctx.idempotency_key`, or `$args.<path>` resolving in this capability's input schema; together they satisfy the lookup's required inputs |
+| SF24 | Workflow step `compensation`: the compensation capability lists the step's capability under `risk.undoes`; its tier is not higher than the step capability's; every reference in its `input` is to the workflow's input or to the output of the step it compensates |
+| SF25 | Agent `mayPropose`: at most 5 entries; each resolves (R1), is routable, is not of type `agent`, has tier ≤ R3 and declares `proposal.summaryTemplate`; none also appears in `allowedCapabilities` |
+| SF26 | A capability with `sideEffect: true` and `risk.idempotent: true`: its tool declares `idempotent: true` and exactly one of `idempotency.supported: true` and `idempotency.natural: true` |
+| SF27 | A capability whose tool is external — `is_external` (02 §20.8) over its `egress.allowedHosts`, or over the host of its MCP server — declares `risk.externalCommunication: true`. The validator is given the deployment's internal hosts as a parameter; the rule is checked at validation with the author's list and again when the release is installed, with that deployment's |
+| SF28 | A knowledge source with `trusted: true` has a `trustBasis` of 20 to 300 characters. The report notes, for each such source whose loader is not `local_files`, that the declaration takes effect only in a tenant that lists the source in `guards.trusted_sources` (02 §20.7) |
+| SF29 | `risk.boundedOutput: true` only on a capability with `sideEffect: false` and execution type `tool` or `agent`, whose output schema is closed. Closed is defined by what is allowed, and everything else is refused: the root is `type: object` with `properties` and `additionalProperties: false`; each property is `type: boolean`; or has an `enum` of at most 50 scalar values or a `const`; or is `type: integer` with `minimum` and `maximum` and `maximum − minimum ≤ 100`; or is `type: array` with `uniqueItems: true` and `items` that is such an enum; or is another such object. Any other type (`string` without `enum`, `number`, `null`), any `format`, and any of `$ref`, `oneOf`, `anyOf`, `allOf`, `not`, `if`, `patternProperties`, a list of types, or an empty schema makes it not closed. For an agent, `cited_calls` is not judged: the runtime removes it from a bounded result |
+| SF30 | `dataProtection.identifiers`: at most 20; ids unique and matching `^[a-z][a-z0-9_]*$`; each `pattern` compiles, passes the backtracking check of SF11, has a minimum match width of at least 6 (as the regular-expression parser reports it), and matches each of its 1 to 5 `examples` in full; `label` and `owner` present. In text the pattern is searched for between word boundaries |
+| SF31 | A tool whose `connector.auth.mode` is `api_key` or `oauth_client_credentials` has a `sharedAccessBasis` of 20 to 300 characters; a tool with any other mode has none. The report lists every such tool with its basis and the capabilities over it, for the reviewer |
 
 **Coverage** — severity `warning`. These never fail validation; they are what a reviewer checks before a
 release may serve real users (§9), and what the onboarding procedures in
@@ -1305,8 +1318,8 @@ release may serve real users (§9), and what the onboarding procedures in
 | K8 | For a retrieval capability, the pack's `retrieval` suites together have fewer than 20 cases, or its `grounding` suites fewer than 12 cases, fewer than 3 cases expecting `insufficient`, or cases for only one user — too few to calibrate the relevance gate or to notice an answer that should have been declined |
 | K9 | A `local_files` knowledge source contains an approved answer whose `validUntil` is within 30 days or already past |
 | K10 | A pack with two or more routable intents whose `routing` suites together have fewer than 5 compound cases (`expected_parts`), or fewer than 5 single-request cases whose text trips the compound hint (05 §3.5) — the look-alikes that show a request is not being split by mistake |
-| K11 | An intent with `strategy: plan` that has no plan example, or for which the pack's `planner` suites have fewer than 10 cases or fewer than 2 expecting `not_possible` |
-| K12 | A capability with `sideEffect: true` and no `approval.summaryTemplate` (whoever confirms or approves sees only its title); a tier R3 capability used by a workflow step that declares no `approvalEvidence`, or that has no `approval.acknowledgements`; a tier R2 side-effecting capability with neither `risk.idempotent: true` nor `reconcile` — valid under S1 only because it is compensated, and an unanswered call to it can only be settled by a person; an idempotent side-effecting capability with `retryPolicy: none` (the platform could settle an unanswered call by replaying it and is told not to) |
+| K11 | An intent with `strategy: plan` that has no plan example, or for which the pack's `planner` suites have fewer than 10 cases or fewer than 2 expecting `not_possible`; or whose capability list includes an agent with `mayPropose` — proposals are taken only from an agent that answers a request, never from one used as a step of a plan (02 §13.7), so there they would be dropped |
+| K12 | A capability with `sideEffect: true` and no `approval.summaryTemplate` (whoever confirms or approves sees only its title); a tier R3 capability used by a workflow step that declares no `approvalEvidence`, or that has no `approval.acknowledgements`; a tier R2 side-effecting capability with neither `risk.idempotent: true` nor `reconcile` — valid under SF1 only because it is compensated, and an unanswered call to it can only be settled by a person; an idempotent side-effecting capability with `retryPolicy: none` (the platform could settle an unanswered call by replaying it and is told not to) |
 | K13 | An agent whose `allowedCapabilities` or `context` hold both a capability that can return untrusted content — a retrieval over a source that is not `trusted` or is not loaded from the pack's own files (its trust is each tenant's to grant), a tool with `outputTrust: untrusted`, any MCP tool — and a capability with `externalCommunication: true`. Its outside calls are refused once it has read (02 §20.7); split the agent, or move the outside call to a workflow step |
 | K14 | A workflow step with a side effect takes an input bound to the output of a `boundedOutput` capability. Allowed — it is the pattern for unattended work — and the reviewer records, for each such step, which values content from outside can choose and that the record acted on comes from the workflow's input |
 

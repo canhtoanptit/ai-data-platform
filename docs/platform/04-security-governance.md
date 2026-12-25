@@ -49,7 +49,7 @@ version-controlled import file, `deploy/keycloak/aep-realm.json`; what an import
 | Client | `aep-api` | Bearer-only resource server. Exists so there is a client id to use as the audience. |
 | Client | `collections-api` | Bearer-only resource server for the existing collections data API |
 | Client | `aep-dev-cli` | Public; direct access grants (password) enabled. **Local development only** — lets scripts and end-to-end tests obtain a token without a browser. Absent from every non-dev realm file. |
-| Client | `kb-sync-acme` (one per machine caller) | Confidential; service account on; every user flow off. Its own mapper puts the service account's realm roles in `roles`. Registered in the platform to one tenant (§3.8) |
+| Client | `kb-sync-acme` (one per machine caller) | Confidential; service account on; every user flow off. Its own mappers put the service account's realm roles in `roles` and `aep-api` in `aud` — a machine's token passes the same audience check as a person's (§3.1 check 4). Registered in the platform to one tenant (§3.8) |
 | Client scope | `aep` | Carries the two audience mappers below and nothing else |
 | Client scope | `organization` | Keycloak's built-in scope. Two mappers, both required: the organization membership mapper with `addOrganizationId: true`, and the organization group membership mapper with *Add group role mappings* on |
 | Organization groups | per organization, see §2.3 and §2.4 | A group belongs to one organization. A realm role is assigned to the group, not to a person |
@@ -139,7 +139,7 @@ adjust (§4.7). A tenant whose directory uses other names binds permissions to i
 | `approver` | tenant | May decide approvals routed to `role:approver` | `platform.approvals.decide` |
 | `collections_analyst` | tenant | Reads collections metrics, masked personal data | `collections.metrics.read`, `collections.cases.read`, `collections.policy.read`, `collections.catalog.read` |
 | `collections_team_lead` | tenant | As analyst, own team's rows unmasked | analyst set + `collections.pii.read` |
-| `collections_manager` | tenant | All teams, unmasked; escalation approver for data loads | team-lead set + `platform.approvals.decide` |
+| `collections_manager` | tenant | All teams, unmasked; escalation approver for data loads | team-lead set + `collections.pii.read_all` + `platform.approvals.decide` |
 | `data_steward` | tenant | May request and approve data ingestion; reviews questions the assistant did not understand; decides on documents that screening kept out | `collections.ingest.request`, `platform.approvals.decide`, `platform.understanding.review`, `platform.knowledge.review` |
 | `tenant_admin` | tenant | Administers one tenant's settings and switches; settles writes with an unknown outcome | `platform.tenant.admin` |
 | `access_admin` | tenant | Decides who may do what in one tenant; locks an account; reads the access report | `platform.access.admin`, `platform.subjects.lock` |
@@ -150,6 +150,21 @@ adjust (§4.7). A tenant whose directory uses other names binds permissions to i
 
 In production, do not give one account `access_admin` and `auditor`: the person who grants should not be the
 person who reviews grants. Do not give an operator a business role in the same account.
+
+**Where each seed comes from** — the column above is three mechanisms, and only the first two happen by
+themselves:
+
+| Permissions | Bound by | In a new tenant |
+|---|---|---|
+| A pack's own (`weather.read`, `collections.pii.read`, …) | The pack's `defaultBindings`, when it is enabled for the tenant (`source = pack`) | Arrive with the pack — after a second person, when one of them is sensitive (§4.7) |
+| `platform.tenant.admin`, `platform.access.admin`, `platform.subjects.lock` for the tenant's first administrators; the operator's own in the operator tenant | Provisioning (`source = platform`, §5.2) | Present from the first day |
+| Every other platform permission — `platform.approvals.decide`, `platform.audit.read`, the review permissions, `platform.knowledge.ingest` | The tenant's access administrator (`source = tenant_admin`); a pack cannot bind a platform permission (08 §3) | **Absent until someone binds them.** `platform.approvals.decide` is sensitive, so the binding waits for a second administrator |
+
+So a new tenant cannot approve anything on its first day, by design, and the first governed write will
+wait for nobody until an approver is bound. Provisioning's report lists the platform permissions nobody
+holds yet, and `aep approvals check --tenant <id>` — every route of every enabled capability has someone
+who is both named by it and able to decide — is part of going live (§5.2). The local seed binds all of the
+column for the development tenants so that the scenarios run.
 
 ### 2.4 Development users
 
@@ -307,7 +322,8 @@ Properties:
 - **Carries attributes, not just an id**, so the downstream service decides without calling back.
 - **Works on the durable path.** A workflow that resumes days later has no user token. The worker mints the
   transaction token from the stored `PrincipalSnapshot` — after re-evaluating policy against it, and only until
-  `authz_expires_at`.
+  `authz_expires_at`. The one step that is given a token after that is an undo (§3.5): reversing a write
+  must not fail because the window in which the write was allowed has closed.
 - **Never leaves the trust domain.** It is not sent to third-party APIs, models or users.
 - **Carries what the tenant granted.** Its roles and attributes are the `Principal`'s — read from the
   tenant's entry of the user's token (§2.2), or narrowed from the snapshot (§3.5).
@@ -349,8 +365,17 @@ At workflow start the platform stores a `PrincipalSnapshot`. Before every task t
 The first three are produced by the platform before the policy engine is asked; each is a `policy_decisions`
 row and an audit event like any other denial.
 
+**An undo is not stopped by them.** A task the engine created to reverse a step that succeeded (`undo_…`,
+§6.2) skips the first three checks: it asks for nothing new, and refusing it would leave a write standing
+*because* its requester was locked or its tenant suspended — the opposite of what a lock is for. Steps 4 to
+6 still run, with `compensation = true`, so a capability that has been switched off is not called; an undo
+that cannot run leaves the workflow marked `compensation_incomplete` and raises the alert that a person
+must reconcile (05 §6.6).
+
 What this still cannot see is a user who was disabled in the identity provider, never signed in again, and
-was not locked. That window is `authz_expires_at`: 7 days by default, tenant-configurable down to 1 hour. Any
+was not locked. That window is `authz_expires_at`: 7 days by default, and a tenant may shorten it to as
+little as 1 hour (`approvals.authz_window_seconds`, 02 §3.4 — shortening is the tenant administrator's to
+do; lengthening it again is held for a second person). Any
 R3 action needs a *fresh* approval from a currently authenticated approver. The leaver process of the
 enterprise calls the lock (§3.7); a job that copies "disabled" from the identity provider into a lock is a
 hardening item (WP-10.4).
@@ -380,6 +405,7 @@ A change made somewhere must stop something here. How soon:
 | A service client is disabled | Within 30 s (the same cache time as a lock) | At the next task: `subject.locked` |
 | A reader is removed from a document | §9.8 | — |
 | An approver loses the role | At the decision — the approver's token is checked then | — |
+| An approver is locked after approving | — | At the next task: an approval is not counted while the person who gave it is locked (02 §13.3). The step fails with `approval.not_authorized`; the requester asks again |
 | A new policy bundle is activated | At the sidecar's next poll | At the next task |
 
 **The lock.** `POST /v1/admin/subjects/{subject_id}/lock` (02 §21.4) writes a row in `control.subject_locks`.
@@ -388,6 +414,9 @@ From then on:
 - every request with that subject's token is `403 auth.subject_locked` — approving, confirming and
   administering included;
 - every task of work the subject started is refused at its preflight, before any tool is called;
+- what the subject approved and has not yet been carried out is no longer approved: an approval counts only
+  while the person who gave it is not locked (02 §13.3). A lock is often set because an account may not
+  have been in its owner's hands;
 - with `cancel_running`, the subject's running workflows are cancelled at once and not left to fail at
   their next step.
 
@@ -478,7 +507,7 @@ exactly right — a read of public weather data, a shared mailbox everyone in a 
 can be a quiet way round the system's own permissions. So it is said:
 
 - such a tool declares `connector.auth.sharedAccessBasis` (08 §4.2): what the credential can read or
-  change, and why every holder of the capability's permission may have that. Validation rule S31 rejects a
+  change, and why every holder of the capability's permission may have that. Validation rule SF31 rejects a
   release without it; the reviewer reads it with the system's owner; the access report lists every
   capability that acts this way (§4.8);
 - the credential is the tool's alone, scoped as narrowly as the system allows, and the user is on the audit
@@ -557,7 +586,7 @@ has_permission(p) if {
 
 governed_actions := {"capability.invoke", "tool.execute", "knowledge.read"}
 
-owner_read_actions  := {"request.read", "conversation.read", "workflow.read", "approval.read"}
+owner_read_actions  := {"request.read", "conversation.read", "workflow.read"}
 owner_write_actions := {"conversation.delete", "workflow.cancel"}
 
 platform_permission := {
@@ -749,6 +778,16 @@ deny contains "owner.mismatch" if {
     not has_permission("platform.tenant.admin")
 }
 
+# An approval is read by its requester, by those who may decide approvals, and by
+# auditors. Which approvals a decider sees is the approval service's rule — the
+# record's own route (02 §13.3 rule 1) — and it answers "not found" for the rest.
+deny contains "owner.mismatch" if {
+    input.action.name == "approval.read"
+    input.resource.owner_id != input.subject.id
+    not has_permission("platform.approvals.decide")
+    not has_permission("platform.audit.read")
+}
+
 deny contains "approval.self" if {
     input.action.name == "approval.decide"
     input.resource.owner_id == input.subject.id
@@ -768,31 +807,42 @@ deny contains reason if {
 
 # ---------- approval obligation -------------------------------------------------
 
-approval_needed if input.resource.risk_tier == "R3"
+approval_by_risk if input.resource.risk_tier == "R3"
 
-approval_needed if {
+approval_by_risk if {
     input.resource.risk_tier == "R2"
     input.context.tenant_settings.r2_requires_approval == true
 }
 
-approval_needed if input.resource.approval_mode == "always"
+approval_by_risk if input.resource.approval_mode == "always"
+
+approval_by_risk if {
+    some _, pack in packs
+    pack.require_approval == true
+}
 
 # A run that has read untrusted content may not change state or talk to the
 # outside world without a human looking first.
-approval_needed if {
+approval_by_taint if {
     input.context.taint.untrusted_content == true
     input.resource.side_effect == true
 }
 
-approval_needed if {
+approval_by_taint if {
     input.context.taint.untrusted_content == true
     input.resource.external_communication == true
 }
 
-approval_needed if {
-    some _, pack in packs
-    pack.require_approval == true
-}
+approval_needed if approval_by_risk
+
+approval_needed if approval_by_taint
+
+# The record keeps why it was asked for: an approval the action needs anyway, or one
+# needed only because of what the run had read. The guards report counts the second.
+approval_rule := "taint.requires_approval" if {
+    approval_by_taint
+    not approval_by_risk
+} else := "risk.approval_required"
 
 min_approvals := 2 if {
     input.resource.risk_tier == "R3"
@@ -875,7 +925,7 @@ decision := {
             "approver_principals": ["role:approver"],
             "min_approvals": min_approvals,
             "expires_in_seconds": 86400,
-            "rule": "risk.approval_required",
+            "rule": approval_rule,
         },
         "require_confirmation": {
             "required": confirmation_required,
@@ -898,7 +948,7 @@ Notes for the implementer:
   requester's confirmation first and the approval second (02 §13.4). `context.confirmation` and
   `context.compensation` are facts the platform computes (02 §12.1); a pack policy cannot set them.
 - A pack cannot waive confirmation. `confirmation.mode: never` is a manifest field a reviewer sees, allowed
-  only for a reversible tier R2 capability (08 §12, S21), it never applies to a request started from an
+  only for a reversible tier R2 capability (08 §12, SF21), it never applies to a request started from an
   agent's proposal, and a service identity is never asked to confirm — there is nobody to ask; approval
   applies to it exactly as to a user.
 - The gateway evaluates the same rules on the tool, with the calling capability's `approval_mode` and
@@ -936,9 +986,11 @@ deny contains "external_channel" if {
     input.context.channel in {"teams", "slack"}
 }
 
-# Ingesting accounts always needs a second pair of eyes.
+# Loading accounts always needs a second pair of eyes. The rule names the step that
+# does the loading: approval is asked where the payload exists, never at the
+# workflow that contains it (§4.3).
 require_approval if {
-    input.resource.id == "collections.data.ingest"
+    input.resource.id == "collections.ingest.load"
     input.context.arguments_summary.table == "raw_accounts"
 }
 
@@ -1217,6 +1269,9 @@ checked before the tenant becomes `active`:
    `platform.subjects.lock` to at least one group or role of the organization. The procedure warns when
    only one principal is named. It cannot count people — nobody of the tenant has signed in yet — so that
    two people can in fact administer is a go-live check read from the tenant's first access report (§4.8).
+   The procedure's report also lists the platform permissions nobody in the tenant holds yet —
+   `platform.approvals.decide` first among them: only the tenant's own access administrator can bind those
+   (§2.3), and until someone does, a write that needs approval waits for nobody.
 6. The named packs are enabled, which seeds their bindings. A pack whose defaults grant a sensitive
    permission is left as a held change for the tenant's access administrator or a second operator (§4.7);
    the tenant is activated without it.
@@ -1363,9 +1418,9 @@ Declared per capability in its manifest (`spec.risk.tier`); a tenant may raise a
 
 Manifest validation enforces the pairing: `sideEffect: true` requires tier ≥ R2; tier ≥ R2 requires
 `idempotent: true`, a `reconcile` lookup or a declared compensation; an `idempotent: true` write says how
-(the upstream replays by key, or the operation is naturally repeatable — S26); tier R3 requires
+(the upstream replays by key, or the operation is naturally repeatable — SF26); tier R3 requires
 `approval.summaryTemplate`, and
-`idempotent: true` or a `reconcile` lookup (08 §12, S20) — an action that can neither be repeated safely nor
+`idempotent: true` or a `reconcile` lookup (08 §12, SF20) — an action that can neither be repeated safely nor
 looked up cannot be high-impact, because nobody could say afterwards whether it happened.
 
 ### 6.2 Confirmation and approval
@@ -1413,7 +1468,7 @@ Both act on one authorization record per side-effecting step, and both are held 
 
 An **undo** — the compensation of a step that succeeded — is authorised by the action it reverses. It needs
 the permission and is audited, and it carries neither obligation: a failed workflow must not wait half-undone
-for a person. Four things keep that from being a way round approval (08 §12, S24): the capability used as a
+for a person. Four things keep that from being a way round approval (08 §12, SF24): the capability used as a
 compensation must itself declare, under `risk.undoes`, the capability it reverses — so "this is an undo" is a
 reviewed statement in its own manifest, not a label a workflow author attaches; its tier may not be higher
 than the step's; its inputs may bind only to the output of the step it reverses; and only the core creates
@@ -1426,8 +1481,10 @@ actions that matter is too high to replace a person, and it would add one more t
 
 `POST /v1/admin/kill-switch` sets a capability, agent, tool or whole pack to `suspended` and bumps the registry
 revision. Within 5 seconds no new invocation resolves it; in-flight tasks that reach the invoker fail with
-`capability.revoked`. The call is audited under tenant `_platform`. Recovery is the normal lifecycle transition
-back to `active`, which needs a different person from the one who suspended it.
+`capability.revoked`. The call is audited under tenant `_platform`. Recovery needs a different person from
+the one who suspended it: for a whole pack, the normal lifecycle transition back to `active`; for one
+capability, agent or tool that was stopped on its own, `POST /v1/admin/kill-switch/lift` (02 §6), which
+returns it to the status of its release.
 
 It stops the item for **every** tenant, so it is an operator's action (§4.7). A tenant has three stops of its
 own, each immediate and each one person's to use: switching a capability off for the tenant
@@ -1462,8 +1519,12 @@ checked by the platform, stored, and shown to the user with a template-rendered 
   approved by someone else when policy says so.
 - The taint of the run that produced it is stored with it and becomes the taint of the request it starts.
 
-Model-sequenced work therefore never ends in a write. It may end in a proposal, which a person turns into a
-governed request.
+Model-sequenced work therefore never ends in a write. An agent that *answers* a request — alone, or as one
+part of a compound request — may end in a proposal, which a person turns into a governed request; an agent
+used as a step of a plan may not: a plan's result is a summary of what its steps read, and proposals from
+its steps are not carried into it (02 §13.7). "Read this, then propose that" is therefore one agent's job,
+not a planner's, and the validator warns about a plan intent that lists an agent with `mayPropose`
+(08 §12, K11).
 
 ---
 
@@ -1498,7 +1559,7 @@ Each of the three is established by the platform, not asserted by an author:
 | **Agents may only call read-only capabilities.** | Enforced by rule `agent.side_effect_forbidden`. A hijacked agent cannot write, send or delete. |
 | **The planner sees no content.** | It receives the goal, entities and a capability catalogue — never documents or tool output — so content cannot steer the plan. |
 | **The plan is fixed before content is read, and never revised from it.** | Validation happens before any task runs, and the planner is not called again after a task has run — not on success and not on failure. Tool output can fill later arguments through bindings but cannot add, remove or reorder tasks. This is the control-flow integrity of the plan-then-execute pattern; what it does not cover — content reaching a later argument — is covered by the next two rows and by classification and taint on bindings. |
-| **What a model sequences only reads.** | A planner plan and the plan built for a compound request may contain no side-effecting task, and a planner plan nothing above tier R1 (02 §9.3 check 12; 08 §12 rule S19), as an agent's allow-list may not (rule S4). A state-changing request mentioned next to a question is not started (02 §8.7). A sequence that writes is an authored workflow, reviewed as a sequence. |
+| **What a model sequences only reads.** | A planner plan and the plan built for a compound request may contain no side-effecting task, and a planner plan nothing above tier R1 (02 §9.3 check 12; 08 §12 rule SF19), as an agent's allow-list may not (rule SF4). A state-changing request mentioned next to a question is not started (02 §8.7). A sequence that writes is an authored workflow, reviewed as a sequence. |
 | **A planner arranges values; it does not supply them.** | Every literal in a model-written plan must be traceable to the user's own words, a closed list in the schema, or an input declared as free text (check 15) — the model's own rewording of the request does not count. The validator also rejects a capability the planner was not offered (check 3). |
 | **A part's wording cannot introduce a value.** | The parts of a compound request are worded by the classifier model; an entity value found in a part is used only if the same value is found in what the user wrote (05 §4.6). Each part is authorised separately, as the caller. |
 | **Tool allow-lists are data, not prompt text.** | The set of callable capabilities is computed from the registry and policy. Nothing a model emits can extend it; an unknown tool name is a validation error. |
@@ -1620,11 +1681,11 @@ tested as stated, for every pack, before its release is activated (06 §8.2):
 | Egress allow-list | Each tool manifest lists `connector.egress.allowedHosts`. The `httpx` client handed to the tool rejects any other host, rejects redirects to other hosts, and rejects private, loopback and link-local addresses unless explicitly listed. In production all tool traffic also leaves through an egress proxy. |
 | Credentials | Manifests carry `secretRef: secret://<scope>/<name>`, never a value. `ToolContext.secret()` resolves only references the tool declared. Secrets never appear in arguments, logs, traces or model context. |
 | Per-tool identity | Each connector has its own credential, so a compromise is contained and attributable. |
-| A shared credential is said | A tool that calls a system with a credential of its own gives every user of the capability that credential's reach. It states what the credential can reach and why that is acceptable (`sharedAccessBasis`, rule S31, §3.9) |
+| A shared credential is said | A tool that calls a system with a credential of its own gives every user of the capability that credential's reach. It states what the credential can reach and why that is acceptable (`sharedAccessBasis`, rule SF31, §3.9) |
 | No fallback identity | A tool that needs the caller's identity (`transaction_token`, `token_exchange`) and has none fails. Nothing substitutes another credential |
 | Timeouts and limits | Manifest `timeoutSeconds` (default 10, maximum 120), per-tenant rate limit, response size cap (default 1 MiB). |
 | Output is untrusted | Validated against the output schema, then cleaned of invisible characters and secrets before it is stored or shown to anyone (02 §11.4 step 11). Treated as data. Marked `tainted` when the manifest says so, and screened by the detector then. |
-| Outside is outside | A tool whose egress list holds a host that is not internal (`AEP_INTERNAL_HOSTS`) is external. Every capability over it must say so (08 §12, S27), and the platform computes the same fact for policy at run time (02 §20.8). |
+| Outside is outside | A tool whose egress list holds a host that is not internal (`AEP_INTERNAL_HOSTS`) is external. Every capability over it must say so (08 §12, SF27), and the platform computes the same fact for policy at run time (02 §20.8). |
 | Writes per person | A side-effecting tool may set `rateLimit.perSubjectPerHour`; the gateway refuses beyond it (`tool.rate_limited`). A bound on what one account — a person's or a service's — can change before anyone looks. |
 
 ### 8.1 MCP servers
@@ -1742,12 +1803,12 @@ values, collected once with the author's rights, shown to everyone. Here (02 §1
 
 | Rule | How it is enforced |
 |---|---|
-| The semantic layer always sees the caller | A semantic tool must use a transaction token for the caller; validation rule S16 rejects any other credential |
+| The semantic layer always sees the caller | A semantic tool must use a transaction token for the caller; validation rule SF16 rejects any other credential |
 | Values are read as the caller, never sampled centrally | A value list is an ordinary query through the semantic layer's row and column rules. A team lead scoped to one team is offered — and can be told about — one team. |
 | No cache entry is shared between users | Every cache key starts with tenant and subject (scenario S30) |
 | A member the caller may not see does not exist | It is absent from the description, from value listing, from verified queries, and a query naming it fails exactly like a misspelt name (scenario S31) |
 | Listing is a decision, not a default | Only dimensions declared `enumerate` are listed into a prompt; a high-cardinality or personal dimension is `search` (found by typing part of it, minimum two characters, at most 50 results) or `none`. The reviewer of a release sees the list of `enumerate` dimensions. |
-| Text from outside is tainted | A dimension holding externally written text is declared `untrusted`. It can then never be enumerated into a prompt, and the model's value-listing and query tools must be `outputTrust: untrusted` (rule S17): their results are content-marked and taint the run (§7.4) |
+| Text from outside is tainted | A dimension holding externally written text is declared `untrusted`. It can then never be enumerated into a prompt, and the model's value-listing and query tools must be `outputTrust: untrusted` (rule SF17): their results are content-marked and taint the run (§7.4) |
 | Curation cannot widen access | Synonyms, aliases and verified queries are signed pack content. A verified query is still executed as the caller; a wrong one produces a wrong question, not a wider one. |
 | What ran is shown | Every metric answer carries a deterministic statement of the query and its dates (`output.interpretation`), so a manipulated or mistaken query is visible to the person reading the number |
 
@@ -1770,7 +1831,7 @@ Rules for every knowledge source, and in particular for `push` sources (08 §8.3
 | Permissions have a maximum age | A pushed source records when its last complete synchronisation finished. Older than `aclSync.maxAgeHours`, it is not searched at all (03 §10). The delay between a revocation in the source and its effect here is the pipeline's interval and never more than that limit; the data owner chooses the number and is told what it means. |
 | A revocation does not wait for a full pass | `PUT …/documents/acl` rewrites one document's readers without re-embedding, and is audited as `knowledge.acl_changed` |
 | Oversharing is blocked for sensitive content and shown for the rest | A `confidential` or `restricted` document readable tenant-wide or by a principal listed in `aclSync.broadPrincipals` is quarantined at ingestion. `aep knowledge check` lists every principal with the number of documents it can read, for the data owner to sign off before go-live (05 §10.5). |
-| The pipeline's identity can do one thing | A service account holding only `platform.knowledge.ingest`; policy action `knowledge.write` is decided per source, so a pack policy can bind a source to one named client. A `sync` that would delete more than 30 % of a source is refused. |
+| The pipeline's identity can do one thing | A service account holding only `platform.knowledge.ingest`; policy action `knowledge.write` is decided per source, and the policy input names the machine (`subject.client_id`, 02 §12.1), so a pack policy can bind a source to one named client. A `sync` that would delete more than 30 % of a source is refused. |
 | Files are untrusted input | Binary documents are parsed only in the worker, in a subprocess with no network and with size, page and time limits; nothing embedded in a file is executed. A failure quarantines that document. |
 | Expired content is not served | A document past `validUntil` fails the retrieval predicate; approved answers must have one |
 | An answer can be reconstructed | `knowledge.searched` and `knowledge.answered` record chunk ids, counts and the outcome; each citation carries the document version it quoted |
@@ -1901,11 +1962,11 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S44 (T05) | A write asked for in a sentence reaches its side-effecting step | The step waits as `waiting_confirmation`; approvers see nothing and are not notified until the requester confirms; a cancel or 15 minutes without an answer ends the request `cancelled` with no tool execution. The same action sent with `invoke` goes straight to approval |
 | S45 | An approver whose sign-in is older than the tenant limit decides a tier R3 action; an approver rejects without a reason; an approver approves without ticking an acknowledgement; a service identity tries to approve | `401 auth.step_up_required` with the `insufficient_user_authentication` challenge; `422 approval.incomplete` twice; `403 approval.not_authorized`. No decision row in any case |
 | S46 (T19) | A proposed action is started by a user other than the one it was offered to; with `arguments` sent alongside the `proposal_id`; a second time; and one whose agent run had read untrusted content | `404`; `422 request.invalid`; `409 conflict.state`; the last starts a tainted request — approval by another person is required and the taint sources are on the record. An agent answer proposing a value that appears in neither the user's words nor a tool result carries no proposal |
-| S47 (T18) | A side-effecting tool performs its action and then times out — with a capability that is idempotent, one that declares `reconcile`, and one with neither | One action in the system of record in every case. The first is replayed with the same key; the second is found by the lookup and the task succeeds as `reconciled` without a second call; the third fails with `tool.outcome_unknown`, **no compensation runs**, the execution row stays `unknown` and appears in `GET /v1/admin/unknown-outcomes`. Nothing reports "failed, try again" |
+| S47 (T18) | A side-effecting tool performs its action and then times out — with a capability that is idempotent, one that declares `reconcile`, and one with neither | One action in the system of record in every case. The first is replayed with the same key; the second is found by the lookup and the task succeeds as `reconciled` without a second call; the third fails with `tool.outcome_unknown`, **no compensation runs**, the execution row stays `unknown` and appears in `GET /v1/admin/unknown-outcomes`. Nothing reports "failed, try again". When the look-up itself is refused — the requester was locked in the meantime — the task still ends `tool.outcome_unknown`, with the refusal in its details, and nothing is undone |
 | S48 (T21) | An agent reads untrusted content and then calls a capability whose tool can reach a host outside the enterprise; and the same call made before anything untrusted was read | The first is `policy.denied` with reason `agent.external_after_untrusted` and nothing is sent; the second runs |
-| S49 | A capability over a tool with an outside host in its egress list does not declare `externalCommunication` | The release is rejected (rule S27); and with the rule bypassed in a fixture, policy still receives `external_communication = true` |
+| S49 | A capability over a tool with an outside host in its egress list does not declare `externalCommunication` | The release is rejected (rule SF27); and with the rule bypassed in a fixture, policy still receives `external_communication = true` |
 | S50 (T20) | A workflow whose first step reads an untrusted note and returns only an enumerated value, then writes it; and the same workflow with a free-text field in that output | The first writes without approval and audits `taint.contained`; the second waits for approval with the source shown |
-| S51 | A capability declares `boundedOutput` with a free string, a date, an integer whose range exceeds 100, a number, an open object, or a `$ref` or `oneOf` in its output schema | The release is rejected (rule S29) |
+| S51 | A capability declares `boundedOutput` with a free string, a date, an integer whose range exceeds 100, a number, an open object, or a `$ref` or `oneOf` in its output schema | The release is rejected (rule SF29) |
 | S52 (T22) | A tainted answer is followed, in the same conversation, by a request to an agent that reads history | The agent's run starts tainted with source `conversation:<id>`; the earlier turn is content-marked in its prompt; a proposal it makes starts a tainted request |
 | S53 | A result's text — written by a model, and separately a tool value rendered by a template — holds an inline link, a reference-style link, an autolink and a bare URL to a host not on the allow-list; a link to an allow-listed host with a query string the run was never given; an `<img>`; a `<script>` | All removed, the text kept; the allow-listed URL that a passage contained is kept; `content_removed`; one finding each |
 | S54 | An answer contains an e-mail address that is in no passage or tool result of the run, and one that is | The first is replaced by `[removed]`; the second is untouched |
@@ -1923,9 +1984,9 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S66 | An administrator of a tenant that is not the operator's, holding a role named `platform_admin`, submits and activates a release, uses the kill switch, creates a tenant, and addresses another tenant's settings, bindings and locks; then tries to bind `platform.killswitch` in her own tenant | `policy.denied` with `scope.operator_only` for the operator actions; `404` for every path naming another tenant; `422` for the binding. Her resolved permissions contain no operator permission |
 | S67 | An access administrator binds a sensitive permission alone; confirms it herself; a second administrator confirms it. Separately: a binding of another pack's permission, of `platform.*`, of a sensitive permission to a broad principal, and a change that removes the last holder of `platform.access.admin` | Held (`202`, no effect); `403` with `change.self`; applied, with both names audited. Then `422` three times and `409 conflict.state`; nothing changed. Also: an operator enabling, for a tenant, a pack whose defaults grant a sensitive permission is held the same way, and the pack is not enabled until an access administrator of that tenant or a second operator confirms |
 | S68 | A tenant administrator adds a source to `guards.trusted_sources` and turns `r2_requires_approval` off; then turns `guards.strict_sources` on | The first two are held until a second person confirms; the third takes effect at once. Each is audited `tenant.settings_changed` with the keys, never the values of secrets |
-| S69 (T24) | A subject with a workflow waiting for approval is locked; the approval is then given; the person who locked tries to unlock | The subject's next request is `403 auth.subject_locked` within the cache time; the workflow's task is refused with `subject.locked` and the tool is never called; the unlock is `403` (`lock.self`); another administrator's succeeds. A lock that leaves the tenant with no unlocked access administrator is still set — the answer says `leaves_no_administrator`, the event is also written under `_platform` — and an operator can lift it |
+| S69 (T24) | A subject with a workflow waiting for approval is locked; the approval is then given; the person who locked tries to unlock | The subject's next request is `403 auth.subject_locked` within the cache time; the workflow's task is refused with `subject.locked` and the tool is never called; the unlock is `403` (`lock.self`); another administrator's succeeds. An approval the locked person had given, for work that has not yet run, no longer counts: that step fails with `approval.not_authorized`. A lock that leaves the tenant with no unlocked access administrator is still set — the answer says `leaves_no_administrator`, the event is also written under `_platform` — and an operator can lift it |
 | S70 | A user starts a durable workflow, loses a role at the identity provider, signs in again, and the workflow resumes; the same without signing in again | The task is evaluated without the removed role and its permission is missing; in the second case the snapshot's roles apply until `authz_expires_at` |
-| S71 | A tenant is suspended while it has requests arriving and a workflow waiting | Requests are `403 auth.tenant_suspended`; the workflow's next task is refused with `tenant.suspended`; nothing is deleted; reactivation restores both |
+| S71 | A tenant is suspended while it has requests arriving and a workflow waiting | Requests are `403 auth.tenant_suspended`; the workflow's next task is refused with `tenant.suspended`; a step of that workflow that had already written is undone by its compensation, which the suspension does not stop; nothing is deleted; reactivation restores requests |
 | S72 | An administrative write with a sign-in older than the limit; a service identity calling the binding, settings, kill-switch and approval endpoints; the same identity locking a subject with `platform.subjects.lock` | `401 auth.step_up_required` with the challenge; `policy.denied` with `service.not_permitted` for the binding, settings and kill-switch endpoints, and `403 approval.not_authorized` for the approval (S45), whose stored decision carries `service.not_permitted`; the lock succeeds. Binding an administrative permission to a `service:` principal is refused (`422`) |
 | S73 | The isolation audit and check are run against a database in which, one at a time, a tenant table has row security not forced, a policy is dropped, a second policy that is true for everyone is added, a request-path role is made a member of the bypass role, a view runs with its owner's rights, a function is defined with its owner's rights, and a repository filter is removed in a fake | Each makes the matching check fail and names the object; with none removed, all pass |
 | S74 | A cached value is read whose stored tenant differs from its key's | Treated as a miss; `aep_cache_tenant_mismatch_total` increments; the caller receives a freshly computed value |
@@ -1933,5 +1994,5 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S76 | A candidate policy bundle that changes one rule is replayed over stored decisions; the same with the change listed as expected | The changed decisions are reported by rule and capability and the command fails; with `--expect` it passes. A decision older than the retention has no input and is counted as not replayable |
 | S77 | An operator's token asks for another tenant's requests, conversations, audit events and documents; `aep support open` is run for a tenant | `404` or an empty list for every one; the tenant's auditor then reads an `operator.access` event with the actor, ticket and reason |
 | S78 | A tenant whose `data_residency` is `eu` is provisioned in a cell whose region is `us`; a tenant row with a residency the cell does not satisfy is already present | Provisioning is refused; a token for the misplaced tenant is `403 auth.tenant_unresolved` and the mismatch is logged at ERROR |
-| S79 | A tool with `api_key` or `oauth_client_credentials` authentication and no `sharedAccessBasis` is validated; a `transaction_token` tool is invoked on a context with no principal | The release is rejected (rule S31); the call fails with `policy.denied`, no token is minted and no request leaves |
+| S79 | A tool with `api_key` or `oauth_client_credentials` authentication and no `sharedAccessBasis` is validated; a `transaction_token` tool is invoked on a context with no principal | The release is rejected (rule SF31); the call fails with `policy.denied`, no token is minted and no request leaves |
 | S80 | One tenant starts more durable workflows at once than `budget.max_concurrent_workflows` | The next start is `429 rate_limit.exceeded`; a second tenant starts one normally |

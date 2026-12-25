@@ -48,7 +48,7 @@ Created by the `db-init` job (cluster-level objects cannot live in a migration).
 | `aep_control` | LOGIN, **no** BYPASSRLS | Control-plane modules (`registry`, `admin`) | DML on `control`; INSERT+SELECT on `audit`; SELECT on `runtime` |
 | `aep_ops` | LOGIN, **BYPASSRLS** | Worker maintenance jobs only (retention sweeps, usage rollups, cross-tenant evaluation) — and only for statements that must span tenants; a job that works tenant by tenant opens a tenant session for each | DML on `runtime`, `knowledge`; SELECT on `control`, `audit` |
 | `aep_purge` | LOGIN, **no** BYPASSRLS | `aep tenants purge` only, from a one-off job (04 §5.2). Every tenant-scoped table has a policy for it (§2.1) that lets it reach the rows of the tenant its session is set to — and only while that tenant is `offboarding`, past its grace period, and carries a purge authorisation the control plane wrote. Holding this role's credential is therefore not enough to delete anything | SELECT and DELETE on the row-secured tables of `TENANT_DATA_MAP` that a purge deletes, `audit.audit_events` among them: the only role that can delete an audit row. SELECT on its own session's row of `control.tenants`. No INSERT, no UPDATE, nothing on a table without a row policy |
-| `aep_auditor` | LOGIN | The audit export to a SIEM. It reads every tenant's audit records, so it is an operator's role: a tenant's own auditor uses the audit API, never this | SELECT on `audit`, `runtime.policy_decisions`, `runtime.approval_*` |
+| `aep_auditor` | LOGIN | The audit export to a SIEM. It reads every tenant's audit records, so it is an operator's role: a tenant's own auditor uses the audit API, never this | SELECT on `audit`, `runtime.policy_decisions`, `runtime.approval_*`, `runtime.proposed_actions`, `runtime.guard_findings` (§12) |
 
 Why three application roles: a bug or SQL injection on the request path (`aep_app`) cannot alter the registry, role bindings or policy bundles, because that role has no write privilege on `control`. This is the database half of "the LLM may recommend; only deterministic platform code may authorize".
 
@@ -123,6 +123,22 @@ The second policy is what makes the purge role safe to exist. A session can set 
 it cannot do is make `purge_allowed` true. That takes a tenant row that says `offboarding`, a grace period
 that has passed, and an authorisation written on the row when a second operator confirmed the purge — all
 three written by the control plane, none writable by this role.
+
+Migrations do not write these policies by hand. `rls(table, *, auditor_read=False)` in
+`aep/migrations/_helpers.py` emits both — and, with `auditor_read=True`, the export role's read policy for a
+table §12 grants it. On a table of `control` the first policy still says `for all`: the request-path role's
+grants there are read-only (§12), so the policy gives it nothing more than `select`.
+
+**The platform's own rows.** Some records belong to no tenant — a rejected token, a registry transition, a
+model call made to build a shared index — and are stored under the reserved tenant `_platform`, by the same
+row policy as anything else. Two sessions can write them, and no request can choose either:
+`control_session("_platform")`, for a control-plane change, whose audit event commits with the change; and
+`platform_session()`, on the request-path role, for what the runtime records on its own account
+(`auth.denied`, a system model call). `tenant_session` refuses `_platform`, so a tenant id that came out of
+a token can never select it. An event written to a tenant's trail *and* under `_platform` is two rows in
+two transactions: the tenant's first, with the change it describes; the platform's copy once that has
+committed (`AuditEmitter.emit_platform`). If the second write fails it is logged and counted, and the
+tenant's own trail is complete without it.
 
 `current_setting('app.tenant_id', true)` returns `NULL` when unset, so a session that forgot to set the tenant sees **zero rows** and cannot insert — the failure mode is closed, not open.
 
@@ -407,6 +423,8 @@ create index registry_by_pack    on control.registry_item_versions (pack_id, kin
 create table control.registry_transitions (
     transition_id text primary key,                        -- rtr_<ulid>
     release_id    text not null references control.domain_pack_releases (release_id),
+    item_kind     text,                                    -- set, with item_id, when one item was stopped or
+    item_id       text,                                    -- released on its own (the emergency stop, 04 §6.3)
     from_status   text not null,
     to_status     text not null,
     actor         text not null,
@@ -545,11 +563,14 @@ create table runtime.requests (
     origin          text not null default 'text'           -- who chose the values: 02-contracts §3.3
                     check (origin in ('text', 'invoke', 'proposal', 'service')),
     confirm_requested boolean not null default false,      -- body `options.confirm`
-    initial_taint   jsonb not null default '{}',           -- Taint the request started with (a proposal's)
+    initial_taint   jsonb not null default '{}',           -- Taint the request started with: a proposal's, or the
+                                                           -- conversation's when routing acts on wording a model wrote.
+                                                           -- Written with `routing`, before anything runs (05 §2.3)
     idempotency_key text,
     input_text      text not null,                         -- redacted
     input_meta      jsonb not null default '{}',           -- attachments, structured invocation, locale
     locale          text not null default 'en',
+    timezone        text not null default 'UTC',           -- IANA name; a worker resuming the request needs it
     status          text not null default 'received'
                     check (status in ('received','running','waiting_input','waiting_approval',
                                       'completed','failed','refused','cancelled','expired')),
@@ -562,6 +583,10 @@ create table runtime.requests (
     workflow_id     text,
     usage           jsonb not null default '{}',           -- UsageSummary
     created_at      timestamptz not null default now(),
+    run_deadline_at timestamptz,                           -- for a request served in the API process: when its run must
+                                                           -- have ended (start + its max_runtime_seconds). Null for one
+                                                           -- handed to the durable engine. Read by the janitor and by the
+                                                           -- per-subject cap (05 §2.2 step 9, §14)
     completed_at    timestamptz
 );
 -- Request-level idempotency: the same caller repeating the same key gets the same request.
@@ -579,7 +604,7 @@ create table runtime.model_calls (
     workflow_id     text,
     task_id         text,
     agent_run_id    text,
-    purpose         text not null check (purpose in ('intent','plan','agent','respond','summarize','embed','rerank','guard','eval')),
+    purpose         text not null check (purpose in ('intent','plan','agent','respond','summarize','embed','rerank','guard','eval','query')),
     profile         text not null,
     provider_model  text,                                  -- what the gateway actually used
     prompt_id       text,
@@ -718,6 +743,7 @@ create table runtime.workflow_runs (
     parent_workflow_id text,
     depth           int  not null default 0,
     deadline_at     timestamptz not null,
+    cancel_requested_at timestamptz,                       -- set by the cancel endpoint; the inline engine polls it (05 §6.3)
     authz_expires_at timestamptz not null,                 -- after this, tasks fail closed
     started_at      timestamptz,
     finished_at     timestamptz,
@@ -740,7 +766,9 @@ create table runtime.task_runs (
                                       'failed','retry_scheduled','cancelled','skipped')),
     attempt         int  not null default 0,
     depends_on      text[] not null default '{}',
-    input           jsonb not null default '{}',           -- resolved, redacted input
+    input           jsonb not null default '{}',           -- resolved, redacted input: for display, never read back as arguments
+    defaults_at     timestamptz,                           -- the instant $ctx.today and $ctx.now are taken from, set at the
+                                                           -- first preflight and reused by every later one (05 §7)
     output_ref      text,
     error           jsonb,
     approval_id     text,
@@ -833,7 +861,9 @@ create table runtime.approval_requests (
     taint_sources   jsonb not null default '[]',
     requested_by    text not null,                         -- subject_id
     acting_agent    text,
-    policy_rule     text not null,                         -- reason code that demanded approval or confirmation
+    policy_rule     text not null,                         -- why it was asked: the approval obligation's `rule`
+                                                           -- (`risk.approval_required` | `taint.requires_approval`), or
+                                                           -- `confirmation.required` for a record that needs confirmation only
     route           int,                                   -- 1-based position in approval.routes; null = none declared
     approver_principals text[] not null,                   -- e.g. {role:approver}
     min_approvals   int  not null default 1 check (min_approvals between 0 and 3),
@@ -957,7 +987,7 @@ create index audit_events_type on audit.audit_events (tenant_id, event_type, occ
 create index audit_events_request on audit.audit_events (tenant_id, request_id);
 ```
 
-RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy (`auditor_read`, a listed exception of §2.1). `aep_purge` gets the `tenant_purge` policy of §2.1 restricted to `for select` and `for delete`: it reads a departing tenant's trail for the final export and deletes it afterwards, and can do neither for a tenant that may not be purged.
+RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy (`auditor_read`, a listed exception of §2.1). `aep_purge` gets the purge policy of §2.1 as two — `tenant_purge_select` and `tenant_purge_delete`, one command each, the same expression: it reads a departing tenant's trail for the final export and deletes it afterwards, and can do neither for a tenant that may not be purged.
 
 ### 9.1 Hash chain
 
@@ -1267,7 +1297,10 @@ create index guard_findings_source on runtime.guard_findings (tenant_id, source,
 
 ## 12. Grants
 
-Run at the end of every migration (idempotent):
+Run at the end of every migration, by one call: `apply_grants()` in `aep/migrations/_helpers.py`. It is
+idempotent, and it works at any revision: a statement that names a table is skipped while that table does
+not exist (`to_regclass('<schema>.<table>') is null`), so the first migration does not fail on a table the
+seventh creates. The statements:
 
 ```sql
 grant usage on schema control, runtime, knowledge, audit, evals
@@ -1309,8 +1342,9 @@ revoke delete on audit.audit_events from aep_app, aep_control, aep_ops, aep_audi
 ```
 
 `aep.storage.tenant_data.purge_grants() -> list[str]` produces the purge role's grant statements from the
-map; each migration's grant step executes them, so a new tenant-scoped table is purgeable from the migration
-that creates it, and a test compares the role's actual privileges with the map (WP-0.3).
+map; `apply_grants()` executes those whose table exists, so a new tenant-scoped table is purgeable from the
+migration that creates it, and a test compares the role's actual privileges with the map (WP-0.3). The same
+holds for the export role: its grant on a table arrives with the migration that creates the table.
 
 ---
 

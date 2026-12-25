@@ -73,7 +73,7 @@ Platform features exercised: planner with parallel reads, R4 visibility, dual co
 retrieval, service-principal callers.
 
 A note on the planner for every future pack: declare a plan intent only for a combination of typed reads that
-nobody could author in advance, with plan examples and a planner suite (08 §8.1, rules S19 and K11). A
+nobody could author in advance, with plan examples and a planner suite (08 §8.1, rules SF19 and K11). A
 sequence that changes state is a workflow written with its process owner, and two independent questions in
 one message need nothing declared at all ([deep dive 04 §3.1](../deep-dives/04-planning-and-execution.md)).
 

@@ -27,17 +27,19 @@ runs a pipeline whose stages are ports.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Add `redis` (asyncio client; Valkey speaks the same protocol) |
-| `aep/migrations/versions/0003_runtime_core.py` | 03 §5 |
+| `aep/migrations/versions/0003_runtime_core.py` | 03 §5, copied exactly — `requests.timezone`, `requests.run_deadline_at` and `model_calls.purpose` with its ten values, `query` included, among them. Use `rls()` for each table (none of them is granted to the export role, so no `auditor_read`), add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
 | `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2) |
 | `aep/src/aep/api/routers/requests.py` | `POST /v1/requests`, `GET /v1/requests/{id}` |
 | `aep/src/aep/api/routers/conversations.py` | The five endpoints of 02 §5.5 |
-| `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter |
-| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key; `TenantCache.get(tenant_id, namespace, *parts)` / `.set(..., value, ttl)` — the only way to read or write a cached value. A value is stored as `{"t": tenant_id, "v": value}`; `get` returns a miss, and increments `aep_cache_tenant_mismatch_total{namespace}`, when the stored `t` is not the tenant the key was built for (04 §5). Counters and rate-limit buckets, which hold no tenant data, use `key` with the raw client. Unit tests: `test_roundtrip`; `test_value_with_another_tenant_is_a_miss_and_counted` (scenario S74 — plant `{"t": "globex", …}` under an `acme` key); `test_unreadable_value_is_a_miss`; `test_no_other_module_calls_the_client_get_or_set` (an import-and-AST check over `aep/src`) |
+| `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter: `counters.inc("aep_ratelimit_failopen_total")` (`aep.observability.counters`, WP-0.3) |
+| `Makefile` | `aep-ask Q="…" USER=alice`: gets a token as `make aep-token` does, posts `{"input":{"text": Q}}` to `POST /v1/requests` and pretty-prints the result (07 §4) |
+| `aep/src/aep/locales/en.yaml` | Created here: the key `refuse.unsupported` (and whatever `NullRouter`'s refusal text needs); WP-2.4 adds the `clarify.*` and further `refuse.*` keys |
+| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key; `TenantCache.get(tenant_id, namespace, *parts)` / `.set(..., value, ttl)` — the only way to read or write a cached value in Valkey. (It is not the tenant-settings cache of WP-1.1, `TenantSettingsCache`, which is in process and holds `TenantSettings` only; the two never share a store.) A value is stored as `{"t": tenant_id, "v": value}`; `get` returns a miss, and calls `counters.inc("aep_cache_tenant_mismatch_total", namespace=…)` (WP-0.3's registry; WP-7.1 exports it) when the stored `t` is not the tenant the key was built for (04 §5). Counters and rate-limit buckets, which hold no tenant data, use `key` with the raw client. Unit tests: `test_roundtrip`; `test_value_with_another_tenant_is_a_miss_and_counted` (scenario S74 — plant `{"t": "globex", …}` under an `acme` key); `test_unreadable_value_is_a_miss`; `test_no_other_module_calls_the_client_get_or_set` (an import-and-AST check over `aep/src`) |
 | `aep/src/aep/common/budget.py` | `BudgetTracker` (per-request counters for model calls, tool calls, tokens, cost), `budget_scope(budget)` context manager, `current_budget()` accessor |
 | `aep/src/aep/common/text.py` | Add `normalise_input(text)` — NFKC, strip control and zero-width characters, collapse whitespace (the file exists from WP-1.2, which put `fold` there) |
 | `aep/src/aep/common/i18n.py` | `resolve_locale(...)`, `resolve_timezone(...)`, `t(key, locale, **vars)` reading `aep/src/aep/locales/<locale>.yaml` and falling back to `en` — the only file that ships |
 | `aep/src/aep/memory/conversations.py` | Repository: create, get (owner-checked), list, delete, append message, set/clear pending clarification |
-| `aep/src/aep/memory/context_window.py` | `ContextWindow.load` (05 §2.3) |
+| `aep/src/aep/memory/context_window.py` | `ContextWindow.load` (05 §2.3). `ConversationContext` also carries `offered` — the folded text of each part of a compound request that the previous assistant turn deferred or asked about (its `content_meta.offered`, written by WP-2.4 for parts asked about one at a time and by WP-4.5 for deferred parts). Only parts: the option labels of an ordinary clarification are values, not sentences a model wrote, and are not in it — and `taint`, the union of the `content_meta.taint` of the messages and summary it returns (05 §2.3) |
 | `aep/src/aep/runtime/context.py` | `build_request_context(principal, body, …)` |
 | `aep/src/aep/runtime/ports.py` | Protocols `Understanding`, `Router`, `Executor`, `Responder` |
 | `aep/src/aep/runtime/service.py` | `RequestService.handle(ctx, body) -> RequestResult` |
@@ -54,7 +56,8 @@ runs a pipeline whose stages are ports.
 - **Origin.** `build_request_context` sets `ctx.origin` exactly as 02 §3.3 (`service` for a service principal;
   else `proposal`, `invoke` or `text` from the body) and `ctx.confirm_requested` from `options.confirm`, and
   the repository stores `requests.origin`, `requests.confirm_requested` and `requests.initial_taint` (the
-  taint the context starts with — empty here; a proposal sets it in WP-5.8). The durable engine reads all
+  taint the context starts with — empty here; a proposal sets it in WP-5.8) and `requests.timezone` (from
+  `ctx.timezone`; a worker that resumes the request reads it back, 05 §6.4). The durable engine reads all
   three back (WP-5.2), so they must be on the row before any workflow starts. `RequestBody` rejects (`422 request.invalid`) an `invoke` that has
   both `proposal_id` and either of `capability_id` and `arguments`, or neither form.
 - `RequestService` composes four ports. In this work package the container wires **null implementations**:
@@ -82,7 +85,7 @@ runs a pipeline whose stages are ports.
 `aep/tests/unit/test_text.py`: `test_nfkc`; `test_strips_zero_width_and_bidi`; `test_collapses_whitespace`;
 `test_empty_after_normalisation_rejected`.
 
-`aep/tests/unit/test_i18n.py`: locale resolution order; invalid timezone falls back; missing key falls back to English.
+`aep/tests/unit/test_i18n.py`: locale resolution order; invalid timezone falls back; missing key falls back to English; `test_refusal_key_exists_in_en_yaml`.
 
 `aep/tests/integration/test_requests_api.py`:
 
@@ -97,7 +100,7 @@ runs a pipeline whose stages are ports.
 | `test_get_request_owner_only` | Another user in the same tenant → 404 |
 | `test_foreign_conversation_id_is_404` | S04 |
 | `test_rate_limit_per_user` | 31st request in a minute → 429 |
-| `test_rate_limiter_fails_open_without_valkey` | Requests succeed; the counter increments |
+| `test_rate_limiter_fails_open_without_valkey` | Requests succeed; `counters.value("aep_ratelimit_failopen_total")` increases |
 | `test_delete_conversation_removes_messages_and_audits` | |
 | `test_request_and_completion_are_audited` | |
 
@@ -112,7 +115,7 @@ cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_tex
 make aep-up && make aep-ask Q="hello" USER=alice        # status "refused", error.code "capability.not_found"
 ```
 
-Add the `aep-ask` Make target here (07 §4).
+The `aep-ask` Make target (07 §4) is delivered here, in the deliverables above, because this is the first work package where `POST /v1/requests` answers.
 
 ### Out of scope
 
@@ -143,7 +146,7 @@ server so the stack runs without credentials.
 | `aep/src/aep/models/profiles.py` | Profile repository with a 60-second cache; data-policy check |
 | `aep/src/aep/models/prompts.py` | `load_prompt(path) -> Prompt(id, version, text)`; header-comment parsing; hash registry |
 | `aep/src/aep/models/prompt_files/` | Empty for now, plus `PROMPT_HASHES.json` |
-| `aep/src/aep/models/usage.py` | `UsageRecorder` writing `runtime.model_calls` |
+| `aep/src/aep/models/usage.py` | `UsageRecorder` writing `runtime.model_calls`; a `ModelCallContext` whose tenant is `_platform` (a system call, WP-2.3) is written through `platform_session()` (WP-0.3, 03 §2.1), any other through `tenant_session` |
 | `aep/src/aep/devtools/mock_llm.py` | Complete: fixtures, chat completions, embeddings, rerank (05 §12.4) |
 | `aep/src/aep/devtools/seed.py` | Seed the six rows of `control.model_profiles` |
 | `.github/workflows/aep.yml` | A step that fails if `litellm` appears in `aep/uv.lock` |
@@ -163,7 +166,9 @@ server so the stack runs without credentials.
   raises `budget.exhausted` if `max_model_calls`, `max_tokens` or `max_cost_usd` would be exceeded; after a
   call it adds usage.
 - **Recording.** One `model_calls` row per call, success or failure, with `prompt_id`, `prompt_version`,
-  `purpose`, the profile and the provider's reported model.
+  `purpose` (any of the ten values of 03 §5, `query` included), the profile and the provider's reported model.
+  A test, `test_system_context_call_is_recorded_under_platform`, makes a call with a `_platform` context and
+  finds the row under that tenant.
 - **Errors.** Map as 05 §12.1. Never include provider text in a `PlatformError` message.
 - **Prompt files.** First line `<!-- prompt: <id>@<version> -->`. `PROMPT_HASHES.json` maps `id@version` to the
   SHA-256 of the text; the unit test fails when a file's hash changes without a version bump.
@@ -295,7 +300,8 @@ similarity to examples, then a small model choosing among retrieved candidates.
   - Keyed by `(tenant_id, registry_revision)`; keep the two most recent per tenant. Build under an
     `asyncio.Lock` per key so concurrent first requests embed once.
   - Embed with `ModelGateway.embed(texts, "embedding-default", ctx)` in batches of 96. For the build use a
-    system `ModelCallContext` (tenant `_platform`, `purpose="embed"`, no request id) inside its own
+    system `ModelCallContext` (tenant `_platform`, `purpose="embed"`, no request id; its row is stored under
+    `_platform` by `UsageRecorder`, WP-2.2) inside its own
     `async with budget_scope(BudgetTracker.system()):`, so pack examples are never charged to the user whose
     request happened to trigger the build (the scope is a `ContextVar`: the request's tracker is restored on
     exit). For the query use the request's context with `purpose="intent"`.
@@ -325,7 +331,7 @@ similarity to examples, then a small model choosing among retrieved candidates.
   the hint is true; with the hint true the model is asked, and if it returns fewer than two parts **the
   fast-path result is returned unchanged** except for `standalone_text` — the model's view of the intent is
   not used for a message the rules had settled. If the model is unavailable, the fast-path result is returned
-  with `degraded = True`. `tenant.routing.*` comes from `ctx.tenant_settings`. `T_HIGH` and `T_LOW` are constructor arguments
+  with `degraded = True`. `tenant.routing.*` comes from `ctx.tenant_settings` (WP-1.1). `T_HIGH` and `T_LOW` are constructor arguments
   (defaults 0.80 and 0.50): `aep.intent` may not import `aep.routing`, so the composition root passes the
   routing constants in once WP-2.4 defines them. `IntentResult.candidates` is empty — not a
   low-confidence guess — when nothing matched and no fallback applies.
@@ -422,7 +428,7 @@ review queue (WP-7.5); a trained classifier.
 **Goal.** Turn an `IntentResult` into a `RoutingDecision` with the deterministic decision table, resolve
 entities that live in a system of record, and ask one targeted question when input is missing or ambiguous.
 **Size.** L · **Depends on.** WP-2.3, **WP-3.1**
-**Read first.** 02 §8.3–§8.7, §5.1 (`route_only`); 05 §4 (including §4.5; of §4.6 only the outcome
+**Read first.** 02 §8.3–§8.7, §5.1 (`route_only`), §3.3 (`origin`); 05 §2.3 (the taint rules), §4 (including §4.5; of §4.6 only the outcome
 "ask"); 08 §4, §8.1–§8.2.
 
 ### Deliverables
@@ -439,7 +445,7 @@ entities that live in a system of record, and ask one targeted question when inp
 | `aep/src/aep/routing/decision_table.py` | `select_execution_mode(signals) -> RoutingDecision` — pure |
 | `aep/src/aep/routing/clarification.py` | Renders the question and options; reads and writes `PendingClarification` |
 | `aep/src/aep/routing/service.py` | `RoutingService.route(ctx, body) -> RoutingDecision` |
-| `aep/src/aep/locales/en.yaml` | Keys `clarify.*` (including `clarify.ambiguous_entity` and `clarify.one_at_a_time`), `refuse.*` (05 §4.3) |
+| `aep/src/aep/locales/en.yaml` | Add (the file exists from WP-2.1) the keys `clarify.*` (including `clarify.ambiguous_entity` and `clarify.one_at_a_time`) and the remaining `refuse.*` (05 §4.3) |
 | `aep/src/aep/runtime/service.py` | Wire the router; implement `clarify`, `refuse_or_escalate` and `route_only` outcomes |
 | `aep/src/aep/runtime/container.py` | Pass `T_HIGH` and `T_LOW` to `CompositeClassifier`; register `NullEntityResolver` as the `EntityResolver` |
 | `aep/tests/fixtures/routing_pack/` | A **manifest-only** test pack (declarative HTTP tools, no Python) with one capability per execution type, so every row of the decision table has a case before the real implementations exist: `rt.kb.search` (retrieval + a knowledge-source manifest), `rt.sales.read` and `rt.analytics.compare` under a `strategy: plan` intent, `rt.order.create` (workflow whose step `rt.order.submit` is tier R3) with a required `sku` entity, `rt.briefing.create` (agent), `rt.note.write` (one side-effecting tool, tier R2), and — for entity resolution — `rt.account.read` (read-only tool) under an intent with a required `customer` entity of the `lookup` type `rt.customer`, backed by the non-routable read-only `rt.customers.search`; plus `evaluations/datasets/routing.jsonl` with at least 28 cases. Two of the intents have no `patterns` at all, so the example and model paths are exercised. |
@@ -485,6 +491,24 @@ entities that live in a system of record, and ask one targeted question when inp
   options (folded label, or a 1-based position such as `2`), then extract only the missing entity types; if
   all are filled, restore the stored intent and entities, merge, clear the pending state, and continue routing
   from discovery. Otherwise clear it and classify normally.
+- **`$ctx.message`** (05 §4.1 step 3). When `discover` computes `missing_inputs`, a required string input named
+  `question` of a retrieval capability — which has `question: $ctx.message` without declaring it — and any input
+  whose `inputDefaults` entry is `$ctx.message` count as covered: the user is never asked what their question
+  is. The value is the request's own cleaned text, not the classifier's `standalone_text`.
+- **Wording the platform offered** (05 §2.3; 02 §3.3). Checked *after* the pending-clarification step above:
+  a reply that matches a stored option continues the clarification exactly as before and is not touched by
+  this rule. Otherwise, if the folded message equals one of `ConversationContext.offered` (WP-2.1) — a part
+  of a compound request the previous turn deferred or asked about — the request inherits that turn's taint
+  (source `conversation:<id>`) and `ctx.origin` becomes `"proposal"`: the sentence is a model's wording, and
+  policy then confirms a write as it does for a proposal, even where the capability says
+  `confirmation.mode: never` (WP-3.1 `test_proposal_origin_is_confirmed_even_with_mode_never`). The routing
+  gains the reason code `offered_wording`. This work package writes `content_meta.offered` for the one-at-a-time clarification — the part texts,
+  folded — and for no other clarification; WP-4.5 writes it for the parts it defers.
+- **What routing decides is stored before anything runs** (05 §2.3). `RoutingService.route` returns, with
+  the decision, the origin and the taint the request now has — changed by the rule above, or by a
+  stand-alone wording or parts written from a tainted window (WP-2.3) — and the request handler writes
+  `origin` and `initial_taint` to the `requests` row in the transaction that stores `routing`. A context
+  rebuilt on the durable path reads them from there.
 - **Fallback intent.** When `IntentResult.fallback` is true, append `fallback_intent` to the reason codes. No
   other special handling: the fallback is routed like any accepted intent, so an unauthorised caller is refused
   by row 5.
@@ -531,7 +555,9 @@ Also `test_selection_is_pure` (no I/O — the function is called with plain data
 | `test_plan_values_completed_from_earlier_user_turns` | History: user "Compare sales for Q2 and Q3"; message "and against Q1?" → `entities.periods.value` holds all three quarters, this message's first; a quarter that only an assistant turn mentioned is not collected |
 | `test_two_values_for_single_entity_asks_which` | "weather in Hanoi and Da Nang" → `clarify` with the two options; the reply "Da Nang" completes routing |
 | `test_message_with_parts_asks_one_at_a_time` | The model returns two parts → `clarify`, `options` are the two part texts, reason `compound_request`; no pending clarification is stored; zero tool calls |
-| `test_option_sent_back_routes_as_a_normal_request` | The first option's text as the next message → routed as a single request |
+| `test_option_sent_back_routes_as_a_normal_request` | After the one-at-a-time clarification above (the two part texts are in the assistant message's `content_meta.offered`): the first part's text as the next message → routed as a single request, reason code `offered_wording`; when the previous turn was tainted the request starts with that taint; `requests.origin` is `proposal` and `requests.initial_taint` holds the taint — both read back from the row |
+| `test_entity_option_reply_is_not_offered_wording` | After "weather in Hanoi and Da Nang" → `clarify`, the reply "Da Nang" continues the pending clarification: origin stays `text`, no reason code `offered_wording` |
+| `test_retrieval_question_is_filled_from_the_message` | `rt.kb.search` has no `question` entity or default in its manifest → routed to `retrieval`, no clarification, `missing_inputs` empty |
 | `test_route_purchase_order_missing_sku_clarifies` | → `clarify`, `missing = ["sku"]`, capability set |
 | `test_clarification_follow_up_completes_routing` | Second message `"SKU-1042"` → `workflow`, `approval_required = true` |
 | `test_expired_clarification_is_ignored` | |

@@ -58,7 +58,7 @@ these gaps under it:
    was seen after the snapshot, and attributes are the latest seen; permissions are re-resolved from current
    bindings. Reason codes `tenant.suspended`, `subject.locked`, `authz.expired` are produced by the platform.
 6. A tool that reaches a third-party system with its own credential must state a `sharedAccessBasis`
-   (validation rule S31). A tool that needs the caller's identity and has none fails; there is no fallback
+   (validation rule SF31). A tool that needs the caller's identity and has none fails; there is no fallback
    credential. A channel adapter must present a token from the user's own sign-in — recorded as a rule for
    the adapters that are not yet built.
 
@@ -171,6 +171,22 @@ these gaps under it:
   third-party system reached with a shared credential.
 - The transaction token is not sender-constrained. It never leaves the trust domain; production restricts
   who can reach its audiences and runs mutual TLS between them.
+
+*Note, 2026-12-25 (review of the whole design).* Reading the seven reviews together showed the collections
+pack's sensitive permission — the right to see a customer's name — controlling nothing: the semantic layer
+and the collections API decided by the role names in the downstream token. A permission that is granted
+with a second person and reviewed each quarter must be the thing that opens the data. A tool that calls
+with a transaction token may therefore declare which downstream group each of its pack's permissions
+stands for, and the token then carries those groups in place of the caller's roles (02 §18; 08 §5). Two
+things follow: the tenant's role bindings, not its directory's role names, decide what a caller reaches
+downstream; and a pack no longer depends on a tenant having roles called what the pack's author called
+them. A system that people also reach directly — the collections dashboard — still decides by the
+identity provider's roles on that path, and its owner keeps the two in step.
+
+Also settled then: an approver reads the approval they must decide (the policy had left that to the
+requester and auditors only); unattended work is an ordinary request from a registered machine, and a
+scheduler owned by the platform is left for later (05 §2.4); an emergency stop on one item is lifted
+through an endpoint of its own, by someone other than the person who set it (02 §6).
 
 ## Revisit when
 

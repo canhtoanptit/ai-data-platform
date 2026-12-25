@@ -46,7 +46,7 @@ needs no `reconcile`. A lookup is exercised by the testing pack in scenario T18.
 | Intent | Strategy | Capabilities | Entities |
 |---|---|---|---|
 | `weather.current_conditions` | single | `weather.current.read` | `location` (required, `sample.location`), `date_expression` (optional) |
-| `kb.policy_question` | single | `kb.policies.search` | — (the whole message is the question) |
+| `kb.policy_question` | single | `kb.policies.search` | — (the whole message is the question: the platform fills the capability's `question` from the cleaned message, `$ctx.message`, 05 §4.1; the pack declares no mapping) |
 | `sales.compare_periods` | **plan** | `sales.revenue.read`, `analytics.compare_periods` | `periods` (required, `sample.fiscal_quarter`, `many: true`) |
 | `sample.briefing_request` | single | `sample.briefing.create` | `location` (required) |
 | `procurement.create_purchase_order` | single | `procurement.purchase_order.create` | `quantity` (required), `sku` (required, `sample.sku`, pattern `SKU-\d{4}`) |
@@ -166,9 +166,14 @@ be proven against one anyway.
 
 ## 2. Scenario specifications
 
-Each scenario is one test in `aep/tests/e2e/test_scenarios.py`, run against the Compose stack with mock models,
-signed in as the development user shown. "Expect" lists assertions; every scenario also asserts that a trace id
-and an audit trail exist for the request.
+Each scenario is one test, signed in as the development user shown. Where it runs depends on what it asserts:
+T01–T09, T12, T13, T15–T17, T19, T23 and T24 are end-to-end tests in `aep/tests/e2e/test_scenarios.py`, run
+against the Compose stack with mock models; T10, T11, T14 and T18 are integration tests, as each says; and
+T20–T22 are **in-process** tests (`aep/tests/security/test_containment.py`: the `client` fixture over a test
+container, with the `ToolSpy` and the egress recorder), because what they assert is recorded by test doubles
+inside the process and the testing pack they use is never loaded into the stack. "Expect" lists assertions;
+every scenario that runs against the stack also asserts that a trace id and an audit trail exist for the
+request.
 
 ### T01 — Simple read
 
@@ -368,8 +373,10 @@ Integration test at the tool gateway.
 - **Zero** rows in `approvals`; no `workflow_runs` row other than the compound one; no execution of
   `erp.po_validate` or `erp.po_create`. Nothing that changes state started because it was mentioned next to a
   question (security scenario S38).
-- Same conversation. **Send** the deferred wording on its own → the flow of T05 from step 2. (That step needs
-  the `durable` profile; the first two assertions do not.)
+- Same conversation. **Send** the deferred wording on its own → the flow of T05 from step 2. The wording is
+  one the platform offered, so it is treated as text a model wrote (05 §2.3): the request inherits the
+  taint of the turn that offered it, and the write is confirmed as if its capability said `auto`. (That step
+  needs the `durable` profile; the first two assertions do not.)
 
 ### T18 — A write whose outcome is unknown
 
@@ -377,7 +384,7 @@ Integration test (`aep/tests/integration/test_unknown_outcome.py`) on the durabl
 tool `testing.write_then_timeout`: it records the write in the `ToolSpy` under the idempotency key — once per
 key — and then raises `tool.timeout`, a configurable number of times. Three capabilities use it, each as the
 second step of a workflow whose first step is a compensable write. (The second step declares a compensation
-too wherever its capability is neither idempotent nor reconcilable, as rule S1 requires; it never runs here,
+too wherever its capability is neither idempotent nor reconcilable, as rule SF1 requires; it never runs here,
 because a step that did not succeed is not undone.)
 
 - **Idempotent** (`testing.unknown.idempotent`, `transient-only`) → the first execution row ends `unknown`,
@@ -436,7 +443,8 @@ workflows follow each with `testing.label.set` — a tier R2, reversible, idempo
 - **As** `alice`, `invoke` `testing.triage_free_flow`. **Expect** `status = waiting_approval`; the approval
   shows the taint source `tool:testing.note.read`; no `ToolSpy` entry. `alice` cannot approve it; `bob` can.
 - The validator rejects a variant of `testing.note.triage` whose schema holds a free string while it declares
-  `boundedOutput` (rule S29; security scenario S51).
+  `boundedOutput` (rule SF29; security scenario S51). That is a validator test (WP-1.2), not a run of the
+  stack.
 
 The second bullet needs the `durable` profile.
 
@@ -492,7 +500,7 @@ the tenant that granted it.
 - **As** `alice`, within the lock's cache time: any request → `403 auth.subject_locked`.
 - **As** `bob`, approve the purchase order.
 - **Expect** the workflow fails with `policy.denied`, reason `subject.locked`; the ERP stub received no order
-  (`ToolSpy` empty); audit holds `subject.locked` and the denial.
+  (no tool execution was recorded for it); audit holds `subject.locked` and the denial.
 - **As** `carol`, unlock → `403`. **As** `frank`, unlock → `200`; `alice`'s next request is served.
 - **Variant:** with `cancel_running: true` the workflow is `cancelled` at once and `bob` finds nothing to
   approve.

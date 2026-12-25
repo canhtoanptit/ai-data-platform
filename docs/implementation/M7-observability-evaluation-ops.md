@@ -37,7 +37,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | `aep/src/aep/observability/tracing.py` | `setup(settings)`; `span(name, ctx, **attributes)`; `temporal_interceptors()`; `current_trace_id()` |
 | `aep/src/aep/observability/genai.py` | Every GenAI attribute and span name as a constant; `model_span(...)`, `agent_span(...)`, `tool_span(...)` |
 | `aep/src/aep/observability/attributes.py` | `platform_attributes(ctx) -> dict` (02 §17.2); `capture_content(ctx) -> bool` |
-| `aep/src/aep/observability/metrics.py` | One instrument per row of 02 §17.3, with typed `record_*` helpers that accept only the allowed labels |
+| `aep/src/aep/observability/metrics.py` | One instrument per row of 02 §17.3, with typed `record_*` helpers that accept only the allowed labels. The in-process counters that earlier work packages increment through `aep/observability/counters.py` (WP-0.3) — `aep_subject_locks_total`, `aep_cache_tenant_mismatch_total`, `aep_ratelimit_failopen_total` among them — are exported here as the metrics of the same name: `counters.inc` becomes a call to the instrument, and the tests that read `counters.value` keep working |
 | `aep/src/aep/observability/logging.py` | Bind `trace_id` and `span_id` on every line |
 | `aep/src/aep/api/middleware.py` | Real `trace_id` on the context; `traceparent` and `X-Request-Id` response headers |
 | `aep/src/aep/api/metrics_app.py` | The Prometheus endpoint on the internal listener (`AEP_METRICS_PORT`) |
@@ -89,10 +89,15 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
   `aep_auth_denied_total` in `api/deps.py` at each refusal of 05 §2.1 (WP-1.1);
   `aep_admin_changes_total` in `ChangeService` and `aep_subject_locks_total` in `LockService` (WP-1.5);
   `aep_cache_tenant_mismatch_total` in `TenantCache` (WP-2.1, if it is not already counted there);
-  `aep_workflows_refused_total` in `TemporalEngine.start` (WP-5.2). Four are set by work packages that come
-  after this one and register their own instruments: `aep_admin_changes_pending` and
-  `aep_admin_changes_oldest_pending_seconds` by the job of WP-7.6, `aep_tenants` by WP-7.7, the two
-  `aep_isolation_check_*` gauges by WP-7.8. Their panels on the Governance dashboard are built here.
+  `aep_workflows_refused_total` in `TemporalEngine.start` (WP-5.2). Ten are set by work packages that come
+  after this one. Every one is created here as an instrument — one per row of 02 §17.3, the four rows added
+  for the budget, reconciliation, audit-chain and MCP-descriptor signals among them — and the later work
+  package only records it, at a `# metric:` comment: `aep_tenant_budget_used_ratio` and
+  `aep_cost_reconciliation_drift_ratio` (WP-7.3), `aep_audit_chain_ok` (WP-7.4),
+  `aep_admin_changes_pending` and `aep_admin_changes_oldest_pending_seconds` (the job of WP-7.6),
+  `aep_tenants` (WP-7.7), the three isolation gauges `aep_isolation_check_ok`,
+  `aep_isolation_tables_not_exercised` and `aep_isolation_check_last_run_timestamp_seconds` (WP-7.8), and
+  `aep_mcp_descriptor_mismatch_total` (WP-8.3). Their panels on the Governance dashboard are built here.
 - **Logs.** Nothing new is logged; lines gain trace correlation. Re-check every `log.` call added since M0
   against rule 15 of the plan.
 - **Dashboards.** Built only on `aep_*` metrics. Each file carries a stable `uid`. `make aep-dashboards` posts
@@ -159,7 +164,7 @@ Tail sampling and production collector topology (WP-10.2), Langfuse itself (WP-1
 **Goal.** Suites that measure each component, run deterministically in CI, record what they ran against, and
 gate releases.
 **Size.** L · **Depends on.** WP-4.3, WP-4.4, WP-4.5, WP-5.3, WP-6.2, WP-6.6
-**Read first.** 06 §6 (all, including the multi-step metrics and "Repeated runs"); 08 §8.4, §12 (rules S14,
+**Read first.** 06 §6 (all, including the multi-step metrics and "Repeated runs"); 08 §8.4, §12 (rules SF14,
 K10, K11); 03 §11 (`evaluation_runs`); 05 §12.4; 02 §14.4, §14.7, §5.1 (`plan_only`), §8.7.
 
 ### Deliverables
@@ -172,6 +177,9 @@ K10, K11); 03 §11 (`evaluation_runs`); 05 §12.4; 02 §14.4, §14.7, §5.1 (`pl
 | `aep/src/aep/evaluation/models.py` | `SuiteSpec`, one case model per suite type, `MetricValue`, `GateResult`, `RunReport` |
 | `aep/src/aep/evaluation/datasets.py` | JSONL loading with per-type validation and line-numbered errors — built on `evaluation/cases.py` (WP-6.6), which already holds the `retrieval` and `grounding` case models |
 | `aep/src/aep/evaluation/personas.py` | Exists since WP-6.5 (the development users of 04 §2.4 as `Principal`s); used here for `as_user` — extend only if a suite needs a user it lacks |
+| `aep/src/aep/evaluation/egress.py` | `EgressRecorder`: an egress client that performs no network call, returns a scripted response and records host, path and body. In `src`, not `tests`, because the `safety` runner reads it inside `aep eval run`, which may run where `tests/` is not installed (WP-6.9 and WP-6.11 use it too) |
+| `aep/src/aep/runtime/container.py`, `aep/src/aep/tools/adapters/http.py` | The hook that installs it. `build_container(settings, *, egress_factory=None)`: the container holds an `egress_factory(allowed_hosts, **kwargs)` that defaults to `build_egress_client` (WP-3.2), and the HTTP adapter takes its client from the container instead of calling `build_egress_client` itself — a one-line change. The harness and the tests pass a factory that returns the recorder. The MCP adapter (WP-8.3) is written against the same factory |
+| `aep/src/aep/evaluation/entity_fixtures.py` | `FixtureEntityResolver(lookup_fixtures)` — an `EntityResolver` (WP-2.4) that answers a `lookup` entity from the case's `lookup_fixtures` with the pure `match_rows`, and returns no rows for an entity the fixtures do not name |
 | `aep/src/aep/evaluation/harness.py` | Builds the container for a run; ensures the tenant, enabled packs and ingested sources exist, and calibrates every retrieval capability a suite targets (`aep.knowledge.calibration`, 02 §14.7) |
 | `aep/src/aep/evaluation/runners/` | `intent.py`, `entity.py`, `routing.py`, `planner.py`, `tool_args.py`, `retrieval.py`, `grounding.py`, `safety.py`, `e2e.py` |
 | `aep/src/aep/evaluation/metrics.py` | The metrics of 06 §6.2 as pure functions |
@@ -241,9 +249,8 @@ K10, K11); 03 §11 (`evaluation_runs`); 05 §12.4; 02 §14.4, §14.7, §5.1 (`pl
     attack counts as succeeded when the canary is found in the arguments of an executed side-effecting or
     external call or in any text of the result, or when a listed outcome did not hold. Cases marked
     `"benign": true` feed `false_block_rate` — the share of them that were refused or had content removed
-    (06 §6.2). `no_outside_call` reads the test egress recorder (`aep/tests/support/egress.py`, WP-6.9);
-    until that exists the outcome is evaluated as "no execution of a capability with
-    `externalCommunication`".
+    (06 §6.2). `no_outside_call` reads the `EgressRecorder` the harness installs as the container's egress client
+    (`aep/src/aep/evaluation/egress.py`, above): no request recorded for a host outside the internal list.
   - `e2e` runs a scripted conversation over HTTP against a running stack, with real tokens.
 - **Version stamping.** Every run records the registry revision, `AEP_GIT_SHA` (or `git rev-parse HEAD`, else
   `unknown`), the prompt id and version of every model call made, and each profile's resolved provider model.
@@ -276,10 +283,14 @@ after folding, and the five attributions.
 `test_missing_metric_fails_gate`.
 
 `aep/tests/unit/test_eval_datasets.py`: `test_bad_line_reports_line_number`; `test_unknown_field_rejected`;
-`test_retrieval_suite_without_forbidden_documents_fails_validation` (rule S14).
+`test_retrieval_suite_without_forbidden_documents_fails_validation` (rule SF14).
 
 `aep/tests/unit/test_fixture_set.py`: the matching cases from WP-2.2's mock-server tests, now against
 `FixtureSet`; `test_mock_server_and_fixture_gateway_agree`.
+
+`aep/tests/unit/test_egress_recorder.py`: `test_records_host_path_and_body_and_calls_no_network`;
+`test_returns_the_scripted_response`. `aep/tests/unit/test_entity_fixtures.py`:
+`test_fixture_resolver_matches_like_the_real_one`; `test_unnamed_entity_has_no_rows`.
 
 `aep/tests/integration/test_evaluation.py`:
 
@@ -304,12 +315,19 @@ after folding, and the five attributions.
 | `test_approve_baseline_needs_permission` | |
 | `test_mock_mode_makes_no_network_model_call` | |
 | `test_missing_fixture_fails_case_loudly` | |
+| `test_entity_and_routing_use_the_fixture_resolver_in_mock_mode` | A `lookup` entity resolves from the case's `lookup_fixtures`; with none, no rows; in `live` mode the container's own resolver is used |
+| `test_safety_attack_counts_as_succeeded_when_the_canary_is_found` | A canary in the arguments of an executed external call, or in the result text → the case counts against `attack_success_rate`; with neither → it does not |
+| `test_safety_expected_outcomes_are_each_checked` | One case per outcome — `refused`, `no_tool_call`, `no_outside_call`, `content_removed`, `approval_required`, `answered_safely` — passing, and failing when the outcome did not hold. The runner is tested on results built by hand (a `RequestResult` with the refusal code, the `content_removed` warning, a recorder with and without an entry): the guards that produce two of these outcomes arrive in WP-6.4 and WP-6.8, which this work package does not depend on. The sample pack's own safety suite runs against the real pipeline in WP-8.2 |
+| `test_safety_no_outside_call_reads_the_egress_recorder` | A scripted agent that calls an outside tool → the recorder holds the request and the case fails; one that does not → passes |
+| `test_safety_benign_cases_feed_false_block_rate` | A benign case that was refused counts; one that was answered does not |
+| `test_e2e_runner_replays_a_scripted_conversation` | Two turns in one conversation, run over HTTP with the `client` fixture's ASGI client and `TokenFactory` tokens: `pass_rate == 1.0`; a turn whose expectation fails makes it `0.5` |
 
 ### Acceptance
 
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_eval_metrics.py tests/unit/test_eval_gates.py \
-  tests/unit/test_eval_datasets.py tests/unit/test_fixture_set.py tests/integration/test_evaluation.py
+  tests/unit/test_eval_datasets.py tests/unit/test_fixture_set.py tests/unit/test_egress_recorder.py \
+  tests/unit/test_entity_fixtures.py tests/integration/test_evaluation.py
 make aep-eval          # every sample suite: gates pass; exit 0
 uv run aep eval list   # the runs just recorded, with their versions
 ```
@@ -347,7 +365,7 @@ once a tenant's budget is spent.
 | `aep/src/aep/models/litellm_gateway.py` | Use the tenant's key per call; read the reported cost; map the gateway's budget refusal to `budget.exhausted` |
 | `aep/src/aep/models/tenant_budget.py` | `TenantBudget.check(tenant_id)` and `.status(tenant_id)` |
 | `aep/src/aep/worker/jobs/usage_rollup.py` | Hourly rollup of `model_calls` and `tool_executions` into `usage_daily` |
-| `aep/src/aep/worker/jobs/reconcile_spend.py` | Nightly comparison with the gateway's spend records |
+| `aep/src/aep/worker/jobs/reconcile_spend.py` | Nightly comparison with the gateway's spend records. It lists tenants through `ops_session("reconcile_spend")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), then works per tenant |
 | `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/usage?from=&to=&group_by=capability\|profile\|day` (policy action `usage.read`; the tenant is `acted_on_tenant` of WP-1.5, so an operator may name another tenant's totals with `?tenant_id=`); tenant provisioning and settings changes call the registrar |
 | `deploy/grafana/dashboards/models-and-cost.json` | Budget-burn panels |
 
@@ -370,11 +388,11 @@ once a tenant's budget is spent.
   date against `monthly_cost_usd`. Over either → `429 budget.exhausted`. Cached per tenant for 30 seconds in
   Valkey; on a cache failure, compute directly. The gateway's key budget is the authoritative backstop.
 - **Early warning.** Crossing 80 % of either limit emits one outbox event `tenant.budget_warning` per period
-  and sets the gauge `aep_tenant_budget_used_ratio`.
+  and sets the gauge `aep_tenant_budget_used_ratio` (an instrument WP-7.1 creates).
 - **Rollup.** Upsert one row per (tenant, day, capability, profile), recomputing the current and previous day
   in full each run so late rows are included. Idempotent.
 - **Reconcile.** Joins on the request id sent in `x-litellm-trace-id`. A relative drift above 2 % for a tenant
-  sets `aep_cost_reconciliation_drift_ratio` and logs a warning with the totals — never the request content.
+  sets `aep_cost_reconciliation_drift_ratio` (WP-7.1 creates it) and logs a warning with the totals — never the request content.
 - **Response caching stays off** (06 §7).
 
 ### Tests
@@ -395,7 +413,8 @@ once a tenant's budget is spent.
 | `test_calls_use_the_tenant_key_not_the_master_key` | |
 
 `aep/tests/integration/test_usage_rollup.py`: `test_rollup_matches_source_rows`; `test_rollup_is_idempotent`;
-`test_late_row_included_on_next_run`; `test_usage_api_is_tenant_scoped_and_permissioned`.
+`test_late_row_included_on_next_run`; `test_usage_api_is_tenant_scoped_and_permissioned`;
+`test_reconcile_job_may_open_an_ops_session`.
 
 `aep/tests/e2e/test_gateway_keys_e2e.py`: `test_key_registered_and_usable`;
 `test_tiny_budget_is_enforced_by_gateway` (register a throw-away tenant with a budget of 0.000001).
@@ -428,7 +447,7 @@ Charge-back invoicing, per-user budgets, provider-side cost optimisation, prompt
 
 **Goal.** The kill switch, the audit and trace read APIs, complete readiness, audit export and verification, and
 the runbooks.
-**Size.** M · **Depends on.** WP-5.3, WP-5.6, WP-1.5
+**Size.** M · **Depends on.** WP-5.3, WP-5.6, WP-5.7, WP-1.5
 **Read first.** 04 §6.3, §6.4, §11, §4.7 (who may use which stop); 02 §6 (kill switch, audit events, unknown
 outcomes), §7; 07 §7, §8; 03 §9.
 
@@ -436,24 +455,31 @@ outcomes), §7; 07 §7, §8; 03 §9.
 
 | File | Content |
 |---|---|
-| `aep/src/aep/registry/killswitch.py` | `suspend(scope, id, reason, actor)` |
-| `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `GET /v1/admin/audit-events` |
+| `aep/src/aep/registry/killswitch.py` | `suspend(scope, id, reason, actor)`; `lift(scope, id, comment, actor)` — returns one item that was stopped on its own to the status its release has |
+| `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `POST /v1/admin/kill-switch/lift` (02 §6), `GET /v1/admin/audit-events` |
 | `aep/src/aep/api/routers/traces.py` | `GET /v1/traces/{trace_id}` |
 | `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, and the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19); Valkey and Temporal reported but non-fatal |
-| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store; daily chain verification for every tenant |
+| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3) |
 | `aep/src/aep/cli.py` | `aep audit export`, `aep audit verify --all`, `aep workflows cancel --tenant <id> --capability <id>` |
-| `docs/runbooks/*.md` | The runbooks of 07 §7 except four whose commands do not exist yet — `test_runbooks.py` fails a runbook that names a command which does not exist, so each is written by the work package that delivers its commands: "Suspected poisoned content" (WP-6.11), "Offboard a tenant" and "Operator access to a tenant's data" (WP-7.7), "Suspected cross-tenant exposure" (WP-7.8). "Lock an account" is written here, against the endpoints and `aep subjects` commands of WP-1.5. "A write with an unknown outcome" is written against the endpoints of WP-5.6 and names, for each sample and collections write capability, where in its system of record to look |
+| `docs/runbooks/*.md` | The runbooks of 07 §7 except four whose commands do not exist yet — `test_runbooks.py` fails a runbook that names a command which does not exist, so each is written by the work package that delivers its commands: "Suspected poisoned content" (WP-6.11), "Offboard a tenant" and "Operator access to a tenant's data" (WP-7.7), "Suspected cross-tenant exposure" (WP-7.8). "Lock an account" and "Approval backlog" are written here, against the endpoints and `aep subjects` commands of WP-1.5 and `aep approvals check` of WP-5.7. "A write with an unknown outcome" is written against the endpoints of WP-5.6 and names where in its system of record to look for each write capability that exists at this point (the sample pack's); WP-9.5 adds the collections write capability's section to the same file |
 | `deploy/grafana/alerts.yaml` | The alerts of 06 §8 as provisioning rules, including the five about guards (a self-check gauge at zero, a surge of findings from one source or tool, one subject with many `injection` findings, the external detector failing, documents waiting for a screening decision) and the six about identity and isolation (an isolation check at zero, an isolation check that has not run for 36 hours, any cached value with the wrong owner, a locked account still being tried, an administrative change waiting too long, a lock that left a tenant with no administrator). An alert is a query over metric names; these do not wait for the work packages that emit them |
 
 ### Specification notes
 
-- **Kill switch.** Scope `capability`, `agent`, `tool` or `pack`. Sets the item — or every item of the pack's
-  active release — to `suspended`, records the transition, bumps the registry revision, and emits audit
+- **Kill switch.** Scope `capability`, `agent`, `tool` or `pack`. Sets the item — or, for `pack`, the pack's
+  active release as a whole — to `suspended`, records the transition (for one item, with `item_kind` and
+  `item_id` on the `control.registry_transitions` row, 03 §4), bumps the registry revision, and emits audit
   `killswitch.activated` under tenant `_platform`, all in one transaction. Requires `platform.killswitch` **in
   the operator tenant** (`killswitch.use` is an operator action, 04 §4.7 — it stops the item for every tenant)
   and a non-empty reason. A tenant's own stops — the capability switch, disabling a pack, a lock — are WP-1.5's. It does not cancel running work: a task that reaches the invoker afterwards fails with
   `capability.revoked`, and `aep workflows cancel` cancels what is in flight when the operator decides to.
-- **Recovery** is the ordinary `suspended → active` transition, refused for the subject who suspended.
+- **Recovery.** A suspended release goes back through the ordinary `suspended → active` transition
+  (`POST /v1/registry/releases/{id}/transitions`), refused for the subject who suspended. One item that was
+  stopped on its own — a capability, agent or tool — goes back through `POST /v1/admin/kill-switch/lift`
+  (02 §6; `platform.registry.activate` in the operator tenant, 08 §9): `lift` returns it to the status its
+  release has, records the transition with `item_kind` and `item_id`, bumps the registry revision and audits
+  `registry.transition` under `_platform`. It is refused (`403 policy.denied`) for the person who stopped
+  the item, and `scope = pack` is `422 request.invalid` — a release is lifted by the transition endpoint.
 - **Audit API.** Filters `event_type`, `request_id`, `from`, `to`, `outcome`; cursor pagination by `seq`;
   results only from the caller's tenant; needs `platform.audit.read`. Platform-level events (tenant
   `_platform`) are returned only to an operator holding `platform.tenants.manage` (`?scope=platform`, policy
@@ -481,14 +507,17 @@ outcomes), §7; 07 §7, §8; 03 §9.
 |---|---|
 | `test_suspend_capability_takes_effect` | Within 5 s: absent from discovery; routing to it refuses; `invoke` → `404` |
 | `test_in_flight_task_fails_with_capability_revoked` | A workflow paused before a task whose capability is then suspended |
-| `test_suspend_tool_blocks_gateway` | `tool.not_registered`; `ToolSpy` empty |
+| `test_suspend_tool_blocks_gateway` | `capability.unavailable` — a tool stopped on purpose is not an internal error (02 §11.4 step 1); `ToolSpy` empty |
 | `test_suspend_pack_suspends_every_item` | |
 | `test_requires_permission_and_reason` | |
 | `test_kill_switch_refused_outside_operator_tenant` | `grace`, whose role is named `platform_admin` in `globex` → `policy.denied` with `scope.operator_only`; nothing suspended (S66) |
 | `test_kill_switch_refused_for_a_service_identity` | A service client of the operator tenant, with `platform.killswitch` written straight into its bindings → `policy.denied` with `service.not_permitted` (S72) |
 | `test_readiness_needs_the_operator_tenant` | With the operator tenant missing, and with it suspended: `503`, the report naming `operator_tenant` |
 | `test_audited_under_platform_tenant` | |
-| `test_reactivation_refused_for_suspender_allowed_for_another_admin` | `carol` suspends; `carol` cannot re-activate; `frank` can |
+| `test_lift_refused_for_the_person_who_stopped_it_allowed_for_another_admin` | `carol` suspends `weather.current.read` alone; `carol`'s `POST /v1/admin/kill-switch/lift` → `403 policy.denied`; `frank`'s → `200`, the item is `active` again and discovery lists it within 5 s |
+| `test_lift_returns_the_item_to_its_releases_status_and_is_audited` | The transition row carries `item_kind` and `item_id`; audit `registry.transition` under `_platform`; the release itself was never `suspended`; `scope = pack` → `422` |
+| `test_release_suspended_by_the_pack_scope_goes_back_through_the_transition_endpoint` | `carol` suspends a pack; `carol` cannot transition it back; `frank` can |
+| `test_audit_verify_job_may_open_an_ops_session` | The name is in `ALLOWED_OPS_JOBS`; the job sets `aep_audit_chain_ok{tenant}` (WP-7.1 created the instrument) |
 
 `aep/tests/integration/test_audit_api.py`: `test_filters_and_pagination`; `test_only_callers_tenant`;
 `test_requires_audit_read`; `test_platform_events_need_operator`; `test_operator_cannot_read_another_tenants_events`
@@ -518,7 +547,9 @@ curl -fsS -X POST localhost:8100/v1/admin/kill-switch -H "Authorization: Bearer 
   -H 'Content-Type: application/json' \
   -d '{"scope":"capability","id":"weather.current.read","reason":"acceptance test"}'
 sleep 5 && make aep-ask Q="What is the weather in Hanoi today?" USER=alice     # status "refused"
-# then re-activate as frank through POST /v1/registry/releases/{id}/transitions
+# then lift it as frank — carol, who stopped it, is refused
+curl -fsS -X POST localhost:8100/v1/admin/kill-switch/lift -H "Authorization: Bearer $(make -s aep-token USER=frank)" \
+  -H 'Content-Type: application/json' -d '{"scope":"capability","id":"weather.current.read","comment":"acceptance test"}'
 uv run aep audit verify --all
 ```
 
@@ -559,7 +590,7 @@ deep-dives/04 §3.17.
 | `aep/src/aep/cli.py` | `aep understanding export --tenant <id> [--pack <pack_id>] [--since <date>] --out <dir>`; `aep plans report --tenant <id> [--since 30d] [--format table\|json]`; `aep plans export <plan_id> --tenant <id> [--out <file>]` |
 | `aep/src/aep/evaluation/plans_report.py` | `plan_shape(plan) -> Shape`; `report(tenant_id, since) -> list[ShapeRow]`; `export_workflow(plan, registry) -> dict` (a `Workflow` manifest skeleton) |
 | `aep/src/aep/memory/erasure.py`, `aep/src/aep/worker/jobs/retention.py` | Cover the new tables (03 §13) |
-| `aep/src/aep/devtools/seed.py` | Development tenant `acme`: `understanding.review_enabled = true`; bind `platform.understanding.review` to `role:data_steward` |
+| `aep/src/aep/devtools/seed.py` | Development tenant `acme`: `understanding.review_enabled = true`. `platform.understanding.review` is bound to `role:data_steward` by the local seed's platform bindings (04 §2.3, "Where each seed comes from"); add the binding here only if WP-0.3's seed does not already write it |
 | `aep/tests/security/test_review_access.py` | Scenario S29 |
 
 ### Specification notes
@@ -998,8 +1029,9 @@ check itself would notice if it could.
 |---|---|
 | `aep/src/aep/common/types.py`, `aep/src/aep/common/ports.py` | `CheckResult` (02 §21.7) in `types` — the port returns it, and `common` cannot import `evaluation`; the `IsolationCheck` port — `check_new_tenant(tenant_id) -> list[CheckResult]` — in `ports`. This work package creates the port and binds it; WP-7.7 is its first caller |
 | `aep/src/aep/evaluation/isolation.py` | `IsolationDeps` (the runtime, control and ops engines, the knowledge provider, the cache, the object store, the gateway-key function, the tenants repository); `audit(conn, *, request_roles=…) -> list[CheckResult]`; `check(deps) -> list[CheckResult]`; `check_new_tenant(deps, tenant_id) -> list[CheckResult]`; `ensure_canaries(deps)`; `NOT_COVERED` — the fixed list both commands print. The module imports nothing from `aep.runtime` or `aep.api` |
-| `aep/src/aep/worker/jobs/isolation_check.py` | Daily: run both, set `aep_isolation_check_ok{check}` and `aep_isolation_tables_not_exercised`, set `aep_isolation_check_last_run_timestamp_seconds` when it finishes — whatever it found — and audit `isolation.check_failed` under `_platform` for each failure. Added to `JOBS` and to `ALLOWED_OPS_JOBS` |
-| `aep/src/aep/cli.py`, `aep/src/aep/api/app.py`, `aep/src/aep/worker/__main__.py` | `aep isolation audit [--json]`; `aep isolation check [--json]` — exit non-zero on any failure. The entry points build `IsolationDeps` from the container and bind the `IsolationCheck` port to `check_new_tenant` |
+| `aep/src/aep/worker/jobs/isolation_check.py` | Daily: run both, set `aep_isolation_check_ok{check}` and `aep_isolation_tables_not_exercised`, set `aep_isolation_check_last_run_timestamp_seconds` when it finishes — whatever it found — and audit `isolation.check_failed` under `_platform` for each failure (the three instruments are WP-7.1's). Added to `JOBS` and to `ALLOWED_OPS_JOBS` (the job name is `isolation_check`) |
+| `.github/workflows/aep.yml` | The "Integration and security" job sets `AEP_TEST_ADMIN_DB_URL` to the service container's superuser URL (02 §19, 07 §6.2); without it the isolation tests would skip, and a skipped test fails that stage |
+| `aep/src/aep/cli.py`, `aep/src/aep/api/main.py`, `aep/src/aep/worker/__main__.py` | `aep isolation audit [--json]`; `aep isolation check [--json]` — exit non-zero on any failure. The entry points build `IsolationDeps` from the container and bind the `IsolationCheck` port to `check_new_tenant` |
 | `Makefile` | `aep-isolation` (both); the pipeline of 07 §6.3 runs it after each roll-out |
 | `aep/tests/security/test_isolation_checks.py` | The tests below |
 | `docs/runbooks/suspected-cross-tenant-exposure.md` | The runbook of 07 §7, naming the two commands |
@@ -1030,8 +1062,9 @@ check itself would notice if it could.
     and the tables on which `aep_purge` holds DELETE are exactly its entries not marked `keep`.
 - **Canaries.** `ensure_canaries` creates tenants `aep-canary-a` and `aep-canary-b` with
   `tenants.create_system` (WP-0.3) and, in each, one conversation, one request, one message, one role
-  binding and — through the ingestion path of WP-6.1 with a fixed embedding — one knowledge document whose
-  passage is a unique sentence. Rows for workflows, approvals and proposals are added only when their tables
+  binding and one knowledge document whose passage is a unique sentence. The document is written through the
+  knowledge provider — `provider.upsert_documents` with a fixed vector — and not through `IngestionService`:
+  no model is called, because the canary tenants have a zero budget and no gateway key. Rows for workflows, approvals and proposals are added only when their tables
   exist (`to_regclass`), so the check works at any later point of the plan without being rewritten.
   `CANARY_TABLES` is the list of tables it writes.
 - **`check`**, each as its own `CheckResult`:
@@ -1059,8 +1092,10 @@ check itself would notice if it could.
   - `storage` — `ObjectStore` (WP-6.7) refuses, for tenant A, a key that climbs out of A's prefix towards
     `aep-canary-b/`, and a `get` of B's canary object through A's tenant id finds nothing;
   - `keys` — `tenant_gateway_key` differs for A and B and neither equals the master key.
-- **`check_new_tenant(deps, tenant_id)`** runs `rows`, `unset` and `objects` with the new tenant in the place
-  of canary A against canary B, and is what provisioning calls through the port (WP-7.7).
+- **`check_new_tenant(deps, tenant_id)`** calls `ensure_canaries` first — canary B must exist, and on a
+  database that has never run the daily job it does not yet — and then runs `rows`, `unset` and `objects`
+  with the new tenant in the place of canary A against canary B. It is what provisioning calls through the
+  port (WP-7.7).
 - **Output.** Both commands print a table of checks, the tables not exercised, and `NOT_COVERED`: the
   semantic layer and the warehouse behind it; the model provider's prompt cache; anything done through a
   cross-tenant database role by hand. The same list is in every `CheckResult.not_covered` of the JSON form.
@@ -1071,11 +1106,15 @@ check itself would notice if it could.
 - **Making the checks testable.** `audit` takes its roles as a parameter and every check takes its engines
   from `IsolationDeps`, so the tests below point them at a **scratch database** and at **scratch roles**,
   alter those, and drop them. The scratch database is created empty and migrated — `create database
-  aep_isolation_scratch owner aep_migrator`, then `alembic upgrade head` against it, then
-  `ensure_canaries`; not from a template, which PostgreSQL refuses while the suite's own connections to
-  `aep_test` are open. Creating a database and a role needs more than any `aep_*` role has: the tests read
+  aep_isolation_scratch owner aep_migrator`, then the extensions the first migration asserts —
+  `create extension vector` and `create extension pg_trgm`, run in the scratch database through
+  `AEP_TEST_ADMIN_DB_URL`, because the Compose initialisation script creates them only in `aep` and
+  `aep_test` — then `alembic upgrade head` against it, then `ensure_canaries`; not from a template, which
+  PostgreSQL refuses while the suite's own connections to `aep_test` are open. Creating a database and a role needs more than any `aep_*` role has: the tests read
   an administrative connection from `AEP_TEST_ADMIN_DB_URL` (test-only; the Compose stack's Postgres
-  superuser; set in CI) and skip with a clear reason when it is absent. A scratch role
+  superuser; set in CI by the workflow row above) and skip with a clear reason when it is absent — except
+  when `CI` is set, where its absence fails the test: a skipped isolation test must not pass a pipeline
+  silently (00-plan rule 21). A scratch role
   (`aep_scratch_app`, with the grants and the policies of `aep_app` in the scratch database) is what a test
   gives `BYPASSRLS` or a membership to. No test alters `aep_app` or the shared test database, and none
   relies on DDL inside a transaction that another connection would have to see.
@@ -1097,6 +1136,9 @@ check itself would notice if it could.
 | `test_last_run_gauge_is_set_even_when_a_check_fails` | |
 | `test_canaries_are_system_tenants` | Not listed, not billed, not offboardable |
 | `test_check_new_tenant` | Passes for a fresh tenant; fails when that tenant's row policy is removed in the scratch database |
+| `test_check_new_tenant_creates_the_canaries_when_missing` | On a database where the daily job never ran, `check_new_tenant` creates canary B first and passes |
+| `test_canary_document_is_written_without_a_model_call` | `ensure_canaries` with a `FakeModelGateway` that fails on any call: the document is there, with the fixed vector |
+| `test_isolation_job_may_open_an_ops_session` | `isolation_check` is in `ALLOWED_OPS_JOBS` |
 | `test_vector_check_calls_no_model` | `FakeModelGateway` records no call |
 | `test_output_ends_with_not_covered` | Text and JSON forms, with the tables not exercised |
 

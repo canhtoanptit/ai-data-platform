@@ -36,7 +36,7 @@ consensus, and found these gaps:
 
 **The three conditions are established by the platform** (04 §7.1). Private data is assumed for every run.
 Exposure is taint. A way out is a side effect, or a tool that can connect to a host that is not internal:
-`is_external` over the tool's egress list and the operator's `AEP_INTERNAL_HOSTS` (02 §20.8). Rule S27
+`is_external` over the tool's egress list and the operator's `AEP_INTERNAL_HOSTS` (02 §20.8). Rule SF27
 requires the manifest to say so; the policy input carries the computed value regardless.
 
 **An agent that has read untrusted text sends nothing outside.** Policy denies an external call in a tainted
@@ -46,7 +46,7 @@ approval by another person. Calls before the first untrusted read are unaffected
 **Taint is precise** (02 §20.7). It is set by passages from a source that is not `trusted`; by a result of a
 tool whose output is untrusted — judged per result where the adapter can tell, as the semantic adapter can;
 by any MCP result; by history or a summary that a tainted request wrote; and by a proposal made in a tainted
-run. A source is `trusted` only with a stated `trustBasis` — who may publish, who reviews (rule S28). For
+run. A source is `trusted` only with a stated `trustBasis` — who may publish, who reviews (rule SF28). For
 content shipped in the signed pack that is enough; for content pushed from a tenant's own systems the
 declaration takes effect only where that tenant lists the source (`guards.trusted_sources`), because who can
 publish there is the tenant's fact and not the pack's. A tenant may ignore every declaration
@@ -54,7 +54,7 @@ publish there is the tenant's fact and not the pack's. A tenant may ignore every
 
 **Taint can be contained in one way.** A capability with `risk.boundedOutput` has a closed output schema —
 booleans, enumerations of at most 50 values, integers in a range of at most 100, sets of listed values, and
-nothing else: no string, no date, no other number (rule S29, written as an allow-list). Its result is the
+nothing else: no string, no date, no other number (rule SF29, written as an allow-list). Its result is the
 validated output alone — no interpretation, artifacts or citations travel beside it — recorded as not
 tainted, and the audit event `taint.contained` names what it read. It cannot name a record or carry text
 onward; it can choose among values its author listed, which the control owner reviews (rule K14).
@@ -126,7 +126,7 @@ complete the picture.
 ## Consequences
 
 - Manifests gain `risk.boundedOutput`, `trustBasis`, `dataProtection.identifiers` and
-  `rateLimit.perSubjectPerHour`; rules C13, S27–S30 and warnings K13–K14 check them.
+  `rateLimit.perSubjectPerHour`; rules C13, SF27–SF30 and warnings K13–K14 check them.
 - The operator maintains `AEP_INTERNAL_HOSTS`. Adding a host to it removes an approval; it is reviewed like
   a firewall rule.
 - Tenant settings gain `guards.detection`, `guards.values`, `guards.strict_sources`, `guards.trusted_sources`,

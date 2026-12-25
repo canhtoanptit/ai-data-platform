@@ -61,13 +61,13 @@ idempotency key it is retried with the same key. If the capability declares `rec
 capability answering whether the action happened — that runs three times, after waits of 5 s, 30 s and
 120 s, and the write is not re-sent: found means succeeded once; not found three times means it did not
 happen. Otherwise the workflow stops **without compensating**, raises an alert, and a person records the
-outcome. A tier R3 capability must have one of the first two (rule S20), and a capability that claims to be
-idempotent must say how — the upstream replays by key, or the operation is naturally repeatable (rule S26) —
+outcome. A tier R3 capability must have one of the first two (rule SF20), and a capability that claims to be
+idempotent must say how — the upstream replays by key, or the operation is naturally repeatable (rule SF26) —
 because the platform repeats an unanswered call on that claim. An engine that loses the activity executing a
 write marks the execution unknown before reporting it, so it is never left looking as if it were running.
 
 **Compensation** is authorised by the action it undoes: it needs the permission and is audited, and it does
-not require a new confirmation or approval. The exemption is fenced (rule S24): the undo capability declares
+not require a new confirmation or approval. The exemption is fenced (rule SF24): the undo capability declares
 under `risk.undoes` what it reverses, is not of a higher tier, and binds only to its own step's output; and
 the task-id prefix `undo_` is reserved to the tasks the core creates.
 
@@ -106,7 +106,7 @@ should be rejected.
 - The sample scenario T05 gains a confirmation before the approval; T18 (a write whose outcome is unknown)
   and T19 (an agent proposes an action) are new.
 - Pack authors declare more for a write: confirmation mode, routes, evidence, acknowledgements, and either
-  idempotency or a `reconcile`. Rules S20–S26 and C12, and warning K12, check them.
+  idempotency or a `reconcile`. Rules SF20–SF26 and C12, and warning K12, check them.
 - The owner of each system of record has work to do before a tier R3 action can ship.
 - The platform now sends outbound notifications, which is a new egress to configure and monitor.
 - Four work packages are new (WP-5.5 the requester's confirmation, WP-5.6 unknown outcomes, WP-5.7
@@ -128,6 +128,16 @@ should be rejected.
 - A pack cannot appoint approvers: its routes name principals, but only the tenant's role bindings let them
   decide.
 - New scenarios S43–S47 (04 §12).
+
+*Note, 2026-12-25 (review of the whole design).* Four rules were added where this decision met the identity
+rules of [ADR-024](./ADR-024-identity-administration-isolation.md). A write whose outcome is unknown stays
+unknown when the attempt to repeat it or look it up is refused — because its requester was locked, a budget
+ran out, an approval lapsed: a refusal to look again does not make "may have happened" into "failed"
+(02 §10.2). An undo is not stopped by a lock, a suspension or a closed authorization window, since refusing
+it would leave a write standing *because* the account was stopped (04 §3.5). An approval counts only while
+the person who gave it is not locked (02 §13.3). And values a capability takes from the request context —
+today's date above all — are fixed when a step is first checked, so the action approved overnight is the
+action that runs (05 §7).
 
 ## Revisit when
 

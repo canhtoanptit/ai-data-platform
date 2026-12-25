@@ -231,7 +231,7 @@ later without untangling it first.
 |---|---|---|---|---|
 | Ingress / API gateway | Adopt (nginx locally; Envoy Gateway in production) | TLS, coarse rate limits, routing `/v1/*` → `aep-api`, `/api/*` → collections API | none | 07 §2 |
 | Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles granted through each organisation's own groups, service accounts | own DB | 04 §2 |
-| Auth + request context | Build `aep.auth`, `aep.context` | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
+| Auth + request context | Build `aep.auth`, `aep.runtime` (`context.py`) | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
 | Guards | Build `aep.guardrails`; an external detector is optional and adopted, never built | Rules at four boundaries — the user's message, a document at ingestion, a tool result, a result's text: invisible characters removed, secrets redacted, images and raw HTML removed, links and contact details kept only if the run was given them. Detectors as sensors with a watch-only mode. Taint, and what a tainted run may not do. Findings stored for review | `runtime.guard_findings` | 04 §7, 02 §20; [deep dive 06](../deep-dives/06-guardrails-and-untrusted-content.md) |
 | Intent + entities | Build `aep.intent` | Intents declared by description and examples; a cascade of pattern or exact example, similarity, then a small model choosing from a closed list; entity extraction and normalisation; values from systems of record resolved as the caller | — | 05 §3, §4.5; [deep dive 01](../deep-dives/01-understanding-requests.md) |
 | Router | Build `aep.routing` | Capability discovery, policy pre-check, deterministic execution-mode selection, clarification | — | 05 §4 |
@@ -328,8 +328,8 @@ The twelve steps of the specification (§4.1), with the module that owns each.
 |---|---|---|---|
 | 1 | Ingress | `aep.api` | Size limit, content type, idempotency lookup |
 | 2 | Authenticate | `aep.auth` | Signature, issuer, audience, expiry, tenant resolution |
-| 3 | Normalise | `aep.context`, `aep.guardrails` | Unicode normalisation, locale and timezone resolution, input guards |
-| 4 | Build context | `aep.context`, `aep.memory` | Conversation window and pending clarification — only the caller's own |
+| 3 | Normalise | `aep.runtime`, `aep.guardrails` | Unicode normalisation, locale and timezone resolution, input guards |
+| 4 | Build context | `aep.runtime`, `aep.memory` | Conversation window and pending clarification — only the caller's own |
 | 5 | Understand | `aep.intent` | Rules, then model fallback; entities; whether the message holds several requests |
 | 6 | Discover capabilities | `aep.routing`, `aep.registry` | Tenant-enabled, active, policy pre-checked |
 | 7 | Select execution mode | `aep.routing` | Decision table (02 §8.4), applied to each part of a compound request (02 §8.7) |
@@ -417,8 +417,10 @@ sequenceDiagram
     A-->>U: 202 Accepted + status URL
     TP->>WK: preflight create_po
     WK->>O: capability.invoke?
-    O-->>WK: allow, require_approval
-    WK->>WK: create approval (payload hash)
+    O-->>WK: allow, require_confirmation, require_approval
+    WK->>WK: create the record (payload hash), awaiting the requester's confirmation
+    U->>A: POST /v1/approvals/{id}/confirmation {confirm, payload_hash}
+    A->>A: record pending — the approvers are told
     Note over TP,WK: workflow waits — hours or days, survives restarts
     AP->>A: POST /v1/approvals/{id}/decision {approve, payload_hash}
     A->>TP: update: approval decided
@@ -432,8 +434,9 @@ sequenceDiagram
     TP-->>A: completed (projection updated)
 ```
 
-If the arguments differ from what was approved, step 15's comparison fails with `approval.mismatch` and the
-order is not created.
+The request was a sentence, so the requester first confirms what the platform understood (steps 8–10,
+02 §13.4); a request submitted from a form goes straight to the approver. If the arguments differ from what
+was approved, step 17's comparison fails with `approval.mismatch` and the order is not created.
 
 ---
 

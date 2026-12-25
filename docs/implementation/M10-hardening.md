@@ -12,7 +12,7 @@ that fills in file-level detail in the same format as the earlier milestones.
 | Work package | Do it when | Depends on |
 |---|---|---|
 | WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3 |
-| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.8 |
+| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.7, WP-7.8 |
 | WP-10.3 Langfuse | Prompt or model work needs side-by-side comparison and annotation | WP-7.1 |
 | WP-10.4 Identity hardening | A downstream system accepts only identity-provider tokens (A); leavers must be stopped without anyone calling the lock (B); a tenant requires its own identity provider (C); the portal's tokens must be useless to a thief (D) | WP-5.4, WP-5.2, WP-1.5 |
 | WP-10.5 Red-team suite and event bus | Before production; or when an ADR-008 threshold is met | WP-7.2, WP-4.2 |
@@ -89,6 +89,7 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 | `deploy/k8s/chart/` | Helm chart: `aep-api` and `aep-worker` Deployments, each with an OPA sidecar; migration Job (pre-upgrade hook); Services; HPA for the API; a KEDA `ScaledObject` for the worker on Temporal backlog; PodDisruptionBudgets; a default-deny NetworkPolicy plus the allowed flows of 07 §5; ServiceAccounts; ExternalSecret resources |
 | `deploy/k8s/values-{staging,prod}.yaml` | Example values with no secrets |
 | `deploy/k8s/opa/` | OPA configuration for signed bundle download and decision logging |
+| `aep/policies/platform/decision_log_mask.rego` | The decision-log masking rule (`package system.log`, rule `mask`) that removes the subject, roles, groups, attributes and argument summary from every logged decision (04 §4.5). It is part of the policy bundle — written here, because no earlier work package delivers one — and the chart has no switch for it |
 | `aep/src/aep/common/secrets.py` | `OpenBaoSecretResolver` |
 | `.github/workflows/policy-bundle.yml` | Build, test, sign and push the policy bundle |
 | `deploy/otel/collector-gateway.yaml` | Tail sampling (06 §2.5) |
@@ -121,9 +122,11 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
   database's audit extension and ship its log to storage operators cannot edit; give `aep_ops`, `aep_auditor`
   and `aep_migrator` no standing human login; the migration Job and the worker are the only workloads that
   mount their credentials. `AEP_DB_PURGE_URL` is in no Deployment: the chart ships a `Job` template for
-  `aep tenants purge`, disabled by default, that is the only object able to mount the purge role's secret.
-- **The decision log** leaves the sidecar masked (04 §4.5): the bundle's masking rule is part of
-  `aep/policies/platform`, and the chart does not offer a switch for it.
+  `aep tenants purge` (the command is WP-7.7's, which is why this work package depends on it), disabled by
+  default, that is the only object able to mount the purge role's secret.
+- **The decision log** leaves the sidecar masked (04 §4.5): the masking rule is
+  `aep/policies/platform/decision_log_mask.rego` (the deliverable above), built into every bundle, and the
+  chart does not offer a switch for it.
 - After each roll-out the pipeline runs `make aep-isolation` against the release (WP-7.8) and stops the
   promotion on a failure.
 - Migrations are expand-only within a release (07 §6.3) so the previous image keeps working during a roll-out.
@@ -135,7 +138,9 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 `test_decision_log_holds_no_subject` (one decision logged by the sidecar as the chart configures it: no subject id, role, group, attribute or argument summary in the line — 04 §4.5; settle the form of the engine's masking rule against the pinned version here and record it);
 `test_unsigned_bundle_is_refused` and `test_wrongly_signed_bundle_is_refused` against the sidecar as the
 chart configures it; in the `kind` install, a pod without the `aep` labels cannot open a connection to the
-model gateway; the chart fails to render without `cell.id` and `cell.region`;
+model gateway — the CI cluster is created with `kind`'s default CNI disabled and Calico installed, because the
+default CNI does not enforce NetworkPolicy and the test would pass or fail for no reason; on any cluster whose
+CNI does not enforce it the network-policy acceptance does not run, and says so; the chart fails to render without `cell.id` and `cell.region`;
 `test_openbao_resolver` against a development-mode OpenBao container; an install into a `kind` cluster in CI
 that reaches ready and serves T01.
 
@@ -210,11 +215,14 @@ standard token exchange (RFC 8693), the admin REST API and DPoP (RFC 9449).
 |---|---|---|
 | A | `aep/src/aep/auth/token_exchange.py` | `exchange(subject_token, audience) -> ExchangedToken` |
 | A | `aep/src/aep/tools/connector_auth.py` | Mode `token_exchange` |
+| A | `aep/src/aep/registry/rules/safety.py` | The validator rule: a tool declaring `token_exchange` on a capability that can run durably (a workflow, or a step of one) fails validation. It takes the next free `SF` id, and its row is added to 08 §12 in the same change |
 | B | `aep/src/aep/auth/directory.py` | `DirectoryStatus.disabled_or_missing(tenant_id, subject_ids) -> set[str]` through the identity provider's admin API, with a service account that may only view users |
 | B | `aep/src/aep/worker/jobs/subject_status_sync.py` | Every 15 minutes, tenant by tenant: for each subject of `runtime.subjects` seen within the tenant's authorisation lifetime or owning a non-terminal workflow, ask `DirectoryStatus`; lock each one reported disabled or missing |
 | C | `aep/src/aep/auth/issuers.py` | `IssuerRegistry` — `AEP_AUTH_EXTRA_ISSUERS` (JSON: issuer → `{ jwks_url, tenant_id, audience }`); `TokenVerifier` selects the key set by the token's `iss` |
 | D | `aep/src/aep/auth/dpop.py` | `verify_proof(request, claims)` — RFC 9449 §4.3, with a `jti` replay cache in Valkey |
 | A, B | `deploy/keycloak/bootstrap.py` | A confidential client `aep-exchange` permitted to exchange; a service account `aep-directory-read` with the `view-users` role only |
+| D | `deploy/keycloak/aep-realm.json` | The `aep-portal` client issues DPoP-bound access tokens (RFC 9449) |
+| D | `web/src/auth/AuthProvider.tsx` | Turns the DPoP option of `oidc-client-ts` on and keeps the proof key in memory with the tokens. This file exists once WP-9.6 has landed; before that the realm change is made alone, and the acceptance of item D uses the SDK's DPoP flow from a test client |
 | C, D | `docs/platform/02-contracts.md` §19, `04` §3.1 | The new settings (`AEP_AUTH_EXTRA_ISSUERS`, `AEP_AUTH_DPOP` = `off` \| `accept` \| `require`) and the added verification step, in the same change |
 
 ### Specification
@@ -273,7 +281,7 @@ A: a test tool with `token_exchange` calls a stub that verifies a Keycloak-issue
 B: disabling `alice` in Keycloak and running `aep jobs run subject_status_sync` locks her; her pending
 purchase-order workflow fails at its next task with `subject.locked`, with no order created; enabling her
 again changes nothing until `frank` unlocks her. C: a second local realm issues a token that resolves to a
-third tenant. D: a captured portal token replayed from another client is `401`.
+third tenant. D: a captured portal token replayed from another client is `401` (the portal's own sign-in, once WP-9.6 exists; before that, a test client that signs in through the SDK's DPoP flow).
 
 ### Out of scope
 

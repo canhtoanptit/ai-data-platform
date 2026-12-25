@@ -73,6 +73,7 @@ flowchart LR
     W57 --> W71
     W58 --> W71
     W56 --> W74
+    W57 --> W74
     W56 --> W82
     W58 --> W82
     W57 --> W95
@@ -90,11 +91,14 @@ flowchart LR
     W65 --> W66
     W61 --> W67[6.7 knowledge from source systems]
     W31 --> W67
+    W42 --> W67
+    W63 --> W67
     W64 --> W68[6.8 output: markup, links, values]
     W58 --> W68
     W64 --> W69[6.9 containment: outside hosts, bounded outputs]
     W58 --> W69
     W63 --> W69
+    W72 --> W69
     W64 --> W610[6.10 detector, review, screening decisions]
     W66 --> W610
     W67 --> W610
@@ -132,6 +136,7 @@ flowchart LR
     W61 --> W78
     W67 --> W78
     W78 --> W102
+    W77 --> W102
     W72 --> W78
     W73 --> W78
     W74 --> W78
@@ -185,6 +190,10 @@ Rules for scheduling:
   onto the policy engine, and before WP-5.2, which gives its lock something to cancel.
 - WP-3.1 (policy) is numbered in M3 to match the specification's milestones but is scheduled **before WP-2.4**,
   which needs it.
+- WP-6.9 and WP-6.11 are numbered in M6 with the rest of the containment work but are built **after** the
+  parts of M7 they stand on — WP-6.9 after WP-7.2 (the evaluation harness and its egress recorder), WP-6.11
+  after WP-7.2 and WP-7.4. M6 is therefore complete only once those have merged; nothing else in M6 waits
+  for them.
 - The five M10 work packages are independent of one another and of M9; each has a trigger in its milestone
   file. They are specified more briefly and start with a short design note.
 
@@ -300,7 +309,10 @@ Built up by the early work packages and used by all later ones. Do not create pa
 |---|---|---|---|
 | `FixedClock`, `SequentialIds` | `aep/tests/support/determinism.py` | WP-0.1 | Deterministic time and ids |
 | `settings` fixture | `aep/tests/conftest.py` | WP-0.1 | `Settings` for `AEP_ENV=test` |
-| `db`, `tenant_session` fixtures | `aep/tests/integration/conftest.py` | WP-0.3 | Migrated `aep_test`; tables truncated between tests |
+| `db`, `tenant_session`, `reseed` fixtures | `aep/tests/conftest.py`, `aep/tests/support/db.py` | WP-0.3 | Migrated `aep_test`, visible to the unit, integration, security and end-to-end tests alike. Tables are emptied between tests **except the seed rows** — `_platform`, the development tenants, their `platform` bindings, the registered service client — which `reseed` restores if a test removed them |
+| `counters` | `aep/src/aep/observability/counters.py` | WP-0.3 | `inc`, `value`, `reset`: in-process counters a test can read before the metrics module exists. WP-7.1 exports them as the metrics of the same name |
+| `rls()`, `apply_grants()` | `aep/migrations/_helpers.py` | WP-0.3 | The two row policies of a tenant table, and the grant block that is safe at any revision (03 §2.1, §12). Every migration that creates a tenant table uses both |
+| `CapabilityCall`, `CapabilityResult`, the preflight results | `aep/src/aep/common/capabilities.py` | WP-3.3 | The types every caller of the invoker speaks in, below the layer the invoker is in (05 §7) |
 | `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's — roles and groups inside the organization's entry, nothing at the top (04 §2.2); presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave`, `grace`, `heidi` matching 04 §2.4 (`heidi` takes `org=`); `mint_service(client_id)` for a machine caller |
 | `as_admin`, `held`, `confirm` | `aep/tests/support/admin.py` | WP-1.5 | A token with a fresh sign-in for administrative writes; the change id of a held change; its confirmation by a second user — so a test that forgets the second person fails instead of passing |
 | `PermissionCatalogue`, `WorkflowCanceller`, `IsolationCheck` | `aep/src/aep/common/ports.py` | WP-1.3, WP-1.5, WP-7.8 | What `policies` needs to know about packs without importing `registry`; what `auth` needs to stop a locked subject's work; what provisioning needs from the isolation check without `runtime` importing `evaluation`. The canceller's placeholder cancels nothing until WP-5.2 — correctly: before then no durable work exists |
@@ -323,11 +335,12 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `e2e` helpers | `aep/tests/e2e/conftest.py` | WP-3.3 | Real tokens from Keycloak for the development users; `ask(user, text)`; later `run_in_api` (WP-8.2) and `mint_txn_token` (WP-9.1) |
 | `FixtureModelGateway` | `aep/src/aep/models/fake.py` | WP-7.2 | Answers from the packs' mock-model fixture files, in process — used by evaluation in `mock` mode |
 | `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T24, S01–S80) → the test that proves it; a unit test checks every entry exists |
-| `EgressRecorder` | `aep/tests/support/egress.py` | WP-6.9 | An egress client that sends nothing and records what would have been sent — "nothing left for an outside host" becomes an assertion |
+| `FixtureEntityResolver` | `aep/src/aep/evaluation/entity_fixtures.py` | WP-7.2 | An entity resolver answering from a suite's own fixture file, for evaluation runs |
+| `EgressRecorder` | `aep/src/aep/evaluation/egress.py` | WP-7.2 | An egress client that sends nothing and records what would have been sent — "nothing left for an outside host" becomes an assertion |
 | `HostileModelGateway`, `StubToolRunner` | `aep/src/aep/models/hostile.py`, `aep/src/aep/evaluation/stub_tools.py` | WP-6.11 | A model that does whatever an attacker would want and tools that return hostile text, for the containment check (06 §8.2). Built only by the check's own harness, for its own tenant; no setting selects them |
 | `leaky` pack | `aep/tests/fixtures/packs/leaky/` | WP-6.11 | A valid pack that exercises every containment check; the test removes one platform control at a time and expects the matching check to fail |
 | Untrusted-content test items | `aep/tests/fixtures/testing_pack/` | WP-6.9 | `testing.note.read`, the bounded and free-text triage capabilities and their workflows; `testing.outside.search` and `testing.outside_agent`; `testing.memory_agent` (scenarios T20–T22) |
-| `valid_action` pack | `aep/tests/fixtures/packs/valid_action/` | WP-1.2 | A clean pack with a governed action declared in full — routes, acknowledgements, escalation, evidence, `reconcile`, a compensation, an agent with `mayPropose` — that meets rules S1, S20–S26, C6, C12 and K12 |
+| `valid_action` pack | `aep/tests/fixtures/packs/valid_action/` | WP-1.2 | A clean pack with a governed action declared in full — routes, acknowledgements, escalation, evidence, `reconcile`, a compensation, an agent with `mayPropose` — that meets rules SF1, SF20–SF26, C6, C12 and K12 |
 | Write-outcome test tools | `aep/tests/fixtures/testing_pack/` | WP-3.2, WP-5.6, WP-5.8 | `testing.write_slow` (a write that happens and is not answered, WP-3.2); `testing.write_then_timeout` with its idempotent, reconcilable and bare capabilities and the look-up `testing.unknown.find` (WP-5.6); `testing.proposing_agent` and `testing.untrusted_read` (WP-5.8) |
 | `ConfirmationReplies`, `ProposalStore`, `ProposalSink`, `Notifier`, `EngineSignals` | `aep/src/aep/common/ports.py` | WP-2.1 (the first two), WP-5.1 (`EngineSignals`), WP-5.7, WP-5.8 | Ports with fail-closed placeholders until milestone 5 supplies the real ones: no reply is ever a confirmation, no proposal can be started, no proposal is kept, nothing is sent |
 | `valid_plan` pack | `aep/tests/fixtures/packs/valid_plan/` | WP-1.2 | A clean pack with a plan intent, a plan example, and routing and planner suites that meet rules K10 and K11 |
@@ -435,7 +448,7 @@ test or command that proves it.
 | The separation of tenants is checked on the running system, each check fails when its control is removed, and a table it could not exercise is reported, not counted | `make aep-isolation`; `test_isolation_checks.py`; scenarios S73, S74 |
 | Who can do what in a tenant can be reported, explained and attested; a policy change is replayed over real decisions before release | `test_access_report.py`; `test_access_explain.py`; `test_policy_replay.py`; scenario S76 |
 | A tenant is created by a checked procedure, suspended without loss, and removed with an export, two signed-in operators, a database role that row security confines to that tenant, and a report of what was not deleted; operators administer tenants without reading them | `test_tenant_lifecycle.py`; `test_operator_reads_nothing.py`; `test_purge_session_is_confined_to_its_tenant`; scenarios S71, S75, S77, S78 |
-| A tool that acts with a credential of its own says what that credential reaches; a tool that needs the caller's identity never falls back to another | Rule S31; `test_no_principal_no_token_no_fallback`; scenario S79 |
+| A tool that acts with a credential of its own says what that credential reaches; a tool that needs the caller's identity never falls back to another | Rule SF31; `test_no_principal_no_token_no_fallback`; scenario S79 |
 | One tenant cannot take the workers from the others | `test_tenant_workflow_ceiling`; scenario S80 |
 | Traces and core metrics are available | `test_single_trace_spans_request`; Grafana dashboards load |
 | A sample extension installs with no core change | Scenario T15 |

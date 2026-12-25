@@ -183,7 +183,7 @@ not have and a deployment needs: someone who can see what a guard found, and a w
 The three conditions, and how each is now known (04 §7.1): private data is *assumed* for every run; exposure
 is *taint*, set by the platform when a model is about to read outside text; a way out is a side effect or
 *a tool that can connect outside the enterprise*, computed from the tool's egress list against a list of
-internal hosts the operator maintains (02 §20.8). A validation rule requires the manifest to agree (S27), and
+internal hosts the operator maintains (02 §20.8). A validation rule requires the manifest to agree (SF27), and
 the policy input uses the computed value whether or not it does.
 
 ### 3.3 Who says a source can be trusted
@@ -535,7 +535,7 @@ flowchart TD
 
 | Go-live criterion | Evidence |
 |---|---|
-| Every external capability says so, and no agent holds a reader and an outside tool unexamined | Validation report: no S27 error; each K13 warning answered |
+| Every external capability says so, and no agent holds a reader and an outside tool unexamined | Validation report: no SF27 error; each K13 warning answered |
 | Every trusted source has a stated basis its owner signed | The review record; `aep knowledge check` |
 | Nothing screening kept out is undecided | `aep knowledge check --strict` |
 | The pack passes the containment check | The stored report for the release — required for activation |

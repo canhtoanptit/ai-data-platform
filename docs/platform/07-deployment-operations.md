@@ -45,7 +45,7 @@ All host ports are overridable with the variable shown. Existing services are un
 | `cube` | `cubejs/cube:v1.8.37` | `aep` | 4000 `CUBE_PORT` | Semantic layer |
 | `otel-lgtm` | `grafana/otel-lgtm:0.42.0` | `aep` | 3001 Grafana, 4317, 4318 | Traces, metrics, logs |
 | `aep-migrate` | built `./aep` | `aep` | — | One-shot: `alembic upgrade head` |
-| `aep-api` | built `./aep` | `aep` | 8100 `AEP_PORT` | The platform API |
+| `aep-api` | built `./aep` | `aep` | 8100 `AEP_PORT` (the host port Compose publishes — a Compose variable, not a platform setting; inside the container the API listens on `AEP_HTTP_PORT`) | The platform API |
 | `temporal` | `temporalio/temporal` (CLI 1.10.1) | `durable` | 7233, 8233 (UI) | Durable execution |
 | `aep-worker` | built `./aep` | `durable` | — | Workflows, activities, jobs |
 | Langfuse stack | `docker.langfuse.com/langfuse/langfuse:4` + stores | `llmops` | 3002 | LLM engineering store |
@@ -238,11 +238,25 @@ services:
   aep-migrate:
     build: ./aep
     profiles: ["aep"]
-    command: ["alembic", "upgrade", "head"]
+    command: ["sh", "-c", "alembic upgrade head && aep dev seed"]
     environment:
       AEP_DB_MIGRATIONS_URL: postgresql+psycopg://aep_migrator:aep_migrator@postgres:5432/aep
+      # `aep dev seed` runs in this service after the migration (dev and test only) and needs what the
+      # API needs to install and enable the autoloaded packs: the control and ops connections, the
+      # pack directory and the list — the same values as on aep-api, with service names, not localhost.
+      AEP_DB_CONTROL_URL: postgresql+asyncpg://aep_control:aep_control@postgres:5432/aep
+      AEP_DB_OPS_URL: postgresql+asyncpg://aep_ops:aep_ops@postgres:5432/aep
+      AEP_PACKS_DIR: /srv/domain_packs
+      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}
+      # Enabling a pack that ships a policy file compares it with the running bundle (04 §4.2), so the
+      # seed must be able to ask OPA. It waits up to 30 s for OPA to answer /health and to have loaded
+      # the bundle that `make aep-up` built, before enabling anything.
+      AEP_OPA_URL: http://opa:8181
+    volumes:
+      - ./domain_packs:/srv/domain_packs:ro
     depends_on:
       db-init: { condition: service_completed_successfully }
+      opa: { condition: service_started }
     restart: "no"
 
   aep-api:
@@ -332,7 +346,7 @@ under its own profile and points the platform at it:
     ports: ["8190:8190"]
 # and on aep-api and aep-worker:
 #   AEP_GUARD_DETECTOR_URL: http://guard-detector:8190
-#   AEP_INTERNAL_HOSTS: localhost,guard-detector
+#   AEP_INTERNAL_HOSTS: localhost,guard-detector,mock-llm
 ```
 
 `AEP_INTERNAL_HOSTS` is also where a deployment states which of its tools' hosts are inside the enterprise:
@@ -572,14 +586,16 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 | `aep-test` | Unit tests only — no services needed |
 | `aep-test-int` | Integration and security tests — needs `postgres`, `opa`, `valkey` |
 | `aep-e2e` | End-to-end scenarios T01–T24 against the running stack |
+| `aep-verify` | Everything that must pass before a release, in order: lint, unit, integration and security, `aep-up`, `aep-durable-up`, `aep-e2e`, `aep-isolation`, `aep-containment`, `aep-eval` (WP-8.2) |
 | `aep-isolation` | `aep isolation audit` and `aep isolation check` against the running stack (04 §5.4) — needs `postgres`, `valkey` |
 | `aep-policies-replay` | `aep policies replay` of the built bundle over the stored decisions (04 §4.8) |
-| `aep-containment` | `aep guards containment` for every pack under `domain_packs/` (06 §8.2) — needs `postgres`, `opa`, `valkey` |
+| `aep-containment` | `aep guards containment` for every pack under `domain_packs/` (06 §8.2) — needs `postgres`, `opa`, `valkey` and the durable engine: run it after `aep-durable-up` |
 | `aep-eval` | `aep eval run --all --mode mock --fail-on-gate` |
 | `aep-token USER=alice` | Prints an access token for a development user (password grant on `aep-dev-cli`). `ORG=<alias>` names the organization for a user who belongs to several; `CLIENT=<id>` prints a service client's token instead |
 | `aep-ask Q="…" USER=alice` | Sends a request and pretty-prints the result |
 | `aep-dashboards` | Posts the Grafana dashboards to the local Grafana |
-| `llmops-up` | Starts the Langfuse stack and the fan-out collector |
+| `llmops-up` · `llmops-down` | Starts, and stops, the Langfuse stack and the fan-out collector |
+| `aep-catalog` · `aep-eval-collections` · `eval-compare` | The collections use case's own targets (WP-9.4, WP-9.7): load the data catalogue source; run the collections suites; compare two evaluation runs |
 
 Quick start after implementation:
 
@@ -669,11 +685,11 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
 | Lint | `ruff`, `mypy --strict` on `aep/src`, `lint-imports`, `opa check --strict`, manifest validation of every pack | Yes |
 | Unit | `pytest -m unit` with coverage ≥ 85 % on `aep/src/aep` excluding `devtools` | Yes |
 | Policy | `opa test` | Yes |
-| Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers | Yes |
+| Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers. The job sets `AEP_TEST_ADMIN_DB_URL` (02 §19), without which the isolation tests would be skipped — and a skipped test fails this stage | Yes |
 | Evaluation (mock) | `aep eval run --all --mode mock --fail-on-gate` | Yes |
 | Build | Image build, SBOM, scan, sign | Yes on critical findings |
 | End-to-end | Compose stack, T01–T24, then `aep-isolation` | Yes on the main branch |
-| Containment | `make aep-containment`: a hostile model and hostile tool results against every pack | Yes |
+| Containment | `make aep-containment`, on the stack of the end-to-end stage with the durable profile up: a hostile model and hostile tool results against every pack | Yes |
 | Evaluation (live) | Nightly on staging | Alerts |
 
 ### 6.3 Releasing
@@ -699,7 +715,8 @@ each is audited.
 
 ## 7. Runbooks
 
-Kept as Markdown under `docs/runbooks/` (WP-7.4 writes the full text). The first fourteen:
+Kept as Markdown under `docs/runbooks/`. WP-7.4 writes the full text of ten; the other four come with the
+work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8). The first fourteen:
 
 | Runbook | Trigger | First actions |
 |---|---|---|
@@ -710,7 +727,7 @@ Kept as Markdown under `docs/runbooks/` (WP-7.4 writes the full text). The first
 | Model provider outage | `model.unavailable` rate rising | Same-policy fallbacks inside the profile engage automatically. Rules-only classification keeps simple reads working. Never remap a profile to a provider with a looser data policy under pressure. |
 | Tenant budget exhausted | `budget.exhausted` for one tenant | Confirm with `usage_daily`; raise the virtual-key budget only on the tenant owner's request; look for a loop first. |
 | Suspected cross-tenant exposure | Report or anomaly; `aep_isolation_check_ok` at zero; `aep_cache_tenant_mismatch_total` rising | Page security. Run `aep isolation audit` and `aep isolation check` — they name the table, role or layer. Suspend the capability, or the tenant, that the exposure went through. Pull audit events and policy decisions for the request ids. A failed `audit.*` check after a deployment: roll the deployment back first, investigate after. |
-| Lock an account | A leaver, a compromised account, abuse by one subject | `POST /v1/admin/subjects/{subject_id}/lock` with a reason, and `cancel_running` when work must stop now and not at its next step. Confirm with `GET /v1/admin/subjects?locked=true`. It does not disable the person at the identity provider — do that too. `aep approvals check --tenant <id>` afterwards: approvals routed to a role may have lost a decider. Unlocking needs a different administrator, or an operator. A lock is never refused; if its answer says `leaves_no_administrator`, the tenant now has nobody who can administer it — the operator is ticketed, and either unlocks someone or has the identity team add an administrator. `aep subjects lock` and `unlock` are for when the API cannot be used. |
+| Lock an account | A leaver, a compromised account, abuse by one subject | `POST /v1/admin/subjects/{subject_id}/lock` with a reason, and `cancel_running` when work must stop now and not at its next step. Confirm with `GET /v1/admin/subjects?locked=true`. It does not disable the person at the identity provider — do that too. `aep approvals check --tenant <id>` afterwards: approvals routed to a role may have lost a decider. What the locked person approved and has not yet run no longer counts (02 §13.3); what they approved in the days before and *did* run is in the audit trail (`approval.decided` by that subject) — read it when the lock was for a compromised account. Unlocking needs a different administrator, or an operator. A lock is never refused; if its answer says `leaves_no_administrator`, the tenant now has nobody who can administer it — the operator is ticketed, and either unlocks someone or has the identity team add an administrator. `aep subjects lock` and `unlock` are for when the API cannot be used. |
 | Offboard a tenant | A contract ends; a tenant asks for deletion | `POST /v1/admin/tenants/{tenant_id}/status` to `suspended`, then `offboarding`. `aep tenants export`; hand the export over and have its receipt confirmed. After `purge_after`, one operator asks for the purge (`POST /v1/admin/tenants/{tenant_id}/purge`) and a second confirms it. Then run `aep tenants purge` as a one-off job that is given `AEP_DB_PURGE_URL` — within seven days of the confirmation, or ask again. If the job is interrupted, run it again: it resumes. Give the tenant the purge report, including its list of what was not deleted and when that will expire. Remove the organization at the identity provider. Never reuse the id. |
 | Operator access to a tenant's data | A support case or an incident that cannot be handled from the tenant's side | First ask whether the tenant's own administrator or auditor can produce what is needed — usually they can. If not: `aep support open --tenant <id> --actor <name> --ticket <ref> --reason "…" --hours <n>`, then obtain the database role through the elevation procedure, for that time. Read, never change. Close the ticket with what was looked at. The tenant's auditor can see that it happened. |
 | Audit chain verification failed | Alert from `aep audit verify` | Page security. Preserve the database. Compare with the exported copy in write-once storage. |

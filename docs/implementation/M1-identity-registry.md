@@ -20,8 +20,8 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 **Goal.** Verify bearer tokens, resolve the tenant, and give every handler a `Principal` and a `RequestContext`
 whose roles, groups and attributes were granted by that tenant and by no other.
 **Size.** L · **Use the stronger model.** · **Depends on.** WP-0.3
-**Read first.** 04 §2.2, §3.1–§3.3, §3.7 (the lock and the subject record), §3.8; 02 §3.1–§3.3, §5 (headers), §5.8,
-§21.4, §21.5; 05 §2.1; [ADR-011](../decisions/ADR-011-identity-and-delegation.md);
+**Read first.** 04 §2.2, §3.1–§3.3, §3.7 (the lock and the subject record), §3.8; 02 §3.1–§3.4, §5 (headers), §5.8,
+§19 (the start-up refusals), §21.4, §21.5; 05 §2.1; [ADR-011](../decisions/ADR-011-identity-and-delegation.md);
 [ADR-024](../decisions/ADR-024-identity-administration-isolation.md) (decisions 1–5).
 
 ### Deliverables
@@ -31,20 +31,22 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 | `aep/pyproject.toml` | Add `pyjwt[crypto]`, `httpx` (runtime) |
 | `aep/src/aep/auth/jwks.py` | `KeySetProvider` protocol; `HttpJwksProvider` (fetch, cache 10 minutes, at most one forced refetch per 30 seconds); `StaticJwksProvider` |
 | `aep/src/aep/auth/verifier.py` | `TokenVerifier.verify(token) -> VerifiedClaims` — the six cryptographic and claim checks of 04 §3.1. Check 7 (the calling client) is `classify`, below |
-| `aep/src/aep/auth/service_clients.py` | `ServiceClientRegistry.lookup(client_id) -> ServiceClient \| None` over `control.service_clients`, cached 60 s (02 §21.5); `classify(claims) -> Literal["user", "service"]` raising `auth.invalid_token` for a client that is neither allowed nor registered |
+| `aep/src/aep/auth/service_clients.py` | `ServiceClientRegistry.lookup(client_id) -> ServiceClient \| None` over `control.service_clients`, cached for `AEP_SUBJECT_LOCK_CACHE_S` (02 §21.5); `classify(claims) -> Literal["user", "service"]` raising `auth.invalid_token` for a client that is neither allowed nor registered |
 | `aep/src/aep/auth/tenant.py` | `TenantResolver.resolve(claims, kind) -> str` — 04 §3.2: from the organization claim for a person, from the registration for a machine; the tenant must exist, be `active`, and have a residency this cell satisfies |
+| `aep/src/aep/auth/tenant_settings.py` | `TenantSettingsCache(repository, clock)` — the one tenant cache of 02 §3.3 and §21.3: `get(tenant_id) -> TenantSettings` reads `control.tenants.settings` once and serves it for at most 60 s (the injected `Clock`, so a test moves the clock); `invalidate(tenant_id)` drops it in this process. WP-1.5 calls `invalidate` on a settings change; later work packages read `ctx.tenant_settings`, never the repository |
 | `aep/src/aep/auth/principal.py` | `build_principal(claims, tenant_id, kind) -> Principal`; `subject_ref(tenant_id, subject_id)`; `group_attributes(groups, mapping) -> dict[str, str]` |
-| `aep/src/aep/auth/locks.py` | `LockCheck` (02 §21.4). `is_locked(tenant_id, subject_id) -> bool` for the request path: the tenant's active locks in an in-process cache, refreshed every `AEP_SUBJECT_LOCK_CACHE_S`; a failed refresh keeps the last set; with no last set it raises `policy.unavailable`. `is_locked_now(conn, tenant_id, subject_id) -> bool` for the durable path: one indexed read, no cache. `invalidate(tenant_id)` for whoever writes a lock in this process |
+| `aep/src/aep/auth/locks.py` | `LockCheck` (02 §21.4). `is_locked(tenant_id, subject_id) -> bool` for the request path: the tenant's active locks in an in-process cache, refreshed every `AEP_SUBJECT_LOCK_CACHE_S`; a failed refresh keeps the last set; with no last set it raises `policy.unavailable`. `is_locked_now(conn, tenant_id, subject_id) -> bool` for the durable path: one indexed read of `control.subject_locks`, no cache; `is_service_disabled_now(conn, client_id) -> bool`, the same for a service subject's client — one indexed read of `control.service_clients.status`, no cache (02 §21.4 requires both read paths of the durable check). `invalidate(tenant_id)` for whoever writes a lock in this process |
 | `aep/src/aep/auth/subjects.py` | `SubjectRegistry.seen(principal)` (02 §21.4): upsert into `runtime.subjects` when roles, groups or attributes changed, else at most once per `AEP_SUBJECT_SEEN_INTERVAL_S` per process — an in-process map, no Valkey (the cache module arrives in WP-2.1 and is not needed here); never raises to the caller |
-| `aep/src/aep/common/settings.py` | Add `AEP_AUTH_ROLES_SOURCE`, `AEP_AUTH_GROUP_ATTRIBUTES`, `AEP_AUTH_ALLOWED_CLIENTS`, `AEP_OPERATOR_TENANT`, `AEP_ADMIN_MAX_AUTH_AGE_S`, `AEP_SUBJECT_LOCK_CACHE_S`, `AEP_SUBJECT_SEEN_INTERVAL_S`, `AEP_CELL_ID`, `AEP_CELL_REGION` with the start-up refusals of 02 §19 |
+| `aep/src/aep/common/settings.py` | The variables `AEP_AUTH_ROLES_SOURCE`, `AEP_AUTH_GROUP_ATTRIBUTES`, `AEP_AUTH_ALLOWED_CLIENTS`, `AEP_OPERATOR_TENANT`, `AEP_ADMIN_MAX_AUTH_AGE_S`, `AEP_SUBJECT_LOCK_CACHE_S`, `AEP_SUBJECT_SEEN_INTERVAL_S`, `AEP_CELL_ID`, `AEP_CELL_REGION` already exist (WP-0.1 created every variable of 02 §19); add their start-up refusals of 02 §19 to `validate_for_env()` |
 | `aep/src/aep/auth/context.py` | A `ContextVar` holding the raw token as `SecretStr`; `current_token()` |
-| `aep/src/aep/common/types.py` | Add `Principal`, `PrincipalSnapshot`, `RequestContext` (02 §3.1–§3.3) and `TenantSettings` (02 §3.4) — every key of the document with its default, `access.broad_principals` and `budget.max_concurrent_workflows` among them; work packages that own a key use it from here |
-| `aep/src/aep/api/deps.py` | `get_principal`, `get_ctx` FastAPI dependencies — the seven steps of 05 §2.1; `require_recent_sign_in` (a person's `auth_time` present and within `AEP_ADMIN_MAX_AUTH_AGE_S`, else `auth.step_up_required` with the RFC 9470 challenge — a missing `auth_time` is too old; a service subject passes — what a machine may do is decided by policy); `require_own_tenant(path_tenant_id)` (`404` unless it equals the caller's tenant) |
+| `aep/src/aep/common/types.py` | Add `Principal`, `PrincipalSnapshot` (with `client_id`, which a resumed step of a service's request needs), `RequestContext` (02 §3.1–§3.3, including `tenant_settings: TenantSettings`) and `TenantSettings` (02 §3.4) — every key of the document with its default, `access.broad_principals` and `budget.max_concurrent_workflows` among them; work packages that own a key use it from here |
+| `aep/src/aep/api/deps.py` | `get_principal`, `get_ctx` FastAPI dependencies — the seven steps of 05 §2.1, with `ctx.tenant_settings` from `TenantSettingsCache.get`; `require_recent_sign_in` (a person's `auth_time` present and within `AEP_ADMIN_MAX_AUTH_AGE_S`, else `auth.step_up_required` with the RFC 9470 challenge — a missing `auth_time` is too old; a service subject passes — what a machine may do is decided by policy); `require_own_tenant(path_tenant_id)` (`404` unless it equals the caller's tenant) |
 | `aep/src/aep/api/middleware.py` | Correlation, 64 KiB body limit |
 | `aep/src/aep/api/routers/me.py` | `GET /v1/me` |
-| `aep/src/aep/runtime/container.py` | `Container` and `build_container(settings)`; holds the verifier, resolver, engines, clock |
+| `aep/src/aep/runtime/container.py` | `Container` and `build_container(settings)`; holds the verifier, resolver, `TenantSettingsCache`, engines, clock |
 | `aep/tests/support/tokens.py` | `TokenFactory`: one RSA key per test session, `mint(user="alice", org=None, **overrides)`, presets for the eight development users with the claim shape of 04 §2.2 — roles and groups **inside** the organization entry, nothing at the top; `heidi` takes `org="acme"` or `org="globex"`; `mint_service(client_id="kb-sync-acme", roles=("knowledge_publisher",))`; `jwks()` |
-| `aep/tests/support/context.py` | `make_ctx(user="alice", origin="invoke")` — a context built without HTTP stands for a structured call, so a write under test is not asked for a confirmation it cannot give; tests of the confirmation rule pass `origin="text"` |
+| `aep/tests/support/context.py` | `make_ctx(user="alice", origin="invoke", tenant_settings=None)` — a context built without HTTP stands for a structured call, so a write under test is not asked for a confirmation it cannot give; tests of the confirmation rule pass `origin="text"`; `tenant_settings` defaults to `TenantSettings()` and a test passes a modified copy to change one key |
+| `aep/tests/conftest.py` (extended) | The `client` fixture: an `httpx.AsyncClient` over `create_app(container)` (ASGI transport, no network) whose container uses the integration database and `StaticJwksProvider(TokenFactory.jwks())`; `client.get("/v1/me", headers=token_headers("alice"))` style helpers `token_headers(user, org=None, **overrides)`. The fixture runs the application's lifespan around each test (`async with app.router.lifespan_context(app)`): an ASGI transport sends no lifespan events, and from WP-3.3 on the lifespan holds the task group every inline run starts in. Every HTTP test of every later work package uses it |
 
 ### Specification notes
 
@@ -102,11 +104,17 @@ whose roles, groups and attributes were granted by that tenant and by no other.
   open them (04 §9.8, scenario S37).
 - `permissions` stays empty in this work package (filled by WP-1.3).
 - Every authentication failure: `401 auth.invalid_token` (or `auth.missing_token`), identical body regardless of
-  cause, plus an `auth.denied` audit event under tenant `_platform` whose details carry the failure *reason
-  code* (`bad_signature`, `expired`, `wrong_audience`, …) but never the token.
+  cause, plus an `auth.denied` audit event under tenant `_platform` — written with `AuditEmitter.emit_platform`
+  (WP-0.3: the request has no tenant, so the event has its own transaction) — whose details carry the failure
+  *reason code* (`bad_signature`, `expired`, `wrong_audience`, …) but never the token. A failure to write the
+  event is logged and never changes the `401`. The audit reason is the specific cause; the counter
+  `aep_auth_denied_total{reason}` (02 §17.3) uses the coarser metric vocabulary: every token-verification
+  cause and a missing token count as `invalid_token`, and `client_not_allowed`, `tenant_unresolved`,
+  `tenant_suspended`, `subject_locked` and `step_up_required` count as themselves.
 - Tenant failures are `403`: `auth.tenant_unresolved` or `auth.tenant_suspended`.
 - `get_ctx` builds the `RequestContext`: registry revision `0` and policy revision `"bootstrap"` until WP-1.3
-  and WP-3.1 supply real ones; budget = platform defaults ∧ tenant settings.
+  and WP-3.1 supply real ones; `tenant_settings` from `TenantSettingsCache.get(tenant_id)`; budget = platform
+  defaults ∧ `tenant_settings`.
 
 ### Tests
 
@@ -134,9 +142,14 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 `aep/tests/unit/test_locks.py`: `test_locked_subject`; `test_lifted_lock_is_not_a_lock`;
 `test_refresh_failure_keeps_last_set`; `test_first_load_failure_refuses_with_503`;
 `test_cache_expires_after_interval` (the clock is advanced); `test_invalidate_is_seen_at_once`;
-`test_is_locked_now_reads_the_table_not_the_cache`; `test_locks_are_per_tenant`.
+`test_is_locked_now_reads_the_table_not_the_cache`; `test_is_service_disabled_now_reads_the_table_not_the_cache`;
+`test_locks_are_per_tenant`.
 
-`aep/tests/unit/test_settings.py` (extend): one case per new start-up refusal of 02 §19 —
+`aep/tests/unit/test_tenant_settings_cache.py`: `test_second_get_within_60_seconds_does_not_read`;
+`test_get_after_60_seconds_reads_again` (the clock is advanced); `test_invalidate_drops_one_tenant_only`;
+`test_get_returns_defaults_for_a_tenant_with_empty_settings`.
+
+`aep/tests/unit/test_settings.py` (extend): one case per start-up refusal of 02 §19 that this work package adds —
 `…_empty_allowed_clients`; `…_dev_cli_client`;
 `…_unset_operator_tenant` (and `test_dev_defaults_operator_tenant_to_acme`); `…_cell_region_any`.
 
@@ -144,7 +157,7 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 `test_role_change_rewrites_at_once`; `test_unchanged_within_interval_is_not_rewritten`;
 `test_failure_does_not_fail_the_request`; `test_record_is_tenant_scoped`.
 
-`aep/tests/security/test_authn.py` (through HTTP, scenarios S01–S03): `test_no_token_is_401`;
+`aep/tests/security/test_authn.py` (through HTTP, using the `client` fixture, scenarios S01–S03): `test_no_token_is_401`;
 `test_failure_bodies_are_identical`; `test_tenant_header_is_ignored`; `test_tenant_in_body_is_ignored`;
 `test_auth_denied_is_audited_without_token`; `test_me_returns_principal`.
 
@@ -203,15 +216,16 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
 |---|---|
 | `aep/pyproject.toml` | Add `pyyaml`, `jsonschema`, `jinja2`, `packaging` |
 | `aep/src/aep/registry/manifests.py` | Pydantic models: `Envelope`, `DomainPackSpec`, `CapabilitySpec`, `ToolSpec`, `AgentSpec`, `WorkflowSpec`, `IntentSpec`, `EntityTypeSpec`, `KnowledgeSourceSpec`, `SemanticModelSpec` (with `VerifiedQuery`), `EvaluationSuiteSpec`, `McpServerSpec`; aliases generate camelCase |
-| `aep/schemas/semantic/*.json` | The six fixed schemas of the semantic operations — `describe`, `values`, `query`, each `-input` and `-output` — written by hand from 02 §11.6 and committed. The validator needs them now (rules C4, S17); the operations themselves arrive in WP-6.5. |
+| `aep/schemas/semantic/*.json` | The six fixed schemas of the semantic operations — `describe`, `values`, `query`, each `-input` and `-output` — written by hand from 02 §11.6 and committed. The validator needs them now (rules C4, SF17); the operations themselves arrive in WP-6.5. |
 | `aep/src/aep/registry/schema_export.py` | Writes `aep/schemas/manifests/<Kind>.json`; `aep registry export-schemas` |
 | `aep/schemas/manifests/*.json` | Generated and committed |
 | `aep/src/aep/registry/loader.py` | `load_pack(path) -> PackBundle` (manifests, resolved schemas, file inventory, content hash) |
-| `aep/src/aep/registry/validator.py` | `validate_pack(bundle, *, platform_version, granted_tier, existing, internal_hosts) -> ValidationReport` — `internal_hosts` is the first-party and internal host lists of the deployment doing the validating (rule S27) |
-| `aep/src/aep/registry/rules/` | One module per rule group: `structure.py` (V1–V5), `references.py` (R1–R4), `contracts.py` (C4–C13), `safety.py` (S1–S8, S10–S12, S14–S31), `coverage.py` (K1–K14, severity `warning`) |
-| `aep/src/aep/common/hosts.py` | `is_internal(host, settings)`, `is_external(hosts, settings)` (02 §20.8) — exact names and `*.suffix` patterns over `AEP_FIRST_PARTY_HOSTS` and `AEP_INTERNAL_HOSTS`; add `AEP_INTERNAL_HOSTS` to `Settings` (default `localhost`; a bare `*`, or a wildcard with fewer than two labels after the star, is refused at start-up outside `dev`/`test`). A wildcard egress entry is internal only when an internal pattern covers all of it |
+| `aep/src/aep/registry/validator.py` | `validate_pack(bundle, *, platform_version, granted_tier, existing, internal_hosts) -> ValidationReport` — `internal_hosts` is the first-party and internal host lists of the deployment doing the validating (rule SF27) |
+| `aep/src/aep/registry/rules/` | One module per rule group: `structure.py` (V1–V5), `references.py` (R1–R4), `contracts.py` (C4–C13), `safety.py` (SF1–SF8, SF10–SF12, SF14–SF31; SF9 and SF13 are registered as no-ops, below), `coverage.py` (K1–K14, severity `warning`) |
+| `aep/src/aep/common/hosts.py` | `is_internal(host, settings)`, `is_external(hosts, settings)` (02 §20.8) — exact names and `*.suffix` patterns over `AEP_FIRST_PARTY_HOSTS` and `AEP_INTERNAL_HOSTS`; `AEP_INTERNAL_HOSTS` is already in `Settings` (default `localhost`); add its start-up refusal (a bare `*`, or a wildcard with fewer than two labels after the star, is refused outside `dev`/`test`). A wildcard egress entry is internal only when an internal pattern covers all of it |
 | `aep/src/aep/common/text.py` | `fold(s)` (05 §3.1) — used here by the coverage rules and later by `aep.intent` |
 | `aep/src/aep/common/compound.py` | `JOINERS`, `COMPOUND_MIN_SIDE_TOKENS = 3`, `compound_hint(folded_text) -> bool` (05 §3.5) — pure; used here by rule K10 and later by the classifier |
+| `aep/src/aep/common/approvals.py` | Create the file with the route models of 02 §13.5: `ArgumentCondition`, `Escalation`, `ApprovalRoute`. They live in `common`, not in `registry`, because the approval service and the invoker's `ApprovalSpec` (WP-3.1, WP-3.3, WP-5.1) use them and a lower layer may not import `registry`; `registry/manifests.py` imports and re-exports them, so the manifest models use the same classes. Later work packages add `ApprovalContext`, `VerifiedRecord` and `ApprovalSpec` to this file |
 | `aep/src/aep/common/ports.py` | `PlanExampleChecker` — `check(tasks, intent_spec, entities, request, bundle) -> list[issue]`; create the file if it does not exist yet. The registry never imports `aep.planning`: the composition root injects an implementation (WP-4.1) |
 | `aep/tests/fixtures/packs/valid_action/` | A governed action declared in full: a workflow that reads, writes and undoes; a tier R3 write capability with routes, acknowledgements, an escalation and `reconcile`; its lookup capability; its undo capability with `risk.undoes`; a second, idempotent write whose tool declares `idempotency.supported`; an agent with `mayPropose` (see Tests) |
 | `aep/tests/fixtures/packs/valid_plan/` | A plan intent with two read-only capabilities, a `many` entity, one plan example, a `routing` suite with 5 compound and 5 look-alike cases and a `planner` suite of 10 (see Tests) |
@@ -220,12 +234,24 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
 | `aep/tests/support/packs.py` | `pack_builder(tmp_path)` → a valid minimal pack plus `.mutate(file, fn)` |
 | `aep/tests/fixtures/packs/valid_minimal/` | One capability, one HTTP tool, one intent, one entity type, schemas, a template |
 | `aep/tests/fixtures/packs/valid_semantic/` | A semantic model with its verified queries, three semantic tools, an agent with `context`, a `semantic_query` suite (see Tests) |
+| `aep/tests/fixtures/packs/valid_knowledge/` | Two knowledge sources and a retrieval capability over each, with a `retrieval` and a `grounding` suite (see Tests) |
 
 ### Specification notes
 
+- Three manifest additions come from the review of the whole design, and the models are `extra="forbid"`,
+  so each must be there: `ToolSpec.connector.auth.groups` — `match: "first" | "all"` (default `first`) and
+  `from`, 1 to 20 entries of `{group, permission}`, group names unique — accepted only with
+  `mode: transaction_token`, every permission one this pack declares (rule R2 covers it) (08 §5; 02 §18);
+  `SemanticModelSpec.callerAttributes`, at most 5 attribute names (08 §8.6); and `$ctx.message` among the
+  values an `inputDefaults` entry may have, for a string input only (08 §4.2). Each has a passing case in
+  the `valid_*` fixtures and a failing mutation in the rule tests. Rule **SF16** gains three checks with
+  them (08 §12): `groups` only with `transaction_token`; the semantic tools of one model declare the same
+  `groups`, or none does; and, when they do, every name in the model's `visibleTo` lists is one of those
+  groups — mutations: `groups` on an `api_key` tool; `describe` without the map its `query` tool has; a
+  `visibleTo` name that is no group.
 - Two manifest fields come from the review of identity and administration (deep dive 07): a permission in
   `DomainPackSpec.permissions` may carry `sensitive: bool = False` (08 §3), and `ToolSpec.connector.auth` may
-  carry `sharedAccessBasis: str | None` (08 §4.2, rule S31). A `roleBindings` principal must start `role:` or
+  carry `sharedAccessBasis: str | None` (08 §4.2, rule SF31). A `roleBindings` principal must start `role:` or
   `group:` — a pack cannot seed a binding for a `service:` principal; the manifest model rejects any other
   prefix.
 - `ValidationReport = { valid: bool, issues: [ { rule, severity, file, path, message } ] }`. Collect every
@@ -239,7 +265,7 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   `IntentSpec.planExamples` (paths; only with `plan`; at most 3) and, per entity, `many` (default false).
   The loader reads each plan example into `bundle.plan_examples[intent_id]` as `{ request, entities, tasks }`.
   `CapabilitySpec.planning.freeTextInputs` (default empty). `EvaluationSuiteSpec.repeat` (1–8, default 1).
-  Rules: **S19** (a plan intent's capability list), **S5** also caps an agent's `allowedCapabilities` at 12,
+  Rules: **SF19** (a plan intent's capability list), **SF5** also caps an agent's `allowedCapabilities` at 12,
   **C7** as reworded (`many` maps to an array input; `mapsTo` unused for plan intents), **C11** (free-text
   inputs are top-level strings with `maxLength` ≤ 500). **C10** needs the plan validator, which lives in a higher layer: the rule takes an optional
   `env.plan_checker` (the `PlanExampleChecker` port); with none supplied it only checks that each example
@@ -247,7 +273,9 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   counts, over the pack's `routing` datasets, cases with `expected_parts` and cases without them whose folded
   `text` makes `compound_hint` true; it applies only to a pack with two or more routable intents. **K11**
   counts `planner` cases per plan intent (by the capability set of `expected` or, failing that, all planner
-  cases of the pack when it has one plan intent) and those with `expected_outcome: not_possible`.
+  cases of the pack when it has one plan intent) and those with `expected_outcome: not_possible`; it also fires
+  for a plan intent whose capability list includes an agent capability with `mayPropose` — a proposal is
+  taken only from an agent that answers a request, never from one used as a step of a plan (02 §13.7).
 - **Governed-action declarations** (08 §4.2–§4.3, §6, §7; ADR-022). `CapabilitySpec` gains
   `confirmation.mode` (`auto | always | never`, default `auto`); under `approval`: `routes[]`
   (`when[]` of `{ argument, op, value }`, `approverPrincipals`, `minApprovals` default 1, optional
@@ -258,16 +286,16 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   `boundedOutput` (default false). `KnowledgeSourceSpec` gains `trustBasis` (optional string).
   `PackSpec` gains `dataProtection.identifiers[]` (`id`, `label`, `pattern`, `examples[]`, `owner`).
   `ToolSpec.rateLimit` gains `perSubjectPerHour` (optional, 1–10000; only with `sideEffect: true`). Rules:
-  **S27** (a capability over an external tool declares `externalCommunication` — `is_external` over the
+  **SF27** (a capability over an external tool declares `externalCommunication` — `is_external` over the
   tool's `egress.allowedHosts`, or over the host of its MCP server's URL, with the `internal_hosts` the
-  validator was given), **S28** (`trusted` ⇒ `trustBasis` of 20–300 characters; for a source whose loader
+  validator was given), **SF28** (`trusted` ⇒ `trustBasis` of 20–300 characters; for a source whose loader
   is not `local_files`, add an `info` line to the report saying the declaration needs the tenant's
-  `guards.trusted_sources`), **S29** (`boundedOutput` ⇒ no side effect, type `tool` or `agent`, a closed
+  `guards.trusted_sources`), **SF29** (`boundedOutput` ⇒ no side effect, type `tool` or `agent`, a closed
   output schema — write `is_closed_schema(schema, *, ignore=("cited_calls",)) -> bool` as an allow-list
   walk, exactly as 08 §12 states it: return false for anything it does not recognise, never true by
-  default; test it on its own), **S30** (identifiers: at most 20, unique ids, each pattern compiles, passes
-  the backtracking check of S11, has a minimum width of at least 6 — `re._parser.parse(p).getwidth()[0]`,
-  `sre_parse` before Python 3.11 — and `re.fullmatch`es each of its examples), **S31** (a tool whose
+  default; test it on its own), **SF30** (identifiers: at most 20, unique ids, each pattern compiles, passes
+  the backtracking check of SF11, has a minimum width of at least 6 — `re._parser.parse(p).getwidth()[0]`,
+  `sre_parse` before Python 3.11 — and `re.fullmatch`es each of its examples), **SF31** (a tool whose
   `connector.auth.mode` is `api_key` or `oauth_client_credentials` has `sharedAccessBasis`, 20–300
   characters after trimming; with any other mode the field is an error; the report's `info` list names each
   such tool, its basis and the capabilities over it — the reviewer's reading list, 08 §10), **C13** (scan every
@@ -277,17 +305,18 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   retrieval over a source that is not `trusted` or not `local_files`, a tool with untrusted output, an MCP
   tool — and an external capability), **K14** (a side-effecting workflow step bound to the output of a
   `boundedOutput` capability).
-  S27 depends on the deployment's host lists, so the installer runs the validator again at install
-  (WP-1.3) and S27 can fail there for a bundle that validated elsewhere.
+  SF27 depends on the deployment's host lists, so the installer runs the validator again at install
+  (WP-1.3) and SF27 can fail there for a bundle that validated elsewhere.
   A workflow step gains `approvalEvidence[]` of `{ label, ref }`. The models for a route, a condition and an
-  escalation are the ones of 02 §13.5 and live in `manifests.py`; `aep.approvals` (WP-5.1) imports them.
-  Rules: **S20** (tier R3 write ⇒ idempotent or `reconcile`), **S21** (`never` only for a reversible tier R2
-  capability), **S22** (routes, escalation and acknowledgements well formed; the last route unconditional and
-  only the last), **S23** (the `reconcile` capability and its `input` map), **S24** (a compensation is listed
+  escalation are the ones of 02 §13.5 and live in `aep/common/approvals.py` (above); `manifests.py` re-exports
+  them and `aep.approvals` (WP-5.1) imports them from `common`.
+  Rules: **SF20** (tier R3 write ⇒ idempotent or `reconcile`), **SF21** (`never` only for a reversible tier R2
+  capability), **SF22** (routes, escalation and acknowledgements well formed; the last route unconditional and
+  only the last), **SF23** (the `reconcile` capability and its `input` map), **SF24** (a compensation is listed
   in the compensating capability's `risk.undoes`, is not of a higher tier, and binds only to workflow input
-  and its own step's output), **S25** (`mayPropose` entries), **S26** (an idempotent write's tool says how:
+  and its own step's output), **SF25** (`mayPropose` entries), **SF26** (an idempotent write's tool says how:
   `idempotency.supported` or `idempotency.natural`, exactly one), **C12** (`approvalEvidence` references).
-  **S1** now also accepts `reconcile`, and **C6** rejects a step id beginning `undo_`. C8 also
+  **SF1** now also accepts `reconcile`, and **C6** rejects a step id beginning `undo_`. C8 also
   renders `proposal.summaryTemplate` against an example of the capability's input. **K12** has four
   independent clauses (08 §12); report each as its own issue with the clause in the message.
 - The fixture packs `valid_semantic` and `valid_knowledge` must stay free of warnings: keep each to a single
@@ -300,7 +329,7 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   default false, `visibleTo`), `segments[]` (`name`, `synonyms`, `visibleTo`), `defaults`, `limits`,
   `verifiedQueries` (a path). The loader reads the verified-queries YAML into `bundle.verified_queries[model_id]`
   as `VerifiedQuery` (`id`, `questions`, `query`, `parameters`, `verifiedBy`, `verifiedAt`, `note`); `query` is
-  kept as a plain mapping and validated against `aep/schemas/semantic/query-input.json` by rule S17.
+  kept as a plain mapping and validated against `aep/schemas/semantic/query-input.json` by rule SF17.
 - **Semantic tools.** `ToolSpec.implementation` gains the variant `{ type: semantic, modelRef, operation }`; for
   it `inputSchema` and `outputSchema` must be absent, and the loader attaches the fixed schemas of the
   operation so every later rule (C4 included) sees a tool with schemas. A capability whose tool is semantic
@@ -316,7 +345,7 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   `glob` for the first), `parser` ∈ `markdown | docling` (default `markdown`),
   `chunking` (`strategy`, `maxTokens`, `overlapTokens`, `contextualize` default false), `embeddingProfile`,
   `classification`, `trusted`, `contact` (optional), `defaultAcl`, `documentAcl`, `aclSync` (`maxAgeHours`,
-  `principalMap[]` of `{ from, to }`, `broadPrincipals[]`), `permission`. Rules S10 and S18 decide which of the
+  `principalMap[]` of `{ from, to }`, `broadPrincipals[]`), `permission`. Rules SF10 and SF18 decide which of the
   ACL fields each loader type must and must not carry. For K9 the loader also reads the front matter of a
   `local_files` source's documents — `kind` and `validUntil` only — into `bundle.knowledge_documents[source_id]`.
 - **Retrieval capabilities (08 §4.1).** `CapabilitySpec.implementation` for `executionType: retrieval` carries
@@ -328,17 +357,17 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   later, `aep.intent` share one implementation.
 - Implement each rule as a function `rule_<id>(bundle, env) -> list[Issue]`, registered in a list. The rule id in
   an issue is exactly the id in 08 §12.
-- Rules deferred to later work packages, registered now as no-ops that return nothing: C1–C3 and S13 (need the
-  SDK — WP-1.4), S9 (needs OPA — WP-3.1). C10 is partial until WP-4.1 supplies `plan_checker` (above).
+- Rules deferred to later work packages, registered now as no-ops that return nothing: C1–C3 and SF13 (need the
+  SDK — WP-1.4), and SF9 (needs OPA — WP-3.1; it is listed here so that no rule of SF1–SF31 is unaccounted for). C10 is partial until WP-4.1 supplies `plan_checker` (above).
 - Path safety (V3): resolve each referenced path against the pack root and require the result to stay inside it.
 - JSON Schema references between a pack's schema files (`$ref` to a sibling file) are resolved at load time into
   a single self-contained schema; remote `$ref` is rejected.
 - C8 renders each template in a `jinja2.sandbox.SandboxedEnvironment` with `undefined=StrictUndefined` against
   an example object generated from the schema (use each property's `examples[0]`, else a type-appropriate dummy).
-- S11: reject a pattern that contains a quantified group which itself contains a quantifier
+- SF11: reject a pattern that contains a quantified group which itself contains a quantifier
   (`(a+)+`, `(a*)*`, `(a|aa)+`) — detect with `re._parser` (`sre_parse`) by walking the parsed tree. Also cap
   pattern length at 300 characters.
-- S6: flag an input-schema property whose name is one of `sql`, `query_string`, `command`, `script`, `code`,
+- SF6: flag an input-schema property whose name is one of `sql`, `query_string`, `command`, `script`, `code`,
   `shell`, `expression`, or whose description matches `\b(sql|shell|script|arbitrary)\b`; and any
   `format: uri` string property lacking both `enum` and a `pattern` that begins `^https?://<literal host>`.
 - `is_breaking` compares schemas structurally: a removed property, a new entry in `required`, a changed `type`,
@@ -366,37 +395,37 @@ error) is reported. Minimum set of mutations:
 | C6 | Workflow step referencing `${steps.missing.output.x}`; a two-step cycle |
 | C7 | Intent `mapsTo` naming a non-existent argument |
 | C8 | Template using an undefined variable |
-| S1 | `sideEffect: true` with tier R1 |
-| S2 | Tier R3 with no `approval.summaryTemplate` |
-| S3 | Capability tier below its tool's |
-| S4 | Agent allow-listing a side-effecting capability |
-| S5 | `maxSteps: 500`; `longTermMemory: true` |
-| S6 | Tool input property named `sql` |
-| S7 | `urlTemplate: "http://{host}/x"` |
-| S10 | `defaultAcl: []`; a `local_files` source with an `aclSync` block; a `local_files` source with `parser: docling` |
-| S11 | Pattern `(a+)+$` |
-| S12 | An AWS-style key in a prompt file |
-| S14 | Retrieval suite with no forbidden documents |
-| S15 | `lookup` entity naming a side-effecting capability; a `queryArgument` the input schema lacks; `resultsPath` that is not an array |
+| SF1 | `sideEffect: true` with tier R1 |
+| SF2 | Tier R3 with no `approval.summaryTemplate` |
+| SF3 | Capability tier below its tool's |
+| SF4 | Agent allow-listing a side-effecting capability |
+| SF5 | `maxSteps: 500`; `longTermMemory: true` |
+| SF6 | Tool input property named `sql` |
+| SF7 | `urlTemplate: "http://{host}/x"` |
+| SF10 | `defaultAcl: []`; a `local_files` source with an `aclSync` block; a `local_files` source with `parser: docling` |
+| SF11 | Pattern `(a+)+$` |
+| SF12 | An AWS-style key in a prompt file |
+| SF14 | Retrieval suite with no forbidden documents |
+| SF15 | `lookup` entity naming a side-effecting capability; a `queryArgument` the input schema lacks; `resultsPath` that is not an array |
 | C9 | Agent `context` naming a capability outside `allowedCapabilities`; `$input.missing`; three entries |
-| S16 | Semantic tool with `auth.mode: api_key`; with an extra egress host; with `sideEffect: true`; with `dataClassification` below the model's; declaring an `inputSchema` |
-| S17 | Verified query naming an undeclared member; a verified query without `verifiedBy`; two verified queries sharing a question after folding; `valueAliases` on a `search` dimension; an `untrusted` dimension with `values: enumerate`; an untrusted dimension whose `query` tool is `outputTrust: trusted`; 61 members; `parameters: [limit]` |
-| S5 (agents) | An agent with 13 `allowedCapabilities` |
-| S19 | A plan intent with one capability; with 13; listing a side-effecting capability; listing a tier R2 read; listing a workflow capability; `planExamples` on a `single` intent |
+| SF16 | Semantic tool with `auth.mode: api_key`; with an extra egress host; with `sideEffect: true`; with `dataClassification` below the model's; declaring an `inputSchema` |
+| SF17 | Verified query naming an undeclared member; a verified query without `verifiedBy`; two verified queries sharing a question after folding; `valueAliases` on a `search` dimension; an `untrusted` dimension with `values: enumerate`; an untrusted dimension whose `query` tool is `outputTrust: trusted`; 61 members; `parameters: [limit]` |
+| SF5 (agents) | An agent with 13 `allowedCapabilities` |
+| SF19 | A plan intent with one capability; with 13; listing a side-effecting capability; listing a tier R2 read; listing a workflow capability; `planExamples` on a `single` intent |
 | C7 (`many`) | A `single` intent whose `many` entity maps to a string input |
 | C10 | A plan example that does not parse; one whose task uses a capability outside the intent's list |
 | C11 | `freeTextInputs` naming a property that does not exist; a number property; a string without `maxLength`; with `maxLength: 2000` |
 | C12 | `approvalEvidence` on a read-only step; nine entries; a `ref` to a step this one does not depend on; a `ref` resolving to an object |
-| S20 | A tier R3 side-effecting capability with `idempotent: false` and no `reconcile`; the same with `reconcile` is valid |
-| S21 | `confirmation.mode: never` on a tier R3 capability; on a tier R2 capability with `reversible: false` |
-| S22 | A route whose `when` names an argument the input schema lacks; an unknown `op`; a last route with a `when`; an unconditional route that is not last; `minApprovals: 0` and `4`; a principal without a prefix; `escalation.afterSeconds` of 60, and one longer than the expiry; six acknowledgements |
-| S23 | `reconcile` naming a side-effecting capability; a retrieval capability; one whose output lacks `found`; an `input` value `$args.missing`; a required lookup input left uncovered |
-| S24 | A step of a tier R2 capability whose compensation is tier R3; a compensation capability whose `risk.undoes` does not list the step's capability; a compensation input bound to another step's output |
-| S26 | An idempotent write over a tool with neither `idempotency.supported` nor `natural`; with both; over a tool whose own `idempotent` is false |
-| S1 (`reconcile`) | A non-idempotent, uncompensated write that declares `reconcile` is valid; the same without `reconcile` fails |
+| SF20 | A tier R3 side-effecting capability with `idempotent: false` and no `reconcile`; the same with `reconcile` is valid |
+| SF21 | `confirmation.mode: never` on a tier R3 capability; on a tier R2 capability with `reversible: false` |
+| SF22 | A route whose `when` names an argument the input schema lacks; an unknown `op`; a last route with a `when`; an unconditional route that is not last; `minApprovals: 0` and `4`; a principal without a prefix; `escalation.afterSeconds` of 60, and one longer than the expiry; six acknowledgements |
+| SF23 | `reconcile` naming a side-effecting capability; a retrieval capability; one whose output lacks `found`; an `input` value `$args.missing`; a required lookup input left uncovered |
+| SF24 | A step of a tier R2 capability whose compensation is tier R3; a compensation capability whose `risk.undoes` does not list the step's capability; a compensation input bound to another step's output |
+| SF26 | An idempotent write over a tool with neither `idempotency.supported` nor `natural`; with both; over a tool whose own `idempotent` is false |
+| SF1 (`reconcile`) | A non-idempotent, uncompensated write that declares `reconcile` is valid; the same without `reconcile` fails |
 | C6 (`undo_`) | A workflow step with id `undo_create` |
-| S25 | `mayPropose` with six entries; naming an agent capability; a non-routable capability; one without `proposal.summaryTemplate`; one that is also in `allowedCapabilities` |
-| S18 | A `push` source without `aclSync`; with `maxAgeHours: 0`; with a `defaultAcl`; a `principalMap` entry whose `to` is `user:someone`; two entries with the same `from`; a `confidential` source whose `defaultAcl` contains `tenant:acme` |
+| SF25 | `mayPropose` with six entries; naming an agent capability; a non-routable capability; one without `proposal.summaryTemplate`; one that is also in `allowedCapabilities` |
+| SF18 | A `push` source without `aclSync`; with `maxAgeHours: 0`; with a `defaultAcl`; a `principalMap` entry whose `to` is `user:someone`; two entries with the same `from`; a `confidential` source whose `defaultAcl` contains `tenant:acme` |
 
 Coverage warnings, in the same file — each asserts the rule id is reported with severity `warning` and that
 `valid` stays true: `test_k1_few_examples`; `test_k1_patterns_without_examples`; `test_k2_required_entity_without_prompt`;
@@ -406,7 +435,7 @@ Coverage warnings, in the same file — each asserts the rule id is reported wit
 `test_k8_too_few_retrieval_cases`; `test_k8_too_few_grounding_cases`; `test_k8_no_insufficient_cases`;
 `test_k8_single_user`; `test_k9_approved_answer_expiring`; `test_k10_too_few_compound_cases`;
 `test_k10_too_few_look_alike_cases`; `test_k10_not_applied_to_a_single_intent_pack`;
-`test_k11_plan_intent_without_example`; `test_k11_too_few_planner_cases`; `test_k11_no_decline_cases`;
+`test_k11_plan_intent_without_example`; `test_k11_too_few_planner_cases`; `test_k11_no_decline_cases`; `test_k11_plan_intent_lists_a_proposing_agent`;
 `test_k12_write_without_summary_template`; `test_k12_r3_step_without_evidence_or_acknowledgements`;
 `test_k12_r2_write_that_only_a_person_can_settle`; `test_k12_idempotent_write_with_retry_none`.
 The governed-action cases build on `valid_action`, which must validate with no errors and no warnings
@@ -416,11 +445,11 @@ Untrusted-content rules, one failing mutation each unless stated:
 
 | Rule | Mutation |
 |---|---|
-| S27 | A tool gains `api.example.com` in `allowedHosts` while its capability keeps `externalCommunication: false`; the same host listed in `AEP_INTERNAL_HOSTS` validates; an MCP tool on an outside server without the flag |
-| S28 | `trusted: true` with no `trustBasis`; with one of 5 characters |
-| S29 | `boundedOutput` with a free string; with `format: date`; with `type: number`; with an integer whose range is 0–1000; with an integer lacking `maximum`; with an enum of 51 values; with an object lacking `additionalProperties: false`; with an array lacking `uniqueItems`; with `$ref`; with `oneOf`; with `type: ["string", "null"]`; with an empty property schema; on a side-effecting capability. A schema of booleans, a ten-value enum, an integer 0–100 and an array of unique enum values validates, with or without `cited_calls` |
-| S30 | 21 identifiers; a pattern that matches the empty string; a pattern whose minimum width is 5; a pattern with nested quantifiers; an example its pattern matches only in part |
-| S31 | An `api_key` tool with no `sharedAccessBasis`; with one of 10 characters; a `transaction_token` tool that has one; an `oauth_client_credentials` tool with a valid basis validates and appears in the report's list |
+| SF27 | A tool gains `api.example.com` in `allowedHosts` while its capability keeps `externalCommunication: false`; the same host listed in `AEP_INTERNAL_HOSTS` validates; an MCP tool on an outside server without the flag |
+| SF28 | `trusted: true` with no `trustBasis`; with one of 5 characters |
+| SF29 | `boundedOutput` with a free string; with `format: date`; with `type: number`; with an integer whose range is 0–1000; with an integer lacking `maximum`; with an enum of 51 values; with an object lacking `additionalProperties: false`; with an array lacking `uniqueItems`; with `$ref`; with `oneOf`; with `type: ["string", "null"]`; with an empty property schema; on a side-effecting capability. A schema of booleans, a ten-value enum, an integer 0–100 and an array of unique enum values validates, with or without `cited_calls` |
+| SF30 | 21 identifiers; a pattern that matches the empty string; a pattern whose minimum width is 5; a pattern with nested quantifiers; an example its pattern matches only in part |
+| SF31 | An `api_key` tool with no `sharedAccessBasis`; with one of 10 characters; a `transaction_token` tool that has one; an `oauth_client_credentials` tool with a valid basis validates and appears in the report's list |
 | C13 | A template using `\| safe`; one with a `{% filter %}` block; one with `]({{ url }})` and no `url` filter; one with a reference definition `[1]: {{ url }}`; one with `<{{ url }}>`; each of the last three validates with the filter. `https://intranet.example/case/{{ id }}` validates without it |
 | K13 | An agent allowed a retrieval over an untrusted source and an external capability → one warning; the same with the source `trusted` and `local_files` → none; the same with the source `trusted` and pushed → one warning |
 | K14 | A workflow whose write step binds an input to a bounded step's output → one warning naming both steps |
@@ -478,26 +507,26 @@ Persistence, lifecycle, signing, executing tools, policy-file validation.
 **Goal.** Store releases and items, move them through the lifecycle, enable packs per tenant, and serve
 tenant- and subject-scoped discovery.
 **Size.** L · **Depends on.** WP-1.1, WP-1.2
-**Read first.** 03 §4; 08 §9; 02 §6, §12.2, §21.1; 01 §3.1; 04 §4.7 (the two planes — the first table and the
+**Read first.** 03 §2.1, §4, §12; 08 §9; 02 §6, §12.2, §21.1, §21.2 (`is_sensitive`, `sensitive_defaults`, `newly_sensitive`); 01 §3.1; 04 §2.3 ("Where each seed comes from"), §4.7 (the two planes — the first table and the
 three paragraphs after it).
 
 ### Deliverables
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0002_registry.py` | 03 §4 |
+| `aep/migrations/versions/0002_registry.py` | 03 §4. Use `rls()` for each table of §4 that carries a `tenant_id`, add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()`; pass `auditor_read=True` only for a table 03 §12 grants to the export role (none here) |
 | `aep/src/aep/registry/repository.py` | Releases, items, transitions, tenant packs, overrides, revision |
 | `aep/src/aep/registry/lifecycle.py` | `TRANSITIONS` table (08 §9) and `transition(release, to, actor, comment)` |
-| `aep/src/aep/registry/installer.py` | `submit(bundle, actor) -> release_id`; `autoload(packs_dir, names)` for `dev`/`test` |
+| `aep/src/aep/registry/installer.py` | `submit(bundle, actor) -> release_id`; `autoload(packs_dir, names)` for `dev`/`test` (installs each named pack and walks it to `active`); `enable(tenant_id, pack_id, actor)` and `disable(...)` |
 | `aep/src/aep/registry/snapshot.py` | `RegistrySnapshot` (immutable, in memory) and `RegistryCache` (reloads when the revision moves; polls every 5 s) |
 | `aep/src/aep/registry/views.py` | `CapabilityView`, `ToolView`, `AgentView`, `IntentView` — the read models other modules use |
 | `aep/src/aep/policies/scopes.py` | The table of 02 §21.1: `PLATFORM_PERMISSIONS`, `OPERATOR_PERMISSIONS`, `MACHINE_PERMISSIONS`, `is_operator_permission(p)` (true also for a wildcard that could match one), `is_operator(tenant_id, settings)`, `is_sensitive(permission, catalogue, tenant_id) -> bool` (02 §21.2, over the packs enabled for the tenant), `sensitive_defaults(pack_id, catalogue) -> list[DefaultBinding]` (the same clauses over one pack's own release — what the enable check uses, because the pack being enabled is not yet enabled) |
-| `aep/src/aep/common/ports.py` | Add to the module (WP-1.2 created it). `PermissionCatalogue` — for a tenant, over the packs enabled for it: `declared_permissions(tenant_id)`, `declared_sensitive(tenant_id)`, `capabilities_for(tenant_id, permission)` (id, tier, classification), `shared_credential_tools(tenant_id)`; and for one pack's active release, whether or not any tenant has it enabled: `default_bindings(pack_id)`, `pack_declared_sensitive(pack_id)`, `pack_capabilities_for(pack_id, permission)`. The registry snapshot implements it; `policies` reads the registry only through it (05 §1) |
+| `aep/src/aep/common/ports.py` | Add to the module (WP-1.2 created it). `PermissionCatalogue` — for a tenant, over the packs enabled for it: `declared_permissions(tenant_id)`, `declared_sensitive(tenant_id)`, `capabilities_for(tenant_id, permission)` (id, tier, classification), `shared_credential_tools(tenant_id)`, `domains(tenant_id)` (the domain of each pack enabled for the tenant — what `grantable()` in WP-1.5 needs for `<domain>.*`); and for one pack's active release, whether or not any tenant has it enabled: `default_bindings(pack_id)`, `pack_declared_sensitive(pack_id)`, `pack_capabilities_for(pack_id, permission)`, `active_release_id(pack_id) -> str | None` (what the `pack_enable` held change of WP-1.5 compares when it re-checks). The registry snapshot implements it; `policies` reads the registry only through it (05 §1) |
 | `aep/src/aep/policies/permissions.py` | `resolve(tenant_id, principals) -> frozenset[str]` (02 §12.2) over `active` bindings, dropping operator permissions unless the tenant is the operator tenant; `has_permission(perms, wanted)` with `.*` wildcard; `invalidate(tenant_id)` drops this process's cached resolutions for a tenant (other processes follow the registry revision) |
 | `aep/src/aep/api/deps.py` | `require_permission("platform.registry.submit")` dependency; `require_operator(permission)` = that permission **and** `is_operator(ctx.tenant_id)`; `get_principal` now fills `permissions` |
 | `aep/src/aep/api/routers/registry.py` | `POST /v1/registry/validate`, `POST /v1/registry/releases`, `GET /v1/registry/releases/{id}`, `POST …/transitions` |
 | `aep/src/aep/api/routers/capabilities.py` | `GET /v1/capabilities`, `GET /v1/capabilities/{id}`, `GET /v1/agents` |
-| `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/tenants` and a minimal `POST` (insert an `active` tenant; the full procedure is WP-7.7), `PUT /v1/admin/tenants/{id}/packs/{pack_id}` — all three `require_operator("platform.tenants.manage")`, the last also open, for `enabled: false` only, to `platform.tenant.admin` of that tenant. Enabling a pack whose defaults include a sensitive grant is **refused** here (`409 conflict.state`, `details.reason = "needs_second_person"`) — the fail-closed placeholder until WP-1.5 turns the refusal into a held change. The role-binding, settings, switch, lock and service-client endpoints are WP-1.5 |
+| `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/tenants` and a minimal `POST` (a dev and test placeholder: inserts an `active` tenant and answers `404` in every other environment — it skips the residency check and the provisioning checklist; WP-7.7 replaces it with the full procedure), `PUT /v1/admin/tenants/{id}/packs/{pack_id}` — all three `require_operator("platform.tenants.manage")`, the last also open, for `enabled: false` only, to `platform.tenant.admin` of that tenant. Enabling a pack whose defaults include a sensitive grant is **refused** here (`409 conflict.state`, `details.reason = "needs_second_person"`) — the fail-closed placeholder until WP-1.5 turns the refusal into a held change. The role-binding, settings, switch, lock and service-client endpoints are WP-1.5 |
 | `aep/tests/support/registry.py` | `registry_with(*pack_dirs)` → an active snapshot without HTTP; `enable_pack(tenant_id, pack_id)` → calls `installer.enable` directly, below the two-person rule of the interface, so a test that is not about administration gets a pack with all its defaults active |
 
 ### Specification notes
@@ -511,8 +540,9 @@ three paragraphs after it).
   `control.registry_revision` in the same transaction.
 - **Lifecycle.** `transition` checks the table, the actor's permission, and separation of duties (reviewer ≠
   submitter; re-activator ≠ suspender). Activation deprecates the previously active version of each item in the
-  same transaction. Each transition inserts `control.registry_transitions` and an audit event
-  `registry.transition` under tenant `_platform`.
+  same transaction. Each transition inserts `control.registry_transitions` (with `item_kind` and `item_id`, 03 §4) and an audit
+  event `registry.transition` under tenant `_platform`, both in one `control_session("_platform")` transaction
+  (03 §2.1 "The platform's own rows").
 - **Auto-approve.** With `AEP_REGISTRY_AUTO_APPROVE=true` (dev/test only) `autoload` submits each named pack and
   walks it to `active` as actor `system:autoload`, skipping the separation-of-duties check and logging that it did.
 - **Enabling a pack** is `installer.enable(tenant_id, pack_id, actor)`: it upserts `tenant_packs`, copies the pack's `roleBindings` into
@@ -536,9 +566,13 @@ three paragraphs after it).
   without changing this endpoint's contract.)
 - `require_permission` is a plain role-binding check in this work package. WP-3.1 re-implements it on the policy
   decision point; call sites do not change.
-- The seed (`aep dev seed`) now also enables `AEP_PACKS_AUTOLOAD` packs for tenant `acme` only, through
-  `installer.enable` — all defaults active, which is right for a development stack and is why the seed is
-  refused outside `dev`/`test`.
+- The seed (`aep dev seed`) now also calls `installer.autoload(AEP_PACKS_DIR, AEP_PACKS_AUTOLOAD)` and then,
+  for tenant `acme` only, `installer.enable` for each of those packs — in that order, because
+  `tenant_packs.pack_id` has a foreign key to `domain_packs` and enabling a pack that is not installed fails.
+  All defaults become active (`source = 'pack'`), which is right for a development stack and is why the seed
+  is refused outside `dev`/`test`. The seed itself binds only `platform.*` permissions (WP-0.3; 04 §2.3). It
+  needs the control and ops database URLs, `AEP_PACKS_DIR` and `AEP_PACKS_AUTOLOAD`, which WP-0.3 gave the
+  `aep-migrate` service.
 - **On activation of a release** of a pack that tenants already have enabled: new defaults are seeded for
   each of them (suppressed rows stay suppressed) and audited in that tenant's trail
   (`tenant.role_bindings_changed`, source `pack`, the release's version); and for each such tenant the
@@ -574,7 +608,8 @@ rejected; re-activation by the suspender rejected.
 | `test_discovery_is_tenant_and_subject_scoped` | `alice` (acme, employee) sees the minimal pack's capability; `dave` (globex, pack not enabled) does not; an `acme` user without the permission does not |
 | `test_unlisted_capability_is_404_not_403` | By-id for an existing but unauthorised capability → `404 resource.not_found` (S07) |
 | `test_internal_capabilities_are_hidden` | `routable: false` never listed |
-| `test_enabling_pack_seeds_role_bindings` | Bindings appear and grant; after disabling they grant nothing; after enabling again they grant |
+| `test_enabling_pack_seeds_role_bindings` | Bindings appear with `source = 'pack'` and grant; after disabling they grant nothing; after enabling again they grant |
+| `test_seed_installs_then_enables_autoloaded_packs` | On an empty database `aep dev seed` leaves `sample_pack` active and enabled for `acme` and not for `globex` |
 | `test_suppressed_default_survives_reenable_and_upgrade` | A `suppressed` pack row stays suppressed and grants nothing |
 | `test_permission_wildcard` | `collections.*` grants `collections.metrics.read` |
 | `test_service_principal_binding` | A binding on `service:kb-sync-acme` grants that client and nobody else |
@@ -622,7 +657,7 @@ the kill-switch endpoint (WP-7.4).
 
 **Goal.** Give packs a minimal SDK, load Python tools by entry point, and register the sample weather capability.
 **Size.** M · **Depends on.** WP-1.3
-**Read first.** 08 §1–§5, §8.1–§8.2, §11, §12 (rules C1–C3, S13); 02 §11.1–§11.2; usecases/01 §1.
+**Read first.** 08 §1–§5, §8.1–§8.2, §11, §12 (rules C1–C3, SF13); 02 §11.1–§11.2; usecases/01 §1.
 
 ### Deliverables
 
@@ -631,10 +666,10 @@ the kill-switch endpoint (WP-7.4).
 | `aep/src/aep/sdk/__init__.py`, `sdk/tools.py` | `tool` decorator, `ToolContext` protocol, `ToolError`, `SubjectRef` |
 | `aep/src/aep/sdk/testing.py` | `FakeToolContext`, `assert_tool_contract`, `load_manifest` |
 | `aep/src/aep/tools/adapters/python.py` | `PythonToolAdapter.load(tool_view) -> ToolCallable`; caches per registry revision |
-| `aep/src/aep/registry/rules/contracts.py`, `safety.py` | Implement C1, C2, C3, S13 |
+| `aep/src/aep/registry/rules/contracts.py`, `safety.py` | Implement C1, C2, C3, SF13 |
 | `domain_packs/sample_pack/` | `__init__.py`, `pack.yaml` (declaring only the weather permission and its role binding for now — each later work package adds the permissions of the capabilities it introduces, ending at the form shown in 08 §3), the weather intent, the `sample.location` entity type with its gazetteer, the weather capability and tool manifests, schemas, `tools/weather.py`, `templates/weather-current.md.j2`, `tests/test_weather.py` |
-| `aep/.importlinter` | A `forbidden` contract: `sample_pack` may not import `aep.*` except `aep.sdk` |
-| `Makefile` | `aep-test` also runs `pytest ../domain_packs/sample_pack/tests` |
+| `aep/.importlinter` | `root_packages` gains `sample_pack`, and a `forbidden` contract: `sample_pack` may not import `aep.*` except `aep.sdk`. `lint-imports` finds `sample_pack` only if `../domain_packs` is on the path (the pytest `pythonpath` setting does not reach it) |
+| `Makefile`, `.github/workflows/aep.yml` | `aep-lint` runs `lint-imports` with `PYTHONPATH=../domain_packs`, and so does the lint job; `aep-test` also runs `pytest ../domain_packs/sample_pack/tests` |
 
 ### Specification notes
 
@@ -648,7 +683,7 @@ the kill-switch endpoint (WP-7.4).
   declared `pythonPackage` and the pack's granted tier is `trusted_in_process`.
 - C2 compares `input_model.model_json_schema()` and the manifest schema after normalisation (drop `title`,
   sort `required`, inline `$defs`). They must describe the same properties, types and required set.
-- S13 parses each `.py` file of the pack with `ast` and rejects forbidden imports and calls (08 §12).
+- SF13 parses each `.py` file of the pack with `ast` and rejects forbidden imports and calls (08 §12).
 - `FakeToolContext(tenant_id, *, now=…, secrets=None, http=None, config=None)` — everything a tool can ask for,
   in memory.
 - The weather tool is exactly the listing in 08 §11.1. Templates: English
@@ -663,7 +698,7 @@ the kill-switch endpoint (WP-7.4).
 `aep/tests/unit/test_python_adapter.py`: `test_loads_entrypoint`; `test_rejects_module_outside_pack_package`;
 `test_rejects_isolated_tier`; `test_id_or_version_mismatch_fails_c1`.
 
-`aep/tests/unit/test_validator_rules.py` (extend): C1, C2, C3, S13 cases — including a pack file that imports
+`aep/tests/unit/test_validator_rules.py` (extend): C1, C2, C3, SF13 cases — including a pack file that imports
 `requests` and one that imports `aep.storage`.
 
 `domain_packs/sample_pack/tests/test_weather.py`: the three tests in 08 §11.2.
@@ -712,14 +747,15 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 |---|---|
 | `aep/src/aep/policies/bindings.py` | `BindingChange` model; `check_change(tenant, current, change, catalogue, settings, *, service_clients, holders) -> list[Problem]` — the five rules of 02 §21.2, in order; `apply_change(conn, tenant_id, change, actor)`; `impact(conn, tenant_id, change) -> dict` (subjects seen in 30 days who gain or lose each permission); `admin_holders(conn, tenant_id, bindings) -> int` (people on record — `subject_type = 'user'` — seen in 90 days and not locked, holding a principal of an active binding of `platform.access.admin`) |
 | `aep/src/aep/policies/settings_rules.py` | `SETTING_CLASS: dict[str, Literal["operator", "ordinary", "security"]]` — every leaf key of `TenantSettings`, exactly, as 02 §21.3 lists them; a key missing from the map is `security`; `is_tightening(key, old, new) -> bool` — one table (02 §21.3); `classify_patch(old, new) -> Literal["operator", "ordinary", "security_tightening", "security"]` |
-| `aep/src/aep/policies/changes.py` | `AdminChange` (02 §21.3); `ChangeKind` — a small record per kind: `permission` (what a confirmer must hold), `summarise`, `recheck`, `apply`; `ChangeService.register(kind, ChangeKind)`; `.submit(kind, change, ctx, tenant_id) -> Applied \| Held`; `.decide(change_id, decision, comment, ctx, tenant_id)`; `.cancel_for_subject(tenant_id, subject_id)`; `.expire_due(tenant_id, now) -> int`. Kinds registered here: `role_bindings`, `settings`, `pack_enable`. `tenant_purge` is registered by WP-7.7 |
+| `aep/src/aep/policies/changes.py` | `AdminChange` (02 §21.3); `ChangeKind` — a small record per kind: `permission` (what a confirmer must hold), `summarise`, `recheck`, `apply`; `ChangeService.register(kind, ChangeKind)`; `.submit(kind, change, ctx, tenant_id) -> Applied \| Held`; `.decide(change_id, decision, comment, ctx, tenant_id)`; `.cancel_for_subject(tenant_id, subject_id)`; `.expire_due(tenant_id, now) -> int`. Kinds registered by `policies` itself: `role_bindings`, `settings`. `pack_enable` is registered from `aep/runtime/container.py` (the composition root), because its `apply` is `installer.enable` and `policies` never imports `registry` (05 §1). `tenant_purge` is registered by WP-7.7 |
 | `aep/src/aep/storage/repositories/admin.py` | Role bindings (with `status`), `admin_changes`, `subject_locks`, `service_clients`, `tenant_capability_overrides`; every write through `control_session(tenant_id=…)` |
 | `aep/src/aep/auth/locks.py` | Add `LockService.lock(tenant_id, subject_id, reason, source, actor, cancel_running)` and `.unlock(tenant_id, subject_id, reason, actor, *, operator)`; both call `LockCheck.invalidate` |
 | `aep/src/aep/common/ports.py` | Add `WorkflowCanceller` — `cancel_for_subject(tenant_id, subject_id, reason) -> int`, `cancel_for_tenant(tenant_id, reason) -> int`; the container binds a placeholder that cancels nothing and returns 0 until WP-5.2 supplies the real one |
 | `aep/src/aep/api/deps.py` | `acted_on_tenant(ctx, named)` (05 §2.1): the caller's own tenant, or — for an operator holding `platform.tenants.manage`, on the routes 02 §6 marks — the tenant named in the path or in `?tenant_id=`; from anyone else a `?tenant_id=` is ignored and a foreign path tenant is `404` |
 | `aep/src/aep/api/routers/admin.py` | The rows of 02 §6: tenant settings (`GET`, `PATCH` with `If-Match`); capability switch; role bindings (`GET`, `POST`); changes (`GET`, decision); subjects (`GET`, lock, unlock); service clients (`GET`, `PUT`). The pack endpoint of WP-1.3: its `409 needs_second_person` becomes a held change of kind `pack_enable` |
 | `aep/src/aep/cli.py` | `aep access bindings --tenant <id>`; `aep subjects lock\|unlock --tenant <id> --subject <id> --actor <name> --reason "…"` (break-glass, 04 §5.3: source `operator`); `aep tenants service-client add\|disable --tenant <id> --client <id> --purpose "…" --actor <name>` |
-| `aep/src/aep/common/settings.py` | Add `AEP_ADMIN_TWO_PERSON`, `AEP_ADMIN_CHANGE_TTL_S`, with `test_prod_refuses_two_person_off` in `tests/unit/test_settings.py` |
+| `aep/src/aep/common/settings.py` | `AEP_ADMIN_TWO_PERSON` and `AEP_ADMIN_CHANGE_TTL_S` already exist; add the refusal of `AEP_ADMIN_TWO_PERSON=false` outside `dev`/`test`, with `test_prod_refuses_two_person_off` in `tests/unit/test_settings.py` |
+| `aep/src/aep/runtime/container.py` | Registers the `pack_enable` kind with `ChangeService` (`permission` = `platform.access.admin` or an operator's `platform.tenants.manage`; `summarise` from `PermissionCatalogue.default_bindings` and the subjects on record; `recheck` compares `PermissionCatalogue.active_release_id(pack_id)` with the id stored in the change; `apply` = `installer.enable`) |
 | `aep/tests/support/admin.py` | `as_admin(client, user)` (a token with a fresh `auth_time`); `held(response) -> change_id`; `confirm(client, change_id, user)` |
 
 ### Specification notes
@@ -750,7 +786,7 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 - **`is_sensitive`** is WP-1.3's (`policies/scopes.py`). A release can make a bound permission sensitive
   later; existing bindings are not revisited here — WP-1.3 audits them at activation and WP-7.6 reports them.
 - **Ceiling.** `grantable(tenant, catalogue, settings)` = permissions declared by packs enabled for the
-  tenant ∪ `{<domain>.* for each domain of those packs}` ∪ tenant-plane platform permissions ∪
+  tenant (`catalogue.declared_permissions`) ∪ `{<domain>.* for each domain in catalogue.domains(tenant)}` ∪ tenant-plane platform permissions ∪
   `{data.clearance.restricted}` ∪ (operator permissions, only when the tenant is the operator tenant).
   `is_operator_permission` is true for any wildcard that could match an operator permission, so `platform.*`
   is refused in an ordinary tenant and is not on the list at all.
@@ -758,9 +794,11 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
   stale → `409 conflict.state`). Merge, validate the whole document as `TenantSettings`, then
   `classify_patch`: `operator` keys need `require_operator("platform.tenants.manage")` and are applied at
   once; `ordinary` and `security_tightening` are applied at once; `security` is held when
-  `AEP_ADMIN_TWO_PERSON`. A patch that touches both an operator key and a tenant key is `422`. Applying
-  increments `settings_version`, drops the tenant cache in this process (other processes within its 60
-  seconds), audits `tenant.settings_changed` with each key and its old and new value — a `secret_ref` by
+  `AEP_ADMIN_TWO_PERSON`. A patch that mixes ordinary and security keys is applied or held as a whole, by
+  its most demanding key (02 §21.3). A patch that touches both an operator key and a tenant key is
+  `422 request.invalid`: they are changed by different people. `approvals.authz_window_seconds` (3600–604800)
+  is a security key, and lowering it is a tightening. Applying increments `settings_version`, calls
+  `TenantSettingsCache.invalidate` (WP-1.1) in this process (other processes within its 60 seconds), audits `tenant.settings_changed` with each key and its old and new value — a `secret_ref` by
   name, never a secret.
 - **Held changes** (02 §21.3). `submit` computes `summary` from stored state through the kind's
   `summarise`; `decide` runs the steps of the contract in one transaction: pending and not expired; the
@@ -780,8 +818,8 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 - **Enabling a pack whose defaults grant a sensitive permission** (kind `pack_enable`). The operator's
   `PUT …/packs/{pack_id}` stores a held change whose summary lists those defaults with their principals and
   how many subjects on record hold each; a holder of `platform.access.admin` in the tenant, or a second
-  operator, confirms; `apply` is `installer.enable`. `recheck` refuses when the pack's active release has
-  changed since the request (`superseded`). A pack with no sensitive default is enabled at once, as before.
+  operator, confirms; `apply` is `installer.enable`. `recheck` refuses when `PermissionCatalogue.active_release_id(pack_id)` differs from the
+  release id stored in the change when it was requested (`superseded`). A pack with no sensitive default is enabled at once, as before.
 - **Capability switch.** `PUT …/capabilities/{capability_id}` upserts `tenant_capability_overrides`. The
   capability must belong to a pack enabled for the tenant (`404` otherwise). `enabled: true` is accepted only
   when a row with `enabled = false` exists. Bumps the registry revision; audits `tenant.capability_switched`.
@@ -792,8 +830,10 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
   administrator** — stopping an account comes first (04 §3.7). Instead, in the transaction that writes the
   lock and under the tenant's advisory lock (02 §21.4) — so that two locks set at the same instant cannot
   each count the other's subject as remaining — the service computes `admin_holders`; at zero, the answer carries `"leaves_no_administrator": true`, `subject.locked`
-  is audited in the tenant's trail and again under `_platform`, and the lock counter is recorded with
-  `last_admin="true"`. A lock also calls `ChangeService.cancel_for_subject` and, with `cancel_running`,
+  is audited in the tenant's trail and again under `_platform` — two transactions: the tenant's with the lock,
+  then `AuditEmitter.emit_platform` once it has committed (03 §2.1) — and
+  `counters.inc("aep_subject_locks_total", source=…, action="locked", last_admin="true")` is recorded
+  (the same call with `last_admin="false"` for an ordinary lock). A lock also calls `ChangeService.cancel_for_subject` and, with `cancel_running`,
   `WorkflowCanceller`. Audit `subject.locked`. `unlock`: allowed to a holder of `platform.access.admin` in the tenant or to an
   operator; `403` (`lock.self`) when the caller is the subject or is `locked_by`; `409` when the subject is
   not locked; the database constraint is the backstop for the locker rule.
@@ -801,10 +841,10 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
   `last_seen_at` older than N days.
 - **Service clients.** `PUT` is an operator's (`require_operator`). A client id registered to another tenant
   → `409`; a client id that is in `AEP_AUTH_ALLOWED_CLIENTS` → `422`. The registry cache is refreshed in
-  this process at once. Audit `service_client.changed` twice: under `_platform` and under the tenant.
+  this process at once. Audit `service_client.changed` twice: under the tenant with the change, then under `_platform` through `AuditEmitter.emit_platform`.
 - **What takes effect when.** The process that applies a change sees it at once: `apply_change` drops this
   process's permission cache (`permissions.invalidate`, WP-1.3), `LockService` calls `LockCheck.invalidate`,
-  a settings change drops the tenant cache. Other processes follow within the times of 04 §3.7. Tests run in one process and take time from
+  a settings change calls `TenantSettingsCache.invalidate`. Other processes follow within the times of 04 §3.7. Tests run in one process and take time from
   the injected clock; none sleeps.
 - **The canceller's placeholder is not a stubbed check** (00-plan rule 17). Until WP-5.2 no durable workflow
   exists, so there is nothing to cancel and "0 cancelled" is the true answer; the lock itself — the security
@@ -833,7 +873,9 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 `test_every_settings_key_has_a_class` (walks the `TenantSettings` model — a new key without a class fails);
 `test_two_keys_under_one_prefix_can_differ` (`approvals.default_expiry_seconds` is ordinary,
 `approvals.r2_requires_approval` is security); `test_mixed_patch_takes_most_demanding_class`;
-`test_operator_and_tenant_keys_do_not_mix`.
+`test_operator_and_tenant_keys_do_not_mix` (the service answer is `422 request.invalid`);
+`test_lowering_authz_window_is_a_tightening` (`approvals.authz_window_seconds` 604800 → 3600 is immediate;
+raising it is held).
 
 `aep/tests/integration/test_administration.py`:
 
@@ -858,7 +900,8 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 | `test_capability_switch_off_and_on` | Off: absent from discovery and `GET /v1/capabilities/{id}` → `404`; on: back. `enabled: true` with no prior `false` → `409`. (That an invocation is refused is asserted where invocation exists: WP-3.3) |
 | `test_lock_and_unlock` | Lock → the subject's next request is `403`; unlock by the locker → `403`; by another admin → `200` (S69, request half) |
 | `test_nobody_locks_or_unlocks_themselves` | `403` both ways |
-| `test_lock_that_leaves_no_administrator_is_set_and_reported` | In `globex` — not the operator tenant — with `grace` and a second minted access administrator on record: the second locks `grace` → `200`, an ordinary lock; a service client holding `platform.subjects.lock` then locks the second → `200` with `leaves_no_administrator: true`, the event also under `_platform`. Nobody in `globex` can unlock; `carol`, an operator, unlocks one with `?tenant_id=globex` (S69, last clause) |
+| `test_pack_enable_kind_is_registered_by_the_container` | `build_container` leaves `ChangeService` with the kinds `role_bindings`, `settings` and `pack_enable`; `aep.policies` has no import of `aep.registry` |
+| `test_lock_that_leaves_no_administrator_is_set_and_reported` | In `globex` — not the operator tenant — with `grace` and a second minted access administrator on record: the second locks `grace` → `200`, an ordinary lock; a service client holding `platform.subjects.lock` then locks the second → `200` with `leaves_no_administrator: true`, the event also under `_platform`, and `counters.value("aep_subject_locks_total", last_admin="true", …)` is 1. Nobody in `globex` can unlock; `carol`, an operator, unlocks one with `?tenant_id=globex` (S69, last clause) |
 | `test_concurrent_locks_of_the_last_two_administrators` | Fired together, both are set and exactly one answer carries `leaves_no_administrator` |
 | `test_lock_cancels_the_subjects_pending_changes` | |
 | `test_lock_is_idempotent` | |

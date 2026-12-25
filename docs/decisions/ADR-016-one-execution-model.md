@@ -58,6 +58,17 @@ One validator and one invoker mean one place to enforce policy before action. No
 control flow. Planners cannot emit waits or conditions, which removes a class of resource-holding and
 branch-on-content tricks.
 
+*Note, 2026-12-25 (review of the whole design).* Which engine runs a plan no longer depends on how long the
+plan may take. The earlier rule sent a plan to the durable engine when its runtime budget exceeded the time
+a synchronous call waits; with the default budget (120 s) above the default wait (25 s) that sent every plan
+there, and an agent that needed forty seconds was timed out. Now only what a plan *does* selects the engine
+— a side effect, an approval, a workflow, a polling step, or an explicit request — and a read that outlasts
+the caller's wait is answered `202` and finishes in the process, bounded by the request budget
+(02 §5.1, §10.6; 05 §2.2, §6.5). Such a run belongs to the process, not to the call: a client that
+disconnects cancels nothing, the cancel endpoint reaches it through its row, and a subject may have only a
+few of them going at once. A run's deadline is fixed by where its plan came from, and is moved out when an
+approval it waits for would outlast it (02 §10.3).
+
 ## Revisit when
 
 - Several use cases need iteration over a collection (consider a bounded `forEach` with a maximum).

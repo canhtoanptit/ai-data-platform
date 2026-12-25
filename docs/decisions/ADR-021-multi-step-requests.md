@@ -38,8 +38,8 @@ or too loose:
 follow-up conversation; several independent parts in one message; an authored workflow; an agent; a
 model-written plan. Two rules enforce it:
 
-- **What a model sequences only reads.** An agent's allow-list (rule S4) and a plan intent's capability list
-  (rule S19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is an authored
+- **What a model sequences only reads.** An agent's allow-list (rule SF4) and a plan intent's capability list
+  (rule SF19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is an authored
   workflow.
 - **A plan intent is declared.** The planner runs only for an intent with `strategy: plan`, over that intent's
   2 to 12 capabilities. The unused `ComplexitySignals` are removed.

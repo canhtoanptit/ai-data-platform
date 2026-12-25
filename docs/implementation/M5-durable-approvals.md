@@ -37,12 +37,12 @@ the API, and verification at the tool gateway.
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0007_approvals.py` | All five tables of 03 §8: `approval_requests`, `approval_decisions`, `approval_views`, `notifications`, `proposed_actions` (the last is used from WP-5.8) |
-| `aep/src/aep/common/approvals.py` | Extend `ApprovalSpec` (from WP-3.3) with everything 05 §6.7 lists; add `EvidenceItem`. One definition, in `common`, used by the invoker above and the service below |
+| `aep/migrations/versions/0007_approvals.py` | All five tables of 03 §8: `approval_requests`, `approval_decisions`, `approval_views`, `notifications`, `proposed_actions` (the last is used from WP-5.8). Use `rls()` for each; pass `auditor_read=True` for `approval_requests`, `approval_decisions`, `approval_views` and `proposed_actions` (03 §12 grants them to the export role) and not for `notifications`; add the five tables to `TENANT_DATA_MAP`; end with `apply_grants()`. `approval_requests.policy_rule` stores the obligation's `rule` |
+| `aep/src/aep/common/approvals.py` | Extend `ApprovalSpec` (from WP-3.3) with everything 05 §6.7 lists, `policy_rule` (`risk.approval_required` or `taint.requires_approval`, from the decision's obligation) included; add `EvidenceItem`. One definition, in `common`, used by the invoker above and the service below. The route and escalation models (`ApprovalRoute`, `Escalation`, `ArgumentCondition`) are already in this file (WP-1.2) |
 | `aep/src/aep/common/ports.py` | `EngineSignals` — `signal_approval(workflow_id, task_id, decision)`, `cancel(workflow_id, reason)`. The approval service calls the engines only through it (`approvals` may not import `orchestration`); until WP-5.2 the container wires a recording stub |
 | `aep/src/aep/orchestration/invoker.py` | Build the full spec at preflight: `select_route`, `render_evidence` over the task's `approval_evidence`, `step_up` (tier R3 or a tainted run), the undo title (the title of the task's compensation capability), the titles of the plan's other side-effecting tasks not yet run, the taint sources; take `context.approval` and `context.confirmation` from the `ApprovalVerifier` |
 | `aep/src/aep/approvals/models.py` | `ApprovalView`, `ApprovalDecisionInput`, `ApprovalStatus`, `Notification` (02 §13.6) |
-| `aep/src/aep/approvals/routes.py` | `select_route(approval, arguments) -> (position, ApprovalRoute)` and the condition evaluator (02 §13.5); pure |
+| `aep/src/aep/approvals/routes.py` | `select_route(approval, arguments) -> (position, ApprovalRoute)` and the condition evaluator (02 §13.5); pure; imports the route models from `aep.common.approvals` |
 | `aep/src/aep/approvals/rendering.py` | `render_summary(capability, arguments)`, `render_consequences(...)`, `display_payload(...)`, `render_evidence(refs, outputs) -> list[EvidenceItem]` |
 | `aep/src/aep/approvals/service.py` | `ApprovalService`: `create`, `get` (records the first view), `list`, `decide`, `expire_due`, `resignal_stuck` |
 | `aep/src/aep/approvals/verifier.py` | `StoredApprovalVerifier` — the real `ApprovalVerifier` |
@@ -51,6 +51,7 @@ the API, and verification at the tool gateway.
 | `aep/src/aep/worker/jobs/approval_sweeper.py` | Expires overdue approvals; re-signals decided approvals whose task is still waiting |
 | `aep/src/aep/runtime/container.py` | Wire the verifier into the gateway and the invoker, replacing `NoApprovalsVerifier` |
 | `aep/src/aep/locales/*.yaml` | `approval.pending_notice`, `approval.rejected`, `approval.expired` |
+| `aep/tests/fixtures/testing_pack/` | Tool `testing.approved_write` (Python; input `{ quantity: integer, unit_price: number, supplier_id: string = "SUP-1" }`, output `{ recorded: true, total: number }`; `sideEffect: true`, `idempotent: true` with `idempotency: { supported: true }` (rule SF26); records `(idempotency key, quantity, unit_price)` into `ToolSpy`) and routable capability `testing.approved_write.run`: tier R3, permission `testing.use`, `approval.mode: policy`, `approval.summaryTemplate` (`Record {{ quantity }} units at {{ unit_price }} from {{ supplier_id }}`), one consequence (`Commits {{ "%.2f"\|format(quantity * unit_price) }} in total`), one acknowledgement (`The quantity matches the request`), `expirySeconds: 3600`, and the three routes `quantity > 10000` → `role:approver`, `minApprovals: 2`; `quantity > 1000` → `role:approver`; otherwise → `role:data_steward`, `retryPolicy: transient-only`. Its tests are the first to need an approvable capability: WP-5.1 and WP-5.2 use it, WP-5.3 adds the purchase order |
 
 ### Specification notes
 
@@ -62,7 +63,8 @@ the API, and verification at the tool gateway.
   display-redacted payload, the hash, the origin and conversation of the request, `requested_by` = the subject
   id, the acting agent if any, the policy rule, the route position, approver principals, `min_approvals`,
   the evidence, the acknowledgements, `reversible`, the undo title, the later steps, the taint sources,
-  `step_up`, the escalation, and `approval_lifetime_seconds = min(spec.expires_in_seconds, 7 days)`.
+  `step_up`, the escalation, and `approval_lifetime_seconds = min(spec.expires_in_seconds, 7 days)`. `policy_rule` comes from the decision's
+  obligation (`risk.approval_required`, or `taint.requires_approval` when taint alone asked; 04 §4.3).
 - **The two starting states.** With `spec.confirmation_required`: status `awaiting_confirmation`,
   `expires_at = now + AEP_CONFIRMATION_TTL_S`, audit and stream event `confirmation.requested`, **no
   notification** — approvers are not asked about what nobody has confirmed. Otherwise: status `pending`,
@@ -85,22 +87,27 @@ the API, and verification at the tool gateway.
   No model is involved. `display_payload` applies the capability's `redactInputFields`; the **hash is over the
   unredacted arguments** and was computed by the invoker.
 - **`decide`** implements the ten rules of 02 §13.3 in that order, in one transaction with
-  `select … for update` on the approval row. The decision row records `payload_hash` as submitted,
+  `select … for update` on the approval row. Rule 9 counts an approval only while its approver is not locked
+  at this moment (`LockCheck.is_locked_now`, the table, no cache): the decision row is inserted, but an
+  `approve` by a locked approver is not counted toward `min_approvals`. The decision row records `payload_hash` as submitted,
   `acknowledged`, `review_ms` and `evidence` (`auth_time`, the token's `acr` if present, a SHA-256 of the
   client address, the user agent truncated to 200 characters). On reaching `approved` or `rejected` it inserts
-  an `approval.decided` notification row for the requester.
+  an `approval.decided` notification row for the requester — none when the requester is a service subject: no
+  person reads a machine's inbox (02 §13.6), and the approvers' notification is unaffected.
 - **Step-up** (rule 7). The router maps `auth.step_up_required` to `401` with
   `WWW-Authenticate: Bearer error="insufficient_user_authentication", error_description="A recent sign-in is required to decide this approval", max_age="<decision_max_auth_age_seconds>"`.
   A principal without `auth_time` is treated as too old. No decision row and no `approval.decided` audit
-  event are written; log `approval.step_up_challenged` with the approval id.
+  event are written; write a log line (not an audit event — the name is in no registry) `approval.step_up_challenged` with the approval id.
 - **First view.** `get` called by an eligible approver (not the requester, not an auditor) inserts the
   `approval_views` row if absent. `review_ms` = decision time − `first_viewed_at`, or 0 with no row.
 - After commit, call `EngineSignals.signal_approval(workflow_id, task_id, decision)` once the approval has
   reached `approved` or `rejected`. A failed signal does not undo the decision: `resignal_stuck` (run by the sweeper)
   re-sends for decided approvals whose `task_runs.status` is still `waiting_approval` after 30 seconds.
-- **Visibility.** `GET /v1/approvals/{id}` returns the record to its requester, to an eligible approver
-  (`principals() ∩ approver_principals ≠ ∅`) once it is past `awaiting_confirmation`, or to a holder of
-  `platform.audit.read`; anyone else gets `404`.
+- **Visibility.** The policy action `approval.read` allows the requester, a holder of
+  `platform.approvals.decide`, or a holder of `platform.audit.read` (04 §4.3); the service then narrows a
+  decider to the records whose route names them (`principals() ∩ approver_principals ≠ ∅`, 02 §13.3 rule 1)
+  and only once the record is past `awaiting_confirmation`. Anyone else, and a decider the route does not
+  name, gets `404`.
   `scope=mine` lists what the caller requested; `scope=assigned` lists pending approvals the caller is eligible
   for and did not request.
 - **Verifier.** `StoredApprovalVerifier` implements both methods of the port (02 §13.3).
@@ -114,7 +121,13 @@ the API, and verification at the tool gateway.
      `confirmation_required` is true and `confirmed_at` is null is a contradiction → `approval.mismatch`.
   4. Recompute `approval_payload_hash` from the call's arguments and `requested_by`; differs from the stored
      hash → `approval.mismatch`.
-  5. Return `VerifiedRecord(approval: ApprovalContext | None, confirmation: "given" | "none")`:
+  5. **Approvers still standing.** For every `approve` decision the record counts, `LockCheck.is_locked_now`
+     (the table, no cache): if any of them is locked now, raise `approval.not_authorized` with
+     `details.reason = "approver_locked"` — a lock withdraws what the locked person approved and has not yet
+     been carried out (02 §13.3, "Verification at execution time"). The verifier raises; the caller records it:
+     at the invoker's preflight it is `PreflightFailed`, at the gateway the row is `denied` and audited as for
+     any verification failure. What that person approved and was carried out is not undone.
+  6. Return `VerifiedRecord(approval: ApprovalContext | None, confirmation: "given" | "none")`:
      `confirmation` is `"given"` when the record was confirmed by the subject; `approval` is the
      `ApprovalContext` (stored hash, recomputed hash, approver ids, requester, expiry) when
      `min_approvals ≥ 1` and `None` for a confirmation-only record (02 §12.1). A caller that gets
@@ -163,7 +176,11 @@ the API, and verification at the tool gateway.
 | `test_inherited_confirmation_comes_from_the_store` | A second task of a workflow whose first record was confirmed → `confirmation_state` is `"inherited"`; by another subject, or in another workflow → `"none"` |
 | `test_named_role_without_decide_permission_cannot_decide` | A route naming a role that lacks `platform.approvals.decide` → that role's holder is eligible, sees the record, and gets `403 approval.not_authorized` |
 | `test_unconfirmed_record_lapses_and_cancels_the_workflow` | Sweeper → `expired`; the engine spy received `cancel` with `confirmation.expired` |
-| `test_route_selected_by_amount` | The three-route table of 08 §4.3: 500 → team lead, 1; 5 000 → manager, 1; 50 000 → manager, 2; the position is stored |
+| `test_route_selected_by_amount` | `testing.approved_write.run` (its three routes, the table of 08 §4.3 over `quantity`): 500 → `role:data_steward`, 1; 5 000 → `role:approver`, 1; 50 000 → `role:approver`, 2; the position is stored |
+| `test_service_requester_gets_no_notification` | An approval requested by a service subject: the `approval.requested` row for the approvers exists; no `approval.decided` or `approval.expired` row is queued for the requester |
+| `test_policy_rule_is_stored` | A risk approval stores `policy_rule = "risk.approval_required"`; a tier R2 write approved only because the run is tainted stores `taint.requires_approval` |
+| `test_decider_not_named_by_the_route_gets_404` | A holder of `platform.approvals.decide` whose roles no route names: `GET` is `404`; the requester and an auditor read it |
+| `test_locked_approver_is_not_counted` | Dual control: the first approver is locked, then the second approves → status still `pending`, one more approval is needed; the locked approver's decision row exists |
 | `test_route_cannot_lower_policy_minimum` | Tenant `r3_dual_control` with a route of 1 → `min_approvals = 2` |
 | `test_evidence_is_stored_and_marked_untrusted` | Two refs, one from a tainted output → two items, one `untrusted` |
 | `test_reject_needs_a_reason` | S45: `422 approval.incomplete`; no decision row |
@@ -183,7 +200,11 @@ the API, and verification at the tool gateway.
 outcome `denied`); `test_original_payload_runs`; `test_approval_for_other_task_refused`;
 `test_expired_approval_refused`; `test_rejected_approval_refused`; `test_pending_approval_is_required`;
 `test_policy_backstop_denies_if_verifier_is_bypassed` (call policy directly with a mismatching
-`ApprovalContext` → `approval.invalid`).
+`ApprovalContext` → `approval.invalid`); `test_approval_of_a_locked_approver_is_refused_at_execution` (approved
+by `bob`, `bob` locked, then the original payload → `approval.not_authorized` with
+`details.reason == "approver_locked"`; spy empty; the same record verifies again after the lock is lifted).
+All of these use `testing.approved_write.run` (`quantity: 500` is the modified payload; the approved one is
+`quantity: 100`).
 
 ### Acceptance
 
@@ -255,7 +276,7 @@ pinned version — workflows, activities, updates, signals, testing.
   | Effect | Action |
   |---|---|
   | `PreflightTask` | Activity `preflight_task` → `PreflightPassed / Skipped / NeedsApproval / Failed` |
-  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated`; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
+  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated` — the activity also moves the run's `deadline_at` to the approval's `expires_at` + 1 h when it was earlier, and does so again on an escalation that extends the approval (02 §10.3), so a run never expires under an approval it is waiting for; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
   | `ExecuteTask` | Activity `execute_task` → `TaskSucceeded / TaskFailed` |
   | `ScheduleRetry` | `workflow.sleep(delay)` → `RetryDue` |
   | `CancelTask` | Cancel the activity handle → `TaskCancelled` |
@@ -284,12 +305,16 @@ pinned version — workflows, activities, updates, signals, testing.
   retry would meet the `running` row and fail with `conflict.state`, and a non-idempotent write would never
   be listed for anyone to settle. An idempotent task is then retried
   by the core with the same key and the gateway answers `deduplicated` if the first attempt had completed.
-- **`rebuild_context`.** In this order, each refusal recorded with `PolicyService.record_platform_denial`
-  (WP-3.1) and raised as `policy.denied` before any tool is reached (04 §3.5):
+- **`rebuild_context`.** For every task except an `undo_` task, in this order, each refusal recorded with
+  `PolicyService.record_platform_denial` (WP-3.1) and raised as `policy.denied` before any tool is reached
+  (04 §3.5). An `undo_<task>` task — a compensation — skips these first three: a reversal carries no new
+  authority, so it is not stopped because its requester has since been locked, its tenant suspended or its
+  window closed (04 §3.5; 05 §6.6). Its permission check, its audit row and the rest of the rebuild still run,
+  with `compensation = true`:
   1. the tenant row is not `active` → reason `tenant.suspended`;
   2. `LockCheck.is_locked_now(conn, tenant, subject)` — read from `control.subject_locks` in the task's own
-     transaction, never the request path's cache; for a service subject, the client's row read the same way
-     → reason `subject.locked`. If the read fails, the task fails (`policy.unavailable`, retryable): a step
+     transaction, never the request path's cache; for a service subject also `LockCheck.is_service_disabled_now(conn, client_id)` (WP-1.1), the client's row
+     read the same way → reason `subject.locked`. If the read fails, the task fails (`policy.unavailable`, retryable): a step
      that may write does not run without an answer;
   3. `now ≥ authz_expires_at` → reason `authz.expired`.
   Then `narrow_snapshot`: read the subject's row of `runtime.subjects`; when `last_seen_at > captured_at`,
@@ -299,8 +324,9 @@ pinned version — workflows, activities, updates, signals, testing.
   and never exceeds what the snapshot held.
   Then build a `Principal` from the narrowed snapshot with permissions **re-resolved from current role
   bindings**, the stored locale and channel, the current registry and policy revisions, and
-  `actor_chain = [user, platform(aep-worker)]`. There is no bearer token on this path. `origin` and
-  `confirm_requested` are read from the workflow's `requests` row — never left at their defaults: a default
+  `actor_chain = [user, platform(aep-worker)]`. There is no bearer token on this path. `origin`,
+  `confirm_requested`, `initial_taint`, `locale` and `timezone` are read from the workflow's `requests` row
+  every time — never left at their defaults: a default
   `origin` of `text` would ask a form's user to confirm, and a default taint would drop the taint a proposal
   carried (05 §6.4). `TemporalEngine` implements `EngineSignals` (WP-5.1) alongside `ExecutionEngine`, replacing the recording stub.
 - **A tenant's share of the workers.** `TemporalEngine.start` takes a per-tenant transaction advisory lock
@@ -332,14 +358,22 @@ pinned version — workflows, activities, updates, signals, testing.
 
 ### Tests
 
-`aep/tests/unit/test_durable_context.py`: `test_permissions_are_reresolved`; `test_authz_expired_is_denied`;
-`test_no_token_available`; `test_suspended_tenant_is_denied_first`; `test_locked_subject_is_denied`;
-`test_lock_is_read_from_the_table_not_the_cache` (a lock written after the request path's cache was filled
-is seen by the very next preflight); `test_unreadable_lock_fails_the_task`;
-`test_disabled_service_client_is_denied`; `test_order_of_refusals` (all three true → `tenant.suspended`);
+`aep/tests/unit/test_durable_context.py` (no database — fakes for the repositories): `test_permissions_are_reresolved`;
+`test_authz_expired_is_denied`; `test_no_token_available`; `test_suspended_tenant_is_denied_first`;
+`test_locked_subject_is_denied`; `test_order_of_refusals` (all three true → `tenant.suspended`);
 `test_narrow_roles_to_intersection_when_seen_later`; `test_narrow_never_adds_a_role`;
 `test_attributes_follow_latest_seen`; `test_snapshot_unchanged_when_not_seen_since`;
-`test_stored_snapshot_is_not_rewritten`; `test_each_refusal_is_a_stored_decision`.
+`test_stored_snapshot_is_not_rewritten`; `test_undo_task_skips_the_first_three_refusals` (a locked subject,
+a suspended tenant and a closed window each leave an `undo_` task's context buildable, with
+`compensation = true`). That a missing permission still refuses an undo is the invoker's policy call, not
+this function's, and is asserted in `tests/integration/test_durable_context_db.py`
+(`test_undo_without_its_permission_is_still_refused`). That an undo after the window has closed is still
+given its transaction token (04 §3.4) is tested where the token service exists, in WP-5.4.
+
+`aep/tests/integration/test_durable_context_db.py` (the three that read a table; plan rule 20 keeps `unit` free of
+a database): `test_lock_is_read_from_the_table_not_the_cache` (a lock written after the request path's cache
+was filled is seen by the very next preflight); `test_unreadable_lock_fails_the_task`;
+`test_disabled_service_client_is_denied` (`is_service_disabled_now`); `test_each_refusal_is_a_stored_decision`.
 
 `aep/tests/integration/test_temporal_engine.py` — marker `integration`, using
 `temporalio.testing.WorkflowEnvironment.start_local()` and the real activities against `aep_test`:
@@ -348,12 +382,12 @@ is seen by the very next preflight); `test_unreadable_lock_fails_the_task`;
 |---|---|
 | `test_plan_runs_to_completion` | Same three-task plan as the inline test; final state and stored rows equal the inline engine's |
 | `test_engines_agree` | A table of plans (success, failure, optional failure, retry) run on both engines → identical task statuses and attempts |
-| `test_approval_pauses_then_resumes` | `waiting_approval` with `ToolSpy` empty; approve → `completed`; spy has one entry |
+| `test_approval_pauses_then_resumes` | A one-task plan built in the test (`source = "direct"`; `compile_governed_action` arrives in WP-5.3) over `testing.approved_write.run` → `waiting_approval` with `ToolSpy` empty; approve → `completed`; spy has one entry |
 | `test_rejection_fails_task_without_side_effect` | |
-| `test_workflow_survives_worker_restart` | Start → reaches `waiting_approval` → stop the worker → start a new worker → approve → `completed`; one side effect |
+| `test_workflow_survives_worker_restart` | `testing.approved_write.run` as a one-task plan: start → reaches `waiting_approval` → stop the worker → start a new worker → approve → `completed`; one side effect |
 | `test_redelivery_does_not_repeat_side_effect` | `execute_task` made to raise after the gateway recorded success → reported as `tool.outcome_unknown` → the core retries the idempotent task → gateway answers `deduplicated`; spy has one entry |
 | `test_activity_timeout_of_a_write_is_outcome_unknown` | A side-effecting task whose activity times out → its `running` execution row is `unknown`, then `TaskFailed(tool.outcome_unknown)`; the same for a read-only task → `tool.timeout` and no row change |
-| `test_rebuilt_context_keeps_origin_and_confirm_flag` | A workflow started from `invoke` with `options.confirm` → the context rebuilt in an activity has `origin = "invoke"`, `confirm_requested = True` |
+| `test_rebuilt_context_keeps_origin_and_confirm_flag` | A workflow started from `invoke` with `options.confirm`, locale `en` and timezone `Asia/Ho_Chi_Minh` → the context rebuilt in an activity has `origin = "invoke"`, `confirm_requested = True`, that locale and that timezone |
 | `test_initial_taint_survives_into_the_workflow` | `requests.initial_taint` set → the first task's preflight sees a tainted run |
 | `test_cancel_reason_becomes_the_request_error` | `cancel("confirmation.declined")` → request `cancelled` with that code; `cancel("because")` → `workflow.cancelled` |
 | `test_retry_waits_on_a_timer` | Two transient failures → three attempts; delays from the formula |
@@ -362,7 +396,9 @@ is seen by the very next preflight); `test_unreadable_lock_fails_the_task`;
 | `test_start_is_idempotent` | Same workflow id twice → one run |
 | `test_payload_contains_no_arguments` | Inspect the workflow history: no literal task input and no tool output appears in any payload |
 | `test_authz_expiry_fails_closed` | `authz_expires_at` in the past → task `failed` with `policy.denied` |
-| `test_lock_stops_a_waiting_workflow` | S69: a workflow waiting for approval; the requester is locked; the approval is given → the task fails with reason `subject.locked`; `ToolSpy` empty |
+| `test_lock_stops_a_waiting_workflow` | S69: a workflow waiting for approval (`testing.approved_write.run`); the requester is locked; the approval is given → the task fails with reason `subject.locked`; `ToolSpy` empty |
+| `test_undo_runs_for_a_locked_requester` | S71: a two-step workflow whose first write succeeded and second fails; the requester is locked, or the tenant suspended, before the failure → `undo_<first>` still runs and is audited; a locked requester whose permission was also removed gets the undo refused |
+| `test_refused_retry_after_unknown_outcome_keeps_the_code` | S47: a write ends `tool.outcome_unknown`; before the retry the requester is locked → the task fails with `tool.outcome_unknown`, `details.blocked_by == "subject.locked"`, no compensation, the execution row still `unknown` |
 | `test_lock_with_cancel_running` | `LockService.lock(..., cancel_running=True)` → the workflow is `cancelled` without waiting for its next task |
 | `test_mover_loses_a_role_mid_flight` | S70: the subject record is rewritten with fewer roles after the snapshot → the next task's permission is missing; without a later sighting the snapshot's roles apply |
 | `test_suspended_tenant_stops_tasks` | S71: tenant `suspended` → next task `tenant.suspended`; reactivated → a new workflow runs |
@@ -434,9 +470,11 @@ rule); usecases/01 §1 and §2 (T05).
   `compensation` becomes a `CompensationSpec`; each `approvalEvidence` entry becomes an `EvidenceRef` (label
   and binding); the manifest's `output` map becomes `output_bindings`.
   `execution_mode = "workflow"`. The compiled plan is validated with `source="workflow_manifest"` like any
-  other, then started with the manifest's `deadlineSeconds` as the deadline.
+  other, then started with `deadline_at = now + deadlineSeconds` (`deadline_for`, WP-4.2).
 - **Governed action.** `compile_governed_action` builds a one-task plan (`task_id = "action"`,
-  `execution_mode = "direct"`), validated and stored with `source="direct"`. It is what decision-table row 8
+  `execution_mode = "direct"`), validated and stored with `source="direct"`; its `deadline_at` is the confirmation TTL plus the
+  approval's lifetime plus one hour (02 §10.3), not the request's 120 seconds, so a write waiting for its
+  approver is not expired by a read budget. It is what decision-table row 8
   runs, and what the direct path falls back to when preflight unexpectedly returns an approval obligation.
 - **Compensation in the core.** When the workflow would become `failed` and at least one task that has a
   `compensation` and a side effect has `succeeded`: append one task per such task, `undo_<task_id>`, each
@@ -463,8 +501,8 @@ rule); usecases/01 §1 and §2 (T05).
   - `procurement.po.notify`: tier R2, side effect, `externalCommunication: true`, `idempotent: true`; the step
     is `optional`. It and `procurement.po.cancel` each have a one-line `approval.summaryTemplate` and
     `retryPolicy: transient-only`, so the pack raises no K12 warning. `procurement.po.cancel` declares
-    `risk.undoes: [procurement.po.create]` (rule S24); the three ERP tools declare
-    `idempotency.supported: true` and `notify.po_created` `idempotency.natural: true` (rule S26).
+    `risk.undoes: [procurement.po.create]` (rule SF24); the three ERP tools declare
+    `idempotency.supported: true` and `notify.po_created` `idempotency.natural: true` (rule SF26).
   - `procurement.purchase_order.create` declares `proposal.summaryTemplate`
     (`Create a purchase order for {{ quantity }} units of {{ sku }}`); it is used from WP-5.8.
   - `erp.po_create` derives `po_id` from the idempotency key (usecases/01 §1.3).
@@ -504,6 +542,8 @@ unless a case says otherwise, so no confirmation stage is involved:
 | `test_governed_single_action_goes_durable` | A routable R2 tool capability from `testing_pack` → `workflow`, `202`, one execution |
 | `test_direct_path_with_obligation_is_redispatched` | Tenant sets `r2_requires_approval` after routing → approval requested, not executed |
 | `test_workflow_deadline_from_manifest` | |
+| `test_deadline_moves_out_under_a_longer_approval` | A workflow with `deadlineSeconds: 3600` whose task needs an approval of 2 days: after `create_approval`, `workflow_runs.deadline_at` is the approval's `expires_at` + 1 h; the workflow is still `waiting_approval` after 3 hours on the test clock; a deadline already later than that is left alone |
+| `test_governed_action_deadline_covers_confirmation_and_approval` | A direct governed write: `deadline_at` is at least `AEP_CONFIRMATION_TTL_S` + the approval lifetime + 1 h after the start, far beyond `max_runtime_seconds`; the workflow is still `waiting_approval` after 10 minutes on the test clock |
 
 End to end: `test_governed_write_from_a_form` against the stack with the `durable` profile.
 
@@ -527,7 +567,7 @@ Loops, sub-workflows, parallel-for-each, human tasks other than approval, workfl
   interpolate.
 - Compensation tasks go through the same preflight, permission check and audit as any task; what they are
   spared is a second confirmation or approval. That is not a back door only because the core alone creates
-  `undo_` tasks, from the manifest, for steps that succeeded, and rule S24 keeps an undo's tier at or below its
+  `undo_` tasks, from the manifest, for steps that succeeded, and rule SF24 keeps an undo's tier at or below its
   step's. Never set `compensation=True` from anything a request, a plan or a model supplies.
 - The approval is requested for the *resolved* arguments. The procurement test must show the price obtained by
   `validate` inside the approved payload.
@@ -551,14 +591,13 @@ only after policy has allowed the call — and finish the remaining connector au
 | `aep/src/aep/api/routers/wellknown.py` | `GET /v1/.well-known/jwks.json` |
 | `aep/src/aep/tools/connector_auth.py` | `ConnectorAuth.headers(tool, tool_ctx) -> dict[str, str]` for `none`, `api_key`, `oauth_client_credentials`, `transaction_token` |
 | `aep/src/aep/tools/gateway.py`, `context.py` | Step 9 uses `ConnectorAuth`; `ToolContext.transaction_token(audience)` |
-| `aep/src/aep/devtools/keys.py`, `cli.py` | `aep dev keys` — generate an RSA 2048 key at `AEP_TXN_SIGNING_KEY_FILE` if absent (mode `0600`) |
-| `Makefile` | `aep-dev-keys` calls it |
+| `aep/src/aep/devtools/dev_keys.py` (extended), `aep/src/aep/cli.py` | WP-0.2 created `dev_keys.py` and the Makefile target `aep-dev-keys`; extend the function to write the transaction-token key at `AEP_TXN_SIGNING_KEY_FILE` (default `.dev/txn_signing_key.pem`, mode `0600`) if absent, and add `aep dev keys`, which calls it. No second generator, no change to the Makefile target |
 
 ### Specification notes
 
 - **Minting.** `mint(*, audience, subject, actor_chain, purpose, request_id, azd) -> str`, where `subject` is
   a `Principal` or a `PrincipalSnapshot`. Claims exactly as 02 §18. `exp = iat + min(AEP_TXN_TTL_S, 300)`.
-  `jti = new_id("txn")`. `act` = the last agent and the last tool in the actor chain (either may be absent).
+  `jti = new_id("txn")`. `groups`: when the tool declares `connector.auth.groups` (08 §5), the claim holds the group of the first entry of `from` whose permission is in `subject.permissions` (`match: first`, the default) or of every such entry (`match: all`), and an empty list for a caller who holds none; without the declaration it is a copy of `roles` (02 §18). The permissions are those of a `Principal`; `mint` raises `ValueError` if a tool that declares `groups` is minted for a snapshot that carries none (the durable path passes the re-resolved `Principal`). `act` = the last agent and the last tool in the actor chain (either may be absent).
   Attribute claims: each key of `subject.attributes` as a top-level claim (`team`, `department`, `region`).
 - **Audience control.** The gateway passes the tool's declared `connector.auth.audiences`; a request for any
   other audience raises `tool.egress_denied`. One audience per token — no lists.
@@ -590,7 +629,8 @@ only after policy has allowed the call — and finish the remaining connector au
 ### Tests
 
 `aep/tests/unit/test_txn_tokens.py`: `test_header_typ_alg_kid`; `test_claims_match_contract`;
-`test_single_audience`; `test_ttl_capped_at_300`; `test_act_from_actor_chain`; `test_groups_mirror_roles`;
+`test_single_audience`; `test_ttl_capped_at_300`; `test_act_from_actor_chain`; `test_groups_mirror_roles_without_declaration`; `test_groups_from_permissions_match_first`;
+`test_groups_from_permissions_match_all`; `test_groups_empty_when_no_listed_permission_is_held`;
 `test_attributes_become_claims`; `test_from_snapshot`; `test_undeclared_audience_refused`;
 `test_verifiable_with_published_jwks`; `test_jwks_has_no_private_parameters`; `test_retiring_key_still_published`.
 
@@ -605,6 +645,7 @@ only after policy has allowed the call — and finish the remaining connector au
 | `test_oauth_token_url_must_be_an_allowed_host` | `tool.egress_denied` |
 | `test_api_key_header` | |
 | `test_token_absent_from_rows_logs_and_result` | Search `tool_executions`, captured logs and the `ToolResult` for the minted token |
+| `test_undo_after_the_window_is_given_a_token` | A workflow whose `authz_expires_at` has passed: an ordinary task is refused `authz.expired` and no token is minted; its `undo_` task (context with `compensation = true`) is given a token from the stored snapshot and the tool is called |
 | `test_minting_needs_no_bearer_token` | A context with no user token on the request scope (as on the durable path) still yields a valid token from the principal's stored facts |
 | `test_no_principal_no_token_no_fallback` | S79: a `transaction_token` tool on a context without a principal → `policy.denied`; the issuer spy is untouched and `EgressRecorder`-style stub received nothing |
 | `test_receiver_refuses_another_tenants_token` | A valid token for `globex` presented to a stub that serves `acme` is refused |
@@ -633,7 +674,7 @@ the collections API (WP-9.1, WP-9.2).
   save a call.
 - A transaction token is for first-party services. The validator rejects `mode: transaction_token` on a tool
   whose `allowedHosts` are not all listed in `AEP_FIRST_PARTY_HOSTS` (02 §19) — implement that check as part
-  of rule S8 in this work package.
+  of rule SF8 in this work package.
 
 ---
 
@@ -733,6 +774,7 @@ WP-5.3 submitted as a sentence unless stated):
 | `test_typed_yes_in_another_conversation_is_ignored` | |
 | `test_yes_but_is_a_new_request` | `"yes but make it 60"` is not a match and goes to classification |
 | `test_newer_request_supersedes_older_confirmation` | A second write in the same conversation → the first record `cancelled` with `via = superseded` and its workflow cancelled |
+| `test_offered_wording_is_confirmed_even_for_a_never_capability` | A capability with `confirmation.mode: never` over `testing.write`; its wording offered as a part of a compound request the platform asked about one at a time, and sent back unchanged → `waiting_confirmation` (origin `proposal`, WP-2.4); the same text typed fresh runs without confirmation |
 | `test_invoke_origin_skips_confirmation` | S44: same order by `invoke` → `waiting_approval` directly |
 | `test_options_confirm_forces_confirmation_for_invoke` | |
 | `test_later_write_in_same_workflow_inherits_confirmation` | A two-write `testing_pack` workflow: one confirmation, at the first write; the second step's policy input has `confirmation = "inherited"` |
@@ -784,12 +826,12 @@ settles — never as "failed, try again". Scenario T18.
 |---|---|
 | `aep/src/aep/orchestration/invoker.py` | The reconcile attempt (05 §6.8) |
 | `aep/src/aep/orchestration/tasks.py` | `TaskMeta.reconcile_delays_ms` filled from the capability's `reconcile` and `AEP_RECONCILE_DELAYS_S` |
-| `aep/src/aep/common/settings.py` | `AEP_RECONCILE_DELAYS_S` — exactly three positive integers, ascending |
+| `aep/src/aep/common/settings.py` | `AEP_RECONCILE_DELAYS_S` already exists (WP-0.1); add its validation — exactly three positive integers, ascending — and a test |
 | `aep/src/aep/storage/repositories/tool_executions.py` | `list_unknown(tenant_id)`, `resolve(...)`, `count_unknown()` (ops session) |
 | `aep/src/aep/api/routers/admin_outcomes.py` | `GET /v1/admin/unknown-outcomes`; `POST /v1/admin/tool-executions/{id}/resolution` |
 | `aep/src/aep/worker/jobs/unknown_outcomes.py` | Every 60 s: count `unknown` rows whose task is terminal → `# metric: aep_tool_unknown_outcomes_open` |
 | `aep/src/aep/response/renderer.py`, `aep/src/aep/locales/en.yaml` | `fail.outcome_unknown`; the `outcome_unknown` warning |
-| `aep/tests/fixtures/testing_pack/` | Tool `testing.write_then_timeout`; capabilities `testing.unknown.idempotent`, `testing.unknown.reconcilable`, `testing.unknown.bare`, `testing.unknown.find`; workflow `testing.unknown_flow` |
+| `aep/tests/fixtures/testing_pack/` | Tool `testing.write_then_timeout`; capabilities `testing.unknown.idempotent`, `testing.unknown.reconcilable`, `testing.unknown.bare`, `testing.unknown.find`; workflow `testing.unknown_flow`; tool `testing.undo_write` and capability `testing.write.undo` — `sideEffect: true`, tier R2, `idempotent: true` with `idempotency: { supported: true }` on its tool (rule SF26), input `{ marker: string }`, which removes the `testing.write` list entry with that marker and records the undo in `ToolSpy`; its `risk.undoes` lists `testing.write.run` and the three capabilities `testing.unknown.idempotent`, `testing.unknown.reconcilable` and `testing.unknown.bare`, so rule SF24 accepts it as the compensation of each. `testing.write.run` accepts an optional `marker` string (add it to its schema if WP-3.2 left it out) |
 | `aep/tests/integration/test_unknown_outcome.py` | Scenario T18 |
 | `aep/tests/security/test_unknown_outcome.py` | S47 |
 
@@ -812,7 +854,13 @@ settles — never as "failed, try again". Scenario T18.
      `reconcile_attempts` (1, 2 or 3) — each look-up must really run.
   3. `found` true and `output` valid against the write capability's output schema → store the output, set the
      `unknown` row `succeeded` with `resolution = 'reconciled_done'` and its `result_ref`, audit
-     `tool.outcome_resolved`, return `CapabilityResult` from a `ToolResult` with status `reconciled`.
+     `tool.outcome_resolved`, return `CapabilityResult` from a `ToolResult` with status `reconciled`. The
+     update is conditional on the row still being `unknown`. If it no longer is — a late answer settled it
+     first — re-read it and return its stored output; if it meets `tool_executions_succeeded_once` — another
+     row of the key is already `succeeded` — translate the violation (02 §11.4): close this row `timeout` with
+     `resolution = 'replayed'` and return the winner's output. Never raise the violation. A settlement by a
+     person (`resolve … done`) does the same, and answers `409 conflict.state` when the row is no longer
+     `unknown`.
   4. `found` false: on the last look-up (`n` equals the number of configured delays) set the row `failed` with `resolution = 'reconciled_absent'`, audit
      `tool.outcome_resolved`, raise `tool.upstream_unavailable` with `details = {"reconciled": "absent"}`;
      before that raise `tool.outcome_unknown`.
@@ -850,14 +898,15 @@ settles — never as "failed, try again". Scenario T18.
 `aep/tests/integration/test_unknown_outcome.py` — T18, on the local Temporal test server with the test clock;
 `testing.unknown_flow` is a compensable `testing.write.run` followed by the capability under test. The second
 step declares a compensation (`testing.write.undo`, whose `risk.undoes` lists `testing.write.run` and the
-three capabilities under test) so the `bare` variant satisfies rule S1; it never runs, because a step that did not succeed is not undone:
+three capabilities under test) so the `bare` variant satisfies rule SF1; it never runs, because a step that did not succeed is not undone:
 
 | Case | Asserts |
 |---|---|
 | `test_idempotent_write_is_replayed_once` | Two rows for the key: `timeout`/`replayed`, then `succeeded`; one spy entry; workflow `completed` |
 | `test_reconcile_finds_the_write` | One write call; one look-up row; the write row `succeeded` with `reconciled_done`; task status `succeeded`, result status `reconciled`; a later step bound to the output receives it; workflow `completed` |
 | `test_reconcile_waits_5_30_120` | With `write_first = false`: look-ups 5, 35 and 155 seconds after the unanswered call (waits of 5, 30 and 120); row `failed` with `reconciled_absent`; workflow `failed`; `undo_` of the first step ran |
-| `test_lookup_denied_at_preflight_still_counts` | The requester loses the look-up's permission after the first attempt → attempts 2 and 3 are still numbered 2 and 3; the task ends `tool.outcome_unknown` |
+| `test_lookup_denied_at_preflight_still_counts` | The requester loses the look-up's permission after the first attempt → attempts 2 and 3 are still numbered 2 and 3; the task ends `tool.outcome_unknown` with the refusal in `details.blocked_by` and no compensation (02 §10.2) |
+| `test_reconcile_when_the_late_answer_settled_the_row_first` | The late answer of the first attempt completes the `unknown` row (`succeeded`) while a look-up is running and finds `found: true` → the look-up's conditional update changes nothing, the stored output of the row is returned, one `succeeded` row, no error; a person's `resolve … done` on that row is `409 conflict.state` |
 | `test_stale_running_write_row_becomes_unknown` | A `running` row of a side-effecting tool past timeout + 30 s → `unknown` after the job; listed and counted |
 | `test_optional_step_unknown_outcome_warns_and_continues` | An optional, non-idempotent step → workflow `completed`; warning `outcome_unknown`; the row is open |
 | `test_failed_lookup_counts_as_an_attempt` | The look-up capability raising → still three attempts, then `tool.outcome_unknown` and no compensation |
@@ -1037,7 +1086,7 @@ as their own request. Scenario T19.
 | `aep/src/aep/worker/jobs/approval_sweeper.py` | Mark `offered` proposals past `expires_at` as `expired` |
 | `aep/src/aep/runtime/container.py` | Wire `ProposalService` as both ports |
 | `domain_packs/sample_pack/` | `sample.briefing_agent`: `mayPropose: [procurement.purchase_order.create]`; fixtures `briefing-propose`, `briefing-propose-ungrounded` (usecases/01 §1.6) |
-| `aep/tests/fixtures/testing_pack/` | Agent `testing.proposing_agent` (`mayPropose: [testing.write.run]`); a `proposal.summaryTemplate` on `testing.write.run` (rule S25 requires one); tool `testing.untrusted_read` (`outputTrust: untrusted`) |
+| `aep/tests/fixtures/testing_pack/` | Agent `testing.proposing_agent` (`mayPropose: [testing.write.run]`); a `proposal.summaryTemplate` on `testing.write.run` (rule SF25 requires one); tool `testing.untrusted_read` (`outputTrust: untrusted`) |
 | `aep/tests/e2e/test_scenarios.py` | `test_t19_agent_proposes_action` |
 | `aep/tests/security/test_proposals.py` | S46 |
 

@@ -288,8 +288,17 @@ do nothing its subject cannot.
 |---|---|---|
 | A first-party service | A transaction token: the caller's identity and tenant-scoped roles, one audience, two minutes | Kept. It is not sender-constrained; what stands in for that is stated — it never leaves the trust domain, the network allows only the gateway to reach its audiences, and production runs mutual TLS between them. The service must check the tenant in it |
 | The same, days later | The token is minted from a stored snapshot, with no live credential | A deliberate departure from the draft standard, which ties issuance to an unexpired credential. What bounds it is §3.6 |
-| A third-party system | The tool's own credential; the user in the platform's audit | **An exception that must now be stated.** Every user of the capability gets the credential's reach in that system; the platform's policy is the only gate. A tool with its own credential must carry a `sharedAccessBasis` — what the credential can read or change, and why every holder of the permission may have that (rule S31). The access report lists such capabilities |
+| A third-party system | The tool's own credential; the user in the platform's audit | **An exception that must now be stated.** Every user of the capability gets the credential's reach in that system; the platform's policy is the only gate. A tool with its own credential must carry a `sharedAccessBasis` — what the credential can read or change, and why every holder of the permission may have that (rule SF31). The access report lists such capabilities |
 | A channel (Teams, Slack) — later | — | The rule is recorded now: an adapter presents a token from the user's own sign-in at the identity provider. It never asserts a user by e-mail address, by the chat platform's user id, or with a secret it shares |
+
+*Added on reading the whole design together (2026-12-25).* The first row needed one more rule. A system
+of record decides rows and columns from what the token says the caller is, and "tenant-scoped roles" are
+the tenant's own names: a pack whose semantic model keyed on `collections_team_lead` worked only for a
+tenant that called its team leads that, and the pack's sensitive permission — granted with a second
+person, reviewed each quarter — opened nothing, because the downstream rule never looked at it. A tool may
+now declare which downstream group each of its pack's permissions stands for, and the token carries those
+groups (02 §18; 08 §5). What a caller reaches downstream is then decided by the tenant's role bindings,
+which is where this review put the controls.
 
 | Alternative for third-party systems | Why not now |
 |---|---|
@@ -619,7 +628,7 @@ flowchart TD
 | No operator permission is effective outside the operator tenant | Scenario S66; `aep access report` for every tenant shows none |
 | Each tenant has at least two people who can administer it | The tenant's first `aep access report` after its administrators have signed in — the platform cannot know before |
 | Every machine caller is registered and holds no administrative permission | `aep access report`, service clients section |
-| Every shared credential has a basis its system's owner accepted | The review record of the pack release (rule S31) |
+| Every shared credential has a basis its system's owner accepted | The review record of the pack release (rule SF31) |
 | A locked account stops within the stated times | Scenario T24 |
 | The leaver process reaches the lock | A drill with the identity owner |
 | The isolation audit and check pass | `aep_isolation_check_ok` for every check; the alert is routed |
@@ -647,8 +656,9 @@ flowchart TD
   account and calls the lock. A data load she requested is approved on Monday; its next step is refused,
   nothing is loaded, and the approver sees why. Approvals routed to her role are still decidable by the
   others who hold it — `aep approvals check` says whether enough remain.
-- **The grant that matters.** `collections.pii.read` opens unmasked personal data, so the pack marks it
-  sensitive. Binding it to a new group needs a second access administrator, who sees that eleven people
+- **The grant that matters.** `collections.pii.read` opens unmasked personal data — it is the permission
+  that puts a caller at the team-lead level in the token sent to the semantic layer (usecases/02 §3) — so
+  the pack marks it sensitive. Binding it to a new group needs a second access administrator, who sees that eleven people
   would gain it. Binding it to `role:employee` is refused.
 - **The pipeline** that pushes the policy library is the service client `kb-sync-acme`, registered to
   `acme`, bound to `platform.knowledge.ingest` and nothing else.

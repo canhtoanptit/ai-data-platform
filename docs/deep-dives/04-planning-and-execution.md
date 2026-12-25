@@ -132,8 +132,8 @@ Five shapes, in the order they should be tried. The first that fits is the right
 
 This table is in 08 §8.1 for pack authors. Two rules make it enforceable rather than advisory:
 
-- **What a model sequences only reads.** An agent's allow-list (rule S4) and a plan intent's capability list
-  (new rule S19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is a process,
+- **What a model sequences only reads.** An agent's allow-list (rule SF4) and a plan intent's capability list
+  (new rule SF19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is a process,
   and a process is authored.
 - **A plan intent is declared, not inferred.** The planner runs only for an intent whose manifest says
   `strategy: plan`, over that intent's own list of 2 to 12 capabilities. A request is never sent to the
@@ -246,7 +246,7 @@ loop a model or a manifest unrolls.
 
 A plan intent names its capabilities; that list is the planner's whole world.
 
-- **Two to twelve capabilities, all read-only, tier R0 or R1, none a workflow** (rule S19). The planner is
+- **Two to twelve capabilities, all read-only, tier R0 or R1, none a workflow** (rule SF19). The planner is
   never shown anything else, and the validator now rejects a capability that was not offered even if it exists
   in the registry.
 - **No conditions, waits, compensation or output mapping** — those belong to authored workflows, as before.
@@ -372,7 +372,7 @@ The bounded loop of 05 §8 stays. Four additions answer the failures agents are 
 |---|---|
 | Repeating a step | A call identical to one that already succeeded in the run is not executed again; the model is told it is a duplicate and pointed at the earlier result. Two duplicates end the run as `no_progress`. A third identical failing call does the same. |
 | Not knowing when to stop | On its last permitted step the model is offered only `final_answer` and told so. It answers from what it has or says what it could not do — a structured, honest ending instead of a cut-off — and the result carries the `limit_exceeded` warning. |
-| Too many tools | At most 12 capabilities in an allow-list (rule S5); the context mechanism (deep dive 02) remains the way to give an agent facts without giving it tools. |
+| Too many tools | At most 12 capabilities in an allow-list (rule SF5); the context mechanism (deep dive 02) remains the way to give an agent facts without giving it tools. |
 | Unverified conclusions | Unchanged, and already the strongest part: answers cite the calls they rest on, numbers are checked against those results, and tables are shown from the tool output, not retyped. |
 
 Every run records why it stopped (`final_answer`, `forced_final`, `no_progress`, `max_runtime`,

@@ -151,7 +151,7 @@ three separate questions are now answered separately, each by declaration:
 | Must someone else approve? | Policy, as before: tier R3, a tenant setting for R2, the manifest's `approval.mode: always`, a tainted run, or a pack rule | — |
 | Who, and how many? | `approval.routes` on the capability: an ordered list of conditions on the arguments, each naming approver principals and a number of approvals | The capability's `approverPrincipals`, one approval |
 
-`never` is accepted only for a tier R2, reversible capability (rule S21): it exists so that "add a note to the
+`never` is accepted only for a tier R2, reversible capability (rule SF21): it exists so that "add a note to the
 case" does not earn a prompt that everyone learns to click through. It never covers an action an agent
 proposed — values a model chose are always shown to the person who presses the button — and a channel can
 ask for a confirmation the origin would not have triggered (`options.confirm`).
@@ -298,7 +298,7 @@ to the upstream. What this review adds is a requirement on the upstream:
 |---|---|
 | An idempotency key it honours | A retry is safe and the orchestrator may retry |
 | No key, but a way to look the action up | The capability declares `reconcile`: a read-only capability that answers "was this done?" |
-| Neither | Allowed for tier R2 with a warning; refused for tier R3 (rule S20) |
+| Neither | Allowed for tier R2 with a warning; refused for tier R3 (rule SF20) |
 
 ### 3.10 When the outcome is not known
 
@@ -467,7 +467,7 @@ Suggested go-live criteria:
 
 | Check | Criterion |
 |---|---|
-| Rule S20 | Every tier R3 capability has a key-honouring upstream or a `reconcile` |
+| Rule SF20 | Every tier R3 capability has a key-honouring upstream or a `reconcile` |
 | `aep approvals check` | Every route and escalation principal can decide in the target tenant |
 | Unknown-outcome test | A dropped connection ends in "succeeded once" or in the alert — never in a second execution |
 | Stale-state test | A record changed after approval is refused by the gateway or by the system of record |

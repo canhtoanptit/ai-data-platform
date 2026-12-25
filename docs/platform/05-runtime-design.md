@@ -95,6 +95,10 @@ the isolation check for a new tenant, while the evaluation harness already build
 points bind it to `evaluation.isolation`, and `evaluation.isolation` takes what it needs as an
 `IsolationDeps` value and imports nothing from `runtime` (02 §21.7).
 
+Two directories sit outside the layers: `aep/src/aep/locales/` holds the text templates — data, read
+through `response`, imported by nothing — and `aep/migrations/` (with its `_helpers.py`) is run by Alembic
+and imports only `aep.common`.
+
 **Dependency injection.** One composition root, `aep.runtime.container.build_container(settings) -> Container`,
 constructs every adapter once. FastAPI dependencies and worker activities read from it. Tests build a container
 with fakes. No module-level singletons, no service locators.
@@ -145,7 +149,8 @@ returns the tenant an administrative call is about: the caller's own, or — for
    Reject empty or over 4000 characters.
 4. Resolve locale (body → `Accept-Language` → preference → tenant default) and timezone (validated with
    `zoneinfo`; invalid → tenant default).
-5. Load or create the conversation. A supplied `conversation_id` that is not the caller's → `404`.
+5. Load or create the conversation. A supplied `conversation_id` that is not the caller's → `404`. A
+   machine's request (`origin = service`, §2.4) has no conversation and none is created.
 6. **A typed confirmation.** For a text message in an existing conversation: if the caller has a record
    awaiting their confirmation in it, not expired, no request has been created in the conversation since that
    record, and the folded message without trailing punctuation is in the locale's `confirm.words.yes` or
@@ -154,8 +159,8 @@ returns the tenant an administrative call is about: the caller's own, or — for
    result of the request being confirmed (`200` or `202`). No new request is created and nothing below runs.
    In every other case continue; the record is left as it is.
 7. Build the `RequestContext` with the current registry and policy revisions, the effective budget, and
-   `origin` (02 §3.3). Insert the `requests` row (`received`), the user `messages` row, audit
-   `request.received`. With `invoke.proposal_id`, consume the proposal now (02 §13.7): take its capability
+   `origin` (02 §3.3). Insert the `requests` row (`received`), the user `messages` row — not for a
+   machine's request, which has no conversation to put it in — and audit `request.received`. With `invoke.proposal_id`, consume the proposal now (02 §13.7): take its capability
    and arguments, set `ctx.taint` from it, store that taint as the request's `initial_taint`, and record this
    request as the one that used it. The proposal is spent from this point, whatever the request's outcome.
 8. Run the `input` stage (02 §20.1): clean the text, redact secrets, score it. What is stored and everything
@@ -163,8 +168,25 @@ returns the tenant an administrative call is about: the caller's own, or — for
    request's safety flags and stores a finding; the request runs. Only a tenant with
    `guards.detection.user_input = "enforce"` refuses a request here — at or above its block score, as
    `refused` with `guard.blocked`.
-9. Call `RequestService.handle(ctx, body)` under `asyncio.timeout(AEP_SYNC_TIMEOUT_S)` when the route is inline.
-10. Persist the result, the assistant message, usage; emit `request.completed`.
+9. Run `RequestService.handle(ctx, body)`. When the route is inline it runs as its own task under
+   `asyncio.timeout(ctx.budget.max_runtime_seconds)` — started in the application's task group, which the
+   container holds and the lifespan enters and leaves, never with a bare `create_task` — and the handler
+   waits for it with `asyncio.wait_for(asyncio.shield(task), AEP_SYNC_TIMEOUT_S)`. **The task does step 10
+   itself, always**; the handler only waits. Finished in time → the handler reads the stored result and
+   answers `200`. Not finished → it answers `202` (02 §5.1) and the task goes on, holding its own sessions.
+   One owner for step 10 means the instant at which the wait runs out cannot lose a result or write it
+   twice. The two limits are different things — how long a caller waits, and how long a read may take. A
+   caller who disconnects cancels nothing. When it starts the task the handler
+   writes `requests.run_deadline_at` (now + `max_runtime_seconds`). A subject may have at most
+   `AEP_INLINE_DETACHED_MAX_PER_SUBJECT` runs that have outlived the wait — its rows in `running` with
+   `run_deadline_at` set and `created_at` more than `AEP_SYNC_TIMEOUT_S` ago; a further request from that
+   subject is refused with `429 rate_limit.exceeded` before it starts. Nothing has to be written when a call
+   is answered, so a caller who disconnects early is counted like any other once the wait would have ended;
+   younger runs are bounded by the subject's request rate limit. On shutdown the process stops accepting requests and waits
+   for running tasks up to its grace period; one that is cut off is marked `failed` by the janitor (§14),
+   which is safe because only reads run inline.
+10. In the task: persist the result, the assistant message and usage; emit `request.completed`. A run cut
+    by its time limit is persisted as `failed` with `workflow.deadline_exceeded`.
 
 ### 2.3 Conversation context window
 
@@ -189,7 +211,19 @@ never marked: they are the user's. What else happens depends on who reads it:
   request goes on in text it wrote — `standalone_text` is set, or the request was split into parts — the
   request, and each part, starts tainted with the source `conversation:<conversation_id>`. A follow-up that
   is complete in the user's own words, and is routed on them, is not tainted: nothing a model wrote is being
-  acted on.
+  acted on. Wording the platform *offered* is the classifier's, even when the user sends it back unchanged:
+  a message equal, after folding, to a part of a compound request that the previous assistant turn deferred
+  or asked about one at a time (kept in its `content_meta.offered`) is treated as text a model wrote. The
+  rule is about parts — sentences the classifier worded. An option of an ordinary clarification ("Hanoi",
+  "Da Nang") is a value from a registry or a system of record, and a reply naming it continues the pending
+  clarification as before (§4.3). Such a message — it inherits that turn's taint, and
+  the router sets the request's origin to `proposal` (02 §3.3), so a write it asks for is confirmed
+  whatever its capability says, never skipped as `never` (02 §13.4).
+- **What routing decides about origin and taint is stored before anything runs.** The `requests` row is
+  written before the request is understood, so the router updates `origin` and `initial_taint` on it in the
+  transaction that stores the routing decision — for offered wording, and for a request that goes on in the
+  classifier's stand-alone wording or its parts. A workflow resumed days later rebuilds its context from
+  that row (§6.4) and must find what routing found.
 - **The retrieval query planner** writes search texts. They are used to search, as the caller, and for
   nothing else; its stand-alone question is shown as the interpretation and is never `Material` (02 §20.4).
 - **The response generator** writes text that passes the `output` stage.
@@ -197,6 +231,27 @@ never marked: they are the user's. What else happens depends on who reads it:
 The planner and the tools never receive history: the planner's goal is the classifier's stand-alone wording
 of the request (§3.4), which is how a follow-up reaches it complete — and why that wording carries the taint
 of what the classifier read.
+
+### 2.4 Requests no person sends: schedules and events
+
+The platform has no scheduler of its own in this release, and needs none: the enterprise already runs one
+(here, the Airflow that loads the warehouse). Unattended work is an ordinary request from a machine.
+
+| Question | Answer |
+|---|---|
+| Who calls | A **registered service client** (04 §3.8), one per job, in one tenant. Its secret lives in the scheduler's own secret store, never in a pack and never in the platform |
+| What it calls | `POST /v1/requests` with `invoke` — a structured call of one routable capability, usually a workflow. A machine sends no text: there is nothing to classify, and `origin` is `service` |
+| Once only | `Idempotency-Key` = the job's name and its logical run date. A retried job run finds the first request |
+| What it may do | Exactly what its bindings say: the pack permission of that capability, bound to `service:<client id>` by the tenant's access administrator. A machine cannot hold an administrative permission (02 §21.1) |
+| Confirmation | None — there is nobody to ask (04 §4.3). Approval is unchanged: a write that needs one waits for a person, who is told as for any request |
+| Who hears the outcome | The caller reads `GET /v1/requests/{id}` or follows its events. No notification is queued for a machine requester (02 §13.6); approvers are notified as usual |
+| Conversation and memory | None: no `conversation_id`, no context window, no preferences |
+| Budget and limits | The tenant's, as for any request; the job counts against `budget.max_concurrent_workflows` |
+| If the client is disabled | Its next request is refused, and running work it started stops at its next step (04 §3.5) |
+
+An event from another system is the same call, made by whatever receives the event. A schedule owned by the
+platform — a Temporal schedule started from a manifest — is left for later (ADR-024); nothing above changes
+when it arrives, because it would call through the same door as the same kind of client.
 
 ---
 
@@ -411,8 +466,15 @@ Files: `routing/discovery.py`, `routing/entity_resolution.py`, `routing/decision
 2. Keep those that are `active`, whose pack is enabled for the tenant, and that are not disabled by a tenant
    override. Honour `availability.channels`.
 3. For each, compute `missing_inputs`: the input schema's `required` properties that have neither a mapped
-   entity, a schema `default`, nor a manifest `inputDefaults` entry (`$ctx.locale`, `$ctx.timezone`, `$ctx.today`).
-   Recomputed after entity resolution (§4.5).
+   entity, a schema `default`, nor a manifest `inputDefaults` entry (`$ctx.locale`, `$ctx.timezone`,
+   `$ctx.today`, `$ctx.now`, `$ctx.message`). `$ctx.message` is the request's own text, cleaned (§2.2 step 8)
+   — the user's words, not the classifier's rewording. Every retrieval capability has
+   `question: $ctx.message` without declaring it, and an agent capability that takes the user's question
+   declares it (08 §4.2): that is how "what is our refund policy?" reaches a capability whose one input is
+   `question` without the user being asked what their question is. For a part of a compound request it is
+   that part's text, not the whole message (§4.6): each part is answered on its own wording. A request with
+   no text — a structured `invoke`, a machine's call — has no `$ctx.message`: the default is not applied,
+   and a required `question` must then be among the arguments. Recomputed after entity resolution (§4.5).
 4. Policy pre-check `capability.invoke` for each. Record `authorized`, `deny_reasons`, and `approval_required`
    from the obligation.
 5. Score: 1.0 for the primary, 0.9, 0.8 … for the rest.
@@ -493,7 +555,7 @@ The decision table's row 6 treats an ambiguous mention like a missing input: one
 options. The options are stored with the pending clarification (02 §8.5), so the user's reply — a label or its
 1-based position — is matched deterministically, without a second lookup.
 
-A lookup capability must be read-only and at most tier R1 (08 §12, rule S15). Its tool call is recorded and
+A lookup capability must be read-only and at most tier R1 (08 §12, rule SF15). Its tool call is recorded and
 audited like any other, and counts against the request's `max_tool_calls`.
 
 ### 4.6 Compound requests
@@ -621,7 +683,7 @@ The fifteen checks of 02 §9.3. Implementation notes:
 - **Policy pre-check** is evaluated per task with the task's capability as the resource. Runtime re-checks
   regardless; this check exists so a plan that could never run is rejected before anything does.
 - **Offered capabilities** (check 3) and **read-only model plans** (check 12) repeat at validation what rule
-  S19 guarantees at pack validation: a provider that does not enforce the `enum`, or a manifest changed after
+  SF19 guarantees at pack validation: a provider that does not enforce the `enum`, or a manifest changed after
   the intent was reviewed, must not widen what a model can sequence.
 - **Argument grounding** (check 15, `planning/grounding.py`) is a pure function of the task, the capability's
   input schema, its `inputDefaults` and the `PlanGrounding`. Entity values are flattened once into a set of
@@ -641,7 +703,9 @@ know or care who wrote it.
 `compile_compound(parts) -> Plan` builds the plan of a compound request (§4.6) with `source = compound`: one
 task `part_<index>` per part whose status is `run`, its capability and version from the part's decision, its
 literal `input` resolved exactly as the direct path resolves it (mapped entities, then `inputDefaults`),
-`optional = True`, no dependencies and no bindings. The validator's check 12 holds it to the same read-only
+`optional = True`, no dependencies and no bindings. The message of a part's task — what `$ctx.message`
+gives it (§4.1 step 3) — is the part's text, read from the stored routing decision, never the whole
+message: a search or an agent asked the second question must not also answer the first. The validator's check 12 holds it to the same read-only
 rule as a planner plan.
 
 ### 5.4 Showing a plan
@@ -712,8 +776,13 @@ async def run(plan, ctx) -> ExecutionState:
     return state
 ```
 
-`_next_event` returns `DeadlineReached` when the deadline passes. On cancellation of the HTTP request the task
-group is cancelled, running tools receive `CancelledError`, and the state is saved as `cancelled`.
+`_next_event` returns `DeadlineReached` when the deadline passes. The run is not tied to the HTTP call that
+started it (§2.2 step 9): a client that disconnects cancels nothing. A run is cancelled through
+`POST /v1/workflows/{id}/cancel`, which sets `cancel_requested_at` on the run's row; `_next_event` reads that
+column at least once a second, so the request reaches the run whichever replica is executing it. The engine
+then feeds `CancelRequested` to the core, the task group is cancelled, running tools receive
+`CancelledError`, and the state is saved as `cancelled`. A single capability answered on the direct path has
+no run to cancel; it ends when it finishes or at its time limit.
 
 ### 6.4 Temporal engine
 
@@ -736,7 +805,7 @@ Temporal code.
 | Tenant in activities | Every activity starts by opening a tenant session from the `tenant_id` argument. There is no ambient tenant in a worker. |
 | Who the work is for, now | `rebuild_context` runs the six steps of 04 §3.5 before every task: the tenant is `active`; the subject is not locked (`LockCheck.is_locked_now`, read from the table in the task's transaction — no cache on a path that may write); the authorization window is open; the snapshot's roles and groups are intersected with the subject's latest seen ones and its attributes replaced by them, when the subject was seen after the snapshot; permissions are re-resolved from current bindings; then policy. A refusal at the first three is a stored decision with reason `tenant.suspended`, `subject.locked` or `authz.expired`, and the task fails before any tool is called |
 | One tenant's share | `TemporalEngine.start` counts the tenant's non-terminal rows of `runtime.workflow_runs` — the platform's own table, not the engine's eventually consistent listing — under a per-tenant transaction advisory lock, in the transaction that inserts the new run, and refuses a start beyond `budget.max_concurrent_workflows` with `429 rate_limit.exceeded` (04 §9.4). Where the server has task-queue fairness enabled, workflows and activities are started with the tenant id as their fairness key; where it has not, the option is not sent. Fairness is the engine's and probabilistic; the count is the platform's and exact |
-| Request facts in activities | `rebuild_context` reads `origin`, `confirm_requested` and `initial_taint` from the workflow's `requests` row every time it builds a context, and `load_execution` returns the initial taint so the core starts with it (`initial_state(..., taint=…)`). Without this a workflow resumed in a worker would see the defaults — `origin = "text"`, no taint — ask a form's user to confirm, and lose the taint of the run that proposed the action |
+| Request facts in activities | `rebuild_context` reads `origin`, `confirm_requested`, `initial_taint`, `locale` and `timezone` from the workflow's `requests` row every time it builds a context, and `load_execution` returns the initial taint so the core starts with it (`initial_state(..., taint=…)`). Without this a workflow resumed in a worker would see the defaults — `origin = "text"`, no taint — ask a form's user to confirm, and lose the taint of the run that proposed the action |
 
 Workflow loop, in outline:
 
@@ -767,15 +836,18 @@ does exactly this.
 
 ```python
 def select_engine(plan: Plan, report: PlanValidationReport, caps: Mapping[str, CapabilityView],
-                  requested_mode: str, budget: ExecutionBudget) -> Literal["inline", "temporal"]:
+                  requested_mode: str) -> Literal["inline", "temporal"]:
     if requested_mode == "async": return "temporal"
     if report.approvals_required: return "temporal"
     if any(caps[t.capability_id].side_effect for t in plan.tasks): return "temporal"
     if any(caps[t.capability_id].execution_type == "workflow" for t in plan.tasks): return "temporal"
     if any(t.poll is not None for t in plan.tasks): return "temporal"
-    if budget.max_runtime_seconds > settings.sync_timeout_s: return "temporal"
     return "inline"
 ```
+
+Time is not a criterion. A read that outlasts the caller's wait is answered `202` and finishes inline
+(§2.2 step 9); sending every plan whose budget exceeds the wait to the durable engine would send all of
+them, since the default budget is 120 seconds and the default wait 25.
 
 `temporal` selected while `AEP_DURABLE_ENGINE=none` → `503 workflow.durable_engine_unavailable`. The platform
 never downgrades a write to the non-durable engine.
@@ -785,7 +857,9 @@ never downgrades a write to the non-durable engine.
 A workflow step may declare `compensation` (a capability and its inputs; `PlanTask.compensation`, 02 §9.2). When
 a workflow fails after one or more side-effecting tasks succeeded, the core appends the compensations of those
 tasks as new tasks named `undo_<task_id>`, chained so they run one at a time in reverse completion order, and
-runs them through the same preflight, permission check and audit as any task. The workflow's final status is
+runs them through the same preflight, permission check and audit as any task — with one difference in the
+durable re-check of who the work is for (§6.4): an `undo_` task is not refused because its requester has
+since been locked, its tenant suspended or its window closed (04 §3.5). The workflow's final status is
 still `failed`. A compensation that itself fails leaves the workflow `failed` with
 `details.compensation_incomplete = true` and raises an alert — a human must reconcile. Compensations are never
 retried automatically unless their capability is idempotent.
@@ -797,7 +871,7 @@ Two rules set an undo apart from an action (04 §6.2):
   undone. A failed workflow does not wait half-reversed for a person. The prefix `undo_` is reserved: no
   workflow step and no plan task may use it (08 §12 rule C6; 02 §9.3 check 2), so only a task the core
   created can carry the flag. The capability must declare under `risk.undoes` the capability it reverses, may
-  not be of a higher tier, and may bind only to the output of the step it reverses (rule S24).
+  not be of a higher tier, and may bind only to the output of the step it reverses (rule SF24).
 - **Nothing is undone around an action that may have happened.** When the task that failed the workflow ended
   with `tool.outcome_unknown` (§6.8), no compensation is appended: the workflow fails as it stands, with
   `error.details.unknown_outcome = { task_id, tool_execution_id }`. An *optional* task with an unknown outcome
@@ -905,6 +979,13 @@ File: `orchestration/invoker.py`. The single path by which anything executes. Th
 engines and the agent runtime all call it; nothing else may call the tool gateway, the knowledge service or an
 agent.
 
+The types it speaks in — `CapabilityCall`, `CapabilityResult` and the preflight results — are defined in
+`aep/common/capabilities.py`, not here: the agent runtime builds and reads them through the
+`CapabilityCaller` port, and it sits a layer below (§1). A `CapabilityCall` carries, with the capability and
+its arguments, the `message` that `$ctx.message` resolves to (§4.1): the request's cleaned text, or — for a
+task of a compound plan — its part's text. It is set by whoever builds the call from the request, and is
+`None` for a request without text.
+
 ```python
 class CapabilityInvoker:
     async def preflight(self, call: CapabilityCall, ctx: RequestContext) -> PreflightResult: ...
@@ -917,7 +998,14 @@ class CapabilityInvoker:
 1. Resolve the capability version: the pinned one if the call carries it, else the active one. Retired or
    suspended → `capability.revoked`.
 2. Resolve arguments: literals plus bound outputs loaded from `task_outputs`, then the capability's
-   `inputDefaults` for any argument still absent. If any bound output is tainted, set `ctx.taint`. Add
+   `inputDefaults` for any argument still absent. The values a `$ctx.…` default can take are fixed for the
+   life of the task: locale, timezone and message come from the request's row and never change, and the
+   clock is read **once** — at the task's first preflight, stored as `task_runs.defaults_at` — so that
+   `$ctx.today` and `$ctx.now` give the same answer at every later preflight of that task, after an
+   approval, on a retry, on a look-up. The idempotency key and the approved payload hash are computed from
+   the arguments, so "today" must not become tomorrow while a write waits overnight for its approver. Only
+   that instant is kept: `task_runs.input` is a redacted copy for display and is never read back as
+   arguments. If any bound output is tainted, set `ctx.taint`. Add
    the task id of every bound output that is `contained` to `ctx.taint.contained`. If that list is not empty
    — from this step's bindings or handed down by the agent or workflow that is calling — and the capability
    being invoked is external (02 §20.8), turn taint on with the source `contained:<task id>`: a bounded value
@@ -1102,7 +1190,7 @@ partial output validates; it is never reported as success.
 | `context_failed` | `failed` | A context call failed; no model call was made |
 | `cancelled` | `cancelled` | The request was cancelled |
 
-An allow-list holds at most 12 capabilities (08 §12, rule S5): accuracy falls as tools are added to one
+An allow-list holds at most 12 capabilities (08 §12, rule SF5): accuracy falls as tools are added to one
 prompt, and `context` is the way to give an agent facts without giving it tools.
 
 **No checkpointer, no interrupts.** An agent run is short, read-only and restartable from scratch, so it runs
@@ -1136,7 +1224,10 @@ private, link-local and unique-local addresses unless the host is explicitly lis
 works in Compose only because the manifest names `api`); enforces the response size cap; applies the deadline.
 For a side-effecting tool it also classifies failures by whether the request left: nothing sent →
 `tool.upstream_unavailable`; sent and not answered, or answered 5xx → `tool.outcome_unknown` (§6.8). It adds
-the idempotency key header when the tool declares `idempotency.supported`.
+the idempotency key header (or body field) when the tool declares `idempotency.supported` — and also when
+the tool declares only where the key goes (`idempotency.keyHeader` or `keyField` with `supported: false`):
+the system of record then stores it without honouring it, which is what lets a `reconcile` look-up find the
+record by `$ctx.idempotency_key` (08 §4.3).
 
 **Rate limiter.** Token bucket per (`tenant`, `tool`) in Valkey, implemented as one Lua script for atomicity.
 If Valkey is unreachable the limiter fails **open** and increments a metric — rate limiting protects capacity,
@@ -1356,7 +1447,7 @@ with vec as (
     where c.tenant_id = :tenant
       and c.source_id = any(:sources)
       and c.acl_principals && :principals
-      and (not c.suspected_injection or c.screening_released)
+      and (not c.suspected_injection or c.screening_released or c.source_id = any(:trusted))
     order by c.embedding <=> :qvec
     limit :candidates
 ),
@@ -1374,7 +1465,7 @@ lex as (
     where c.tenant_id = :tenant
       and c.source_id = any(:sources)
       and c.acl_principals && :principals
-      and (not c.suspected_injection or c.screening_released)
+      and (not c.suspected_injection or c.screening_released or c.source_id = any(:trusted))
       and numnode(q.query) > 0
       and c.tsv @@ q.query
     order by ts_rank_cd(c.tsv, q.query) desc
@@ -1401,6 +1492,11 @@ limit :candidates;
   interprets operators, so nothing a user types can become query syntax. Its result joins terms with *and*,
   which is too strict for a question; replacing ` & ` with ` | ` turns it into "any of these terms", and
   ranking does the rest. A text made only of stop-words yields an empty query and no keyword rows.
+- `:trusted` is those of `:sources` that are trusted for this tenant now — `guards.is_trusted(source,
+  tenant_settings)`, the one function that also decides whether reading a source taints a run (02 §20.7).
+  A chunk that screening flagged is kept out unless its document was released or its source is trusted: a
+  policy that quotes an attack in order to warn about it must still be found. Trust is read at query time,
+  not stored on the chunk, so withdrawing it takes effect at once.
 - `:principals` is `Principal.principals()`. `:sources` is the capability manifest's source list intersected
   with the sources policy allows (`knowledge.read` per source).
 - A stale pushed source, an expired document and a quarantined document all fail a predicate here. None is an
@@ -1494,7 +1590,7 @@ must look at before a source serves users:
 
 | Section | Shows | `--strict` fails on |
 |---|---|---|
-| Documents | Count by status and by classification; quarantined documents with their reason | Any quarantined document |
+| Documents | Count by status and by classification; quarantined documents with their reason | A quarantined document that nobody has decided on. One an owner decided to keep out (`screening_decision = quarantine`) is a decision, not a failure |
 | Readers | Each principal with the number of documents it can read, widest first; documents readable tenant-wide or by a broad principal | — |
 | Freshness | Documents expired or expiring within 30 days; for a push source, the age of the last synchronisation | An expired approved answer; a stale source |
 | Approved answers | Each with its verifier, date and expiry | — |
@@ -1643,7 +1739,7 @@ Chosen per capability by `spec.response.mode`:
 | Mode | Behaviour | Model call |
 |---|---|---|
 | `template` | Jinja2 in a sandboxed environment with no globals, rendering the validated output. Every interpolated value is escaped for Markdown (below). One template file per answer (`weather-current.md.j2`), in English. A file with a locale suffix (`weather-current.<locale>.md.j2`) would be preferred for that locale; none ships. | None |
-| `passthrough` | `output.data` only; the channel renders it | None |
+| `passthrough` | The validated output as `output.data`; the channel renders it. When the output has a top-level string `answer` — every agent's does when it writes a reply — that string becomes `output.text` and is not repeated in `data` | None |
 | `llm_summary` | `general-reasoning`, no tools, the validated output as marked data, instructed to state figures exactly and add nothing | One |
 
 **Whatever wrote the text, it passes the same stage.** A template is trusted; the values it interpolates
@@ -1668,8 +1764,10 @@ are not — a customer's name or a note returned by a tool is text someone outsi
   and on `output.interpretation`, in every mode, with the `Material` of 02 §20.4: for a template the rendered
   output and the template's source; for a summary the outputs summarised; for an agent every result of its
   run. Images and raw HTML go; a link stays only if its host is allow-listed and the run was given that URL;
-  a contact detail or identifier stays only if the run read it (02 §20.5). `passthrough` has no text, and its
-  `data` is plain text to a channel (02 §5.10).
+  a contact detail or identifier stays only if the run read it (02 §20.5). So a sentence a model wrote
+  reaches a screen only as `output.text` and only through this stage, in every mode: `passthrough` moves an
+  output's `answer` there before the stage runs, and it is that text `response.numericGrounding` checks
+  (§8). What stays in `data` is plain text to a channel (02 §5.10).
 
 Planned multi-step requests use `llm_summary` over the outputs of the plan's leaf tasks unless the plan's final
 capability declares `template`. For a plan summary the result is shortened with `fit_result` (§8: whole rows
@@ -1716,7 +1814,7 @@ lists `confirm.words.yes` and `confirm.words.no` live in the same file.
 | A token carries no roles inside its organization's entry | `Principal.roles` is empty | The caller has no permissions; every capability is `404`. Closed — and the first thing to check after a change to the realm's mappers (04 §2.1) |
 | The lock list cannot be refreshed | Database error in `LockCheck` | The last known set of locks stays in force and the refresh is retried; a lock is never dropped because the list could not be read. A process with no last set — it has never loaded this tenant's locks — refuses the request with `503 policy.unavailable`. Durable steps read the lock directly and fail their task if they cannot |
 | The subject record cannot be written | Database or Valkey error in `SubjectRegistry.seen` | The request is served; the record is written on a later request. A mover's running work may keep an old role until it is |
-| A durable task starts for a locked subject, a suspended tenant or a closed window | `rebuild_context` | The task fails with `policy.denied` before any tool is called; the workflow fails; nothing is undone because nothing was done |
+| A durable task starts for a locked subject, a suspended tenant or a closed window | `rebuild_context` | The task fails with `policy.denied` before any tool is called and the workflow fails. Steps that had already succeeded are reversed by their compensations, which these three refusals do not stop (§6.6); a step waiting on an unanswered write keeps `tool.outcome_unknown` (02 §10.2) |
 | A tenant is at its workflow ceiling | `TemporalEngine.start` | `429 rate_limit.exceeded` for that tenant; others unaffected |
 | Policy decision point unreachable | Timeout or connection error | `503 policy.unavailable`. Nothing executes. |
 | The external detector is slow, down or answers nonsense | Timeout, connection error or a malformed body from `POST /v1/detect` | The built-in patterns score the text alone; `aep_guard_detector_errors_total` counts it; nothing is blocked or delayed beyond the timeout. Detection is a sensor (02 §20.3) |
@@ -1752,7 +1850,7 @@ lists `confirm.words.yes` and `confirm.words.no` live in the same file.
 | Valkey unavailable | Connection error | Rate limiting fails open with a metric; caches miss |
 | Postgres unavailable | Connection error | `503`; readiness fails; inline executions fail; Temporal activities retry |
 | Worker crash mid-task | Temporal activity timeout | A read is re-driven. A write is reported `tool.outcome_unknown`: an idempotent one is re-driven with the same key and the gateway dedupes a completed side effect; any other follows §6.8 |
-| `aep-api` crash during an inline execution | Janitor job finds `running` inline rows older than `2 × AEP_SYNC_TIMEOUT_S` | Marked `failed` with `internal.error`. Safe because inline executions are read-only. |
+| `aep-api` crash, or a shutdown that outlasts its grace period, during an inline execution | Janitor job finds `running` requests whose `run_deadline_at` passed more than 60 seconds ago — the column is set for every request served in the API process, with or without a plan — and the inline run of each, if it has one | Marked `failed` with `internal.error`, which is retryable. Safe because inline executions are read-only. |
 | Registry changed mid-flight | Version pinned in the plan | Deprecated versions still run; retired or suspended → `capability.revoked` |
 | Budget exceeded | Core counters, gateway check | The current task fails with `budget.exhausted` and nothing further is released. The workflow fails — unless every failed task is optional, as in a compound request, where the remaining parts fail with that code and the request completes with the parts that were answered |
 | Approval never decided | Timer | `approval.expired`; the workflow fails cleanly; no side effect occurred |
