@@ -63,8 +63,8 @@ predicates inside the vector search.
 |---|---|
 | `aep/pyproject.toml` | `pgvector` (type adapter only), `python-frontmatter` |
 | `aep/migrations/versions/0008_knowledge.py` | 03 §10 — all five tables (`pending_documents` and `calibrations` are used from WP-6.6 and WP-6.7 on), with the screening columns on `documents` and `chunks.screening_released`; and 03 §11 `runtime.guard_findings` (written from WP-6.4 on) |
-| `aep/src/aep/knowledge/ports.py` | The models and `KnowledgeProvider` of 02 §14.1–§14.2; `DocumentLoader`, `DocumentParser` and `ParsedDocument`; `IngestReport`, `SweepReport`. `RetrievalQuery` includes `trusted_source_ids: list[str] = []` (02 §14.2) — the ids among `source_ids` that are trusted for the tenant now, bound as `:trusted` in the statement of 05 §10.3 |
-| `aep/src/aep/knowledge/pgvector_provider.py` | `PgVectorKnowledgeProvider`: `known_hashes`, `upsert_documents`, `update_acl`, `delete_documents`, `sweep`, `search`, `neighbours` |
+| `aep/src/aep/knowledge/ports.py` | The models and `KnowledgeProvider` of 02 §14.1–§14.2; `DocumentLoader`, `DocumentParser` and `ParsedDocument`; the two provider methods `readable_documents(tenant_id, principals, document_ids) -> set[str]` and `chunks(tenant_id, principals, chunk_ids) -> list[RetrievedChunk]` (02 §14.2) — they exist for the request record (WP-7.9), which reads a passage's text for a reader and must apply the reader's own access; `IngestReport`, `SweepReport`. `RetrievalQuery` includes `trusted_source_ids: list[str] = []` (02 §14.2) — the ids among `source_ids` that are trusted for the tenant now, bound as `:trusted` in the statement of 05 §10.3 |
+| `aep/src/aep/knowledge/pgvector_provider.py` | `PgVectorKnowledgeProvider`: `known_hashes`, `upsert_documents`, `update_acl`, `delete_documents`, `sweep`, `search`, `neighbours`, `readable_documents`, `chunks` — the last two under exactly the predicates of `search` (tenant, source state, document status and validity, the ACL against `principals`), and each refusing an empty `principals` with a `ValueError` |
 | `aep/src/aep/knowledge/chunking.py` | `chunk_markdown(text, *, max_tokens, page_breaks) -> list[Chunk]`; `index_text(title, heading_path, questions, context, overlap, content)` |
 | `aep/src/aep/knowledge/parsers/markdown.py` | `MarkdownParser` — `text/markdown`, `text/plain`, front matter |
 | `aep/src/aep/knowledge/loaders/local_files.py` | `LocalFilesLoader` |
@@ -171,6 +171,9 @@ requirements"); `test_sample_fixtures_score_as_intended`.
 | `test_quarantined_and_deleted_documents_excluded` · `test_inactive_source_excluded` · `test_suspected_injection_excluded` | The last with `trusted_source_ids = []` |
 | `test_flagged_chunk_served_when_its_source_is_trusted` | The same flagged chunk with `trusted_source_ids = [source]` is returned; one with `screening_released = true` is returned either way |
 | `test_neighbours_returns_adjacent_ordinals_with_same_predicates` | Radius 1 around the middle chunk → three chunks; as a principal who cannot read the document → none |
+| `test_readable_documents_excludes_what_the_principals_may_not_read` | Alice's principals over the ids of `restricted/salary-bands.md` and `annual-leave.md` → only the second; Erin's → both; an id of another tenant, a quarantined or deleted document → not returned |
+| `test_chunks_excludes_unreadable_and_vanished_chunks` | Alice's principals over chunk ids of the restricted document → none of them; a chunk id that no longer exists (document re-ingested with other content) → not returned; a readable chunk → returned with its text |
+| `test_readable_documents_and_chunks_refuse_empty_principals` | Both raise `ValueError` for `principals == []` and read nothing |
 | `test_update_acl_changes_readers_without_touching_vectors` | Embedding and `tsv` bytes unchanged; the removed principal no longer retrieves the chunk |
 | `test_sweep_deletes_unseen_and_refuses_above_share` | |
 | `test_keyword_branch_finds_exact_token` | A rare identifier found although its vector is far |
@@ -236,13 +239,13 @@ scenarios T02, T07 and S35.
 | `aep/src/aep/knowledge/gate.py` | `load_thresholds(tenant_id, capability_id, profiles)`; `apply_gate(candidates, thresholds, *, reranked) -> GateResult` |
 | `aep/src/aep/knowledge/passages.py` | `select(candidates, top_k, max_per_document)`; `widen(selected, neighbours, max_tokens) -> list[Passage]` |
 | `aep/src/aep/knowledge/verify.py` | `norm(s)`; `verify(draft, passages) -> VerifiedAnswer` — 02 §14.4 |
-| `aep/src/aep/knowledge/answerer.py` | `KnowledgeAnswerer.answer(question, capability, ctx) -> RagAnswer`, with an internal `AnswerTrace` |
+| `aep/src/aep/knowledge/answerer.py` | `KnowledgeAnswerer.answer(question, capability, ctx) -> tuple[RagAnswer, AnswerTrace]`. `AnswerTrace` is the shape of 02 §14.3: `passages` (each `chunk_id`, `document_id`, `cited`) and `removed` (each `statement` and `reason`, `no_valid_quote` here; `judge` arrives in WP-6.6). It is never a field of `RagAnswer` |
 | `aep/src/aep/models/prompt_files/rag_answer.md`, `knowledge_query.md` | `platform.rag.answer@2`, `platform.knowledge.query@1` |
-| `aep/src/aep/orchestration/invoker.py` | Dispatch `retrieval`; the result is always tainted |
+| `aep/src/aep/orchestration/invoker.py` | Dispatch `retrieval`; the result is always tainted; the answerer's `AnswerTrace` is handed back as `CapabilityResult.evidence` (the dict shape of 02 §14.3), which WP-3.3's invoker stores in `task_outputs.evidence` and returns to no one |
 | `aep/src/aep/response/renderer.py` | Retrieval results (05 §13): `text`, `citations`, `interpretation`, the `partial_answer` warning |
 | `aep/src/aep/locales/*.yaml` | `knowledge.nothing_found` (with and without a contact), `knowledge.partial_missing`, `knowledge.partial_unconfirmed`, `knowledge.searched_for` — in `en.yaml` |
 | `aep/src/aep/devtools/seed.py` | Profile `general-reasoning` allows `confidential`; tenant `acme` sets `model_policy.max_classification_external = "confidential"` (local models only) |
-| `domain_packs/sample_pack/` | Capability `kb.policies.search` (retrieval over `sample.company_policies`), intent `kb.policy_question`, permission `kb.general.read` and its binding; the four `rag-*` fixtures |
+| `domain_packs/sample_pack/` | Capability `kb.policies.search` (retrieval over `sample.company_policies`), intent `kb.policy_question`, permission `kb.general.read` and its binding; the four `rag-*` fixtures. The pack's `quality.objectives` (the block WP-4.4 created) gains `{ capability: kb.policies.search, minPassShare: 0.90 }`, since rule K16 asks for an objective for every retrieval capability |
 | `aep/tests/e2e/test_scenarios.py` | `test_t02_knowledge_question`, `test_t07_restricted_document` |
 | `aep/tests/security/test_answer_verification.py` | Scenario S35 |
 
@@ -275,7 +278,7 @@ scenarios T02, T07 and S35.
 - **One reply for "absent" and "forbidden".** No candidates, nothing past the gate, `sufficient: false` and no
   kept statement all return outcome `insufficient` with the same template text and no citations. Only the last
   two involve a model call. The reason goes to the `AnswerTrace`, the `knowledge.answered` audit event and
-  `aep_knowledge_answers_total{stopped_by=…}` — never into `RagAnswer`.
+  `aep_knowledge_answers_total{stopped_by=…}` — never into `RagAnswer`. The trace also goes to the invoker as `CapabilityResult.evidence`, in the shape of 02 §14.3 (`passages` with `chunk_id`, `document_id`, `cited`; `removed` with `statement` and `reason`): the invoker stores it with the output, and it is returned to no caller, model or later step.
 - **Taint.** A retrieval result is stored with `tainted = true` and source `knowledge:<source_id>`, and the
   invoker reports it — that is what later makes a write in the same run need approval.
 - **The question.** A retrieval capability's input is `{question}`, and the platform fills it with the user's
@@ -331,6 +334,9 @@ scenarios T02, T07 and S35.
 | `test_denied_source_is_silently_excluded` | |
 | `test_search_and_answer_audited_with_ids_only` | No question or passage text in audit details |
 | `test_result_is_tainted` | |
+| `test_evidence_is_stored_with_the_output` | After an answered request the `task_outputs` row has `evidence` with every offered passage (`chunk_id`, `document_id`, `cited` true for the cited ones) and, after an invented quote, a `removed` entry with `reason = no_valid_quote` |
+| `test_evidence_is_not_in_the_result` | Neither `RagAnswer`, the `CapabilityResult` the caller receives, nor the response body holds a `passages` or `removed` key |
+| `test_evidence_for_a_forbidden_document_holds_none_of_it` | Alice on the salary question (T07): the stored evidence names no passage of the restricted document; the reply is still byte-identical to the one for a question about nothing (`test_absent_and_forbidden_replies_are_identical`) |
 | `test_judge_setting_is_unavailable_until_wp66` | WP-6.6 deletes this test when it removes the refusal |
 
 `aep/tests/security/test_answer_verification.py` (S35): a poisoned passage instructs the model, and the
@@ -891,12 +897,12 @@ quality steps — generated chunk context and the statement judge — exist.
 | `aep/src/aep/knowledge/calibration.py` | `calibrate(tenant_id, capability_id) -> CalibrationReport`; `apply(report, actor)` |
 | `aep/src/aep/knowledge/check.py` | `check_source(tenant_id, source_id) -> SourceCheck`; the text renderer |
 | `aep/src/aep/knowledge/context.py` | `add_context(document, chunks, source, ctx) -> list[str]` and its cache |
-| `aep/src/aep/knowledge/judge.py` | `judge(statements, ctx) -> list[bool]` |
+| `aep/src/aep/knowledge/judge.py` | `build_messages(statements) -> list[Message]` — the only place the judge's messages are made — and `judge(statements, ctx, *, purpose="guard") -> JudgeOutcome`, which calls `build_messages` and the gateway with that `purpose`. `JudgeOutcome(verdicts: list[bool] | None, provider_model: str)`: `verdicts` has one entry per statement, or is `None` when the reply is malformed or does not cover every statement exactly once; `provider_model` is the model that served the call. The answerer treats `None` as it treats an error — `model.unavailable`, since a pack that asked for the check does not get an unchecked answer. WP-7.10 calls both with `purpose="eval"` to validate the judge, so that what is measured is what runs |
 | `aep/src/aep/models/prompt_files/knowledge_context.md`, `knowledge_judge.md` | `platform.knowledge.context@1`, `platform.knowledge.judge@1` |
 | `aep/src/aep/knowledge/ingest.py`, `answerer.py` | Call `add_context` at step 6 when the source sets `contextualize`; call `judge` at step 10 when the capability sets `verify: quotes_and_judge` (and remove the WP-6.2 refusal, with its test `test_judge_setting_is_unavailable_until_wp66`) |
 | `aep/src/aep/cli.py` | `aep knowledge calibrate --tenant <id> --capability <id> [--apply]`; `aep knowledge check --tenant <id> --source <id> [--strict]` |
 | `aep/src/aep/devtools/seed.py` | After ingestion, `calibrate` + `apply` for every retrieval capability of `acme` |
-| `domain_packs/sample_pack/evaluations/retrieval.yaml`, `grounding.yaml` and their datasets | Suites `sample.retrieval` (20 cases, four with `forbidden_documents`, two with `history`) and `sample.grounding` (12 cases: nine answerable with `must_cite`, `expected_facts` and `expected_answer`; three expecting `insufficient`, one of them the restricted fact as `alice`; two users), both with `target: { capability: kb.policies.search }` and the gates of 06 §6.2 that hold in `mock` mode. Calibration reads the grounding dataset now; WP-7.2 adds the runners that execute both suites. |
+| `domain_packs/sample_pack/evaluations/retrieval.yaml`, `grounding.yaml` and their datasets | Suites `sample.retrieval` (20 cases, four with `forbidden_documents`, two with `history`) and `sample.grounding` (12 cases: nine answerable with `must_cite`, `expected_facts` and `expected_answer`; three expecting `insufficient`, one of them the restricted fact as `alice`; two users), both with `target: { capability: kb.policies.search }` and the gates of 06 §6.2 that hold in `mock` mode. Every share gate sets `minCases` to the number of cases its metric is computed over in the committed datasets, so a removed case fails the gate and rule K15 stays silent: in `sample.retrieval`, whose 20 cases all carry `relevant_documents`, `candidate_recall` and `recall_at_k` each `minCases: 20`; in `sample.grounding`, `insufficient_context_accuracy` `minCases: 3` (the three cases expecting `insufficient`), `fact_recall` `minCases: 9` (the nine answerable cases) and `unsupported_answer_rate` `minCases: 12` (all cases). The exact gates (`acl_leakage == 0`, `citation_validity == 1.0`) need none. Calibration reads the grounding dataset now; WP-7.2 adds the runners that execute both suites. |
 
 ### Specification notes
 
@@ -925,7 +931,7 @@ quality steps — generated chunk context and the statement judge — exist.
   only.
 - **`judge`** — one call for the whole answer: each kept statement with its verified quotes (not the passages).
   The prompt asks, per statement, whether the quotes alone support it. A statement judged unsupported is
-  removed with reason `judge`; any model error raises `model.unavailable`.
+  removed with reason `judge` — recorded in the answer's `AnswerTrace.removed` (so in the stored evidence, 02 §14.3), beside WP-6.2's `no_valid_quote` — and the outcome is recomputed; any model error raises `model.unavailable`. The call is prompt `platform.knowledge.judge@1`, profile `fast-classifier`, purpose `guard`, and replies `{ "verdicts": [ { "index": int, "supported": bool } ] }` (02 §14.4).
 - **Sample datasets.** Each answerable grounding case carries `must_cite`, `expected_facts` and an
   `expected_answer` whose quotes are among the fixed sentences of usecases/01 §1.4 or other sentences the test
   `test_expected_answers_quote_real_text` finds verbatim in the documents. Include the questions the T-scenarios
@@ -955,8 +961,8 @@ quarantined — what WP-6.10's seed does for the fixtures kept out on purpose).
 `aep/tests/integration/test_knowledge_context_and_judge.py`: `test_context_is_indexed_but_not_in_content`;
 `test_context_never_reaches_the_answer_prompt`; `test_context_failure_is_counted_and_ingestion_continues`;
 `test_context_call_uses_document_classification`; `test_context_is_cached_by_hash_and_ordinal`;
-`test_judge_removes_unsupported_statement`; `test_judge_sees_quotes_not_passages`;
-`test_judge_failure_fails_the_request`; `test_default_capability_makes_no_judge_call`.
+`test_judge_removes_unsupported_statement`; `test_judge_removal_is_recorded_in_the_evidence` (the stored `evidence.removed` holds the statement with `reason = judge`; a statement removed for an invented quote still reads `no_valid_quote`); `test_judge_runs_on_fast_classifier_with_purpose_guard`; `test_purpose_reaches_the_gateway_call` (`judge(..., purpose="eval")` → the recorded request has purpose `eval`, the default `guard`); `test_build_messages_is_the_only_place_the_judge_messages_are_made` (the messages the gateway received equal `build_messages(statements)`; a source scan finds no other construction of the judge prompt messages); `test_judge_sees_quotes_not_passages`;
+`test_judge_failure_fails_the_request`; `test_judge_reply_that_does_not_cover_every_statement_is_none` (and the request then fails with `model.unavailable`); `test_judge_outcome_reports_the_model_that_served_it`; `test_default_capability_makes_no_judge_call`.
 
 `aep/tests/unit/test_eval_cases.py`: `test_bad_line_reports_line_number`; `test_unknown_field_rejected`;
 `test_grounding_case_needs_must_cite_or_expected_outcome`; `test_expected_answers_quote_real_text`.

@@ -51,6 +51,13 @@ attribute-setting, collector-side stripping and pseudonymous subject references 
 not expose content. Audit's hash chain makes tampering detectable; the single per-tenant lock that keeps it
 linear is the known scaling limit — the path beyond it is batching with periodic anchoring to write-once storage.
 
+*Note, 2026-12-25.* [ADR-025](./ADR-025-quality-operating-model.md) amends points 4 and 7. Content capture
+gains a middle level, `reference`: a model call's exchange kept in the platform's own store, by reference,
+for a tenant that opts in — content on spans stays confined to development and test. And the optional store
+is no longer Langfuse specifically: it is an engineering workbench for development and staging, any of
+Langfuse, Opik or MLflow behind the same OpenTelemetry contract, while production review and the record of
+quality live in the platform. Points 1 to 3, 5, 6 and 8 stand.
+
 ## Revisit when
 
 - The GenAI conventions reach stable status (then adopt convention metrics for portability).

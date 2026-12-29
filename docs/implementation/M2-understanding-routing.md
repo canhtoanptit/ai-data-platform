@@ -27,7 +27,7 @@ runs a pipeline whose stages are ports.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Add `redis` (asyncio client; Valkey speaks the same protocol) |
-| `aep/migrations/versions/0003_runtime_core.py` | 03 §5, copied exactly — `requests.timezone`, `requests.run_deadline_at` and `model_calls.purpose` with its ten values, `query` included, among them. Use `rls()` for each table (none of them is granted to the export role, so no `auditor_read`), add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
+| `aep/migrations/versions/0003_runtime_core.py` | 03 §5, copied exactly — `requests.timezone`, `requests.run_deadline_at` and `model_calls.purpose` with its ten values, `query` included, and the two columns of deep dive 08, `model_calls.content_ref` (text, null) and `content_expires_at` (timestamptz, null), among them. Nothing writes them until WP-7.1. Use `rls()` for each table (none of them is granted to the export role, so no `auditor_read`), add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
 | `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2) |
 | `aep/src/aep/api/routers/requests.py` | `POST /v1/requests`, `GET /v1/requests/{id}` |
 | `aep/src/aep/api/routers/conversations.py` | The five endpoints of 02 §5.5 |
@@ -103,6 +103,7 @@ runs a pipeline whose stages are ports.
 | `test_rate_limiter_fails_open_without_valkey` | Requests succeed; `counters.value("aep_ratelimit_failopen_total")` increases |
 | `test_delete_conversation_removes_messages_and_audits` | |
 | `test_request_and_completion_are_audited` | |
+| `test_model_calls_has_the_content_capture_columns` | After migration 0003, `runtime.model_calls` has nullable `content_ref` (text) and `content_expires_at` (timestamptz); a `model_calls` row inserted without them reads back with both null |
 
 `aep/tests/security/test_tenant_isolation_http.py` (T13): as `dave`, every `GET` on `alice`'s ids → 404 with a
 body identical, apart from ids, to the response for a random id.
@@ -148,7 +149,8 @@ server so the stack runs without credentials.
 | `aep/src/aep/models/prompt_files/` | Empty for now, plus `PROMPT_HASHES.json` |
 | `aep/src/aep/models/usage.py` | `UsageRecorder` writing `runtime.model_calls`; a `ModelCallContext` whose tenant is `_platform` (a system call, WP-2.3) is written through `platform_session()` (WP-0.3, 03 §2.1), any other through `tenant_session` |
 | `aep/src/aep/devtools/mock_llm.py` | Complete: fixtures, chat completions, embeddings, rerank (05 §12.4) |
-| `aep/src/aep/devtools/seed.py` | Seed the six rows of `control.model_profiles` |
+| `aep/src/aep/devtools/seed.py` | Seed the seven rows of `control.model_profiles`: the six of 02 §15 and `judge-default` (purpose `chat`, `gateway_model` `judge-default`). The seed **pins** each to the model its mock gateway configuration routes it to (02 §15; 07 §3.2): `fast-classifier` → `mock-fast`, `general-reasoning` → `mock-general`, `high-accuracy-planner` → `mock-planner`, `embedding-default` → `mock-embed`, `reranker-default` → `mock-rerank`, `judge-default` → `mock-judge` (`provider_model` set, `retires_on` null). `vision-document-understanding` has no group in that file and stays unpinned — see the report. A fresh stack therefore has nothing the served-model check would call unpinned |
+| `deploy/litellm/config.mock.yaml` | A model group `judge-default` mapped to `openai/mock-judge` behind the mock model server, as in 07 §3.2. WP-0.2 wrote the file from 07, so this is a check that the group is there; add it if the file predates it |
 | `.github/workflows/aep.yml` | A step that fails if `litellm` appears in `aep/uv.lock` |
 
 ### Specification notes
@@ -178,6 +180,16 @@ server so the stack runs without credentials.
 - **`mock_llm`.** Loads `**/evaluations/fixtures/llm/*.yaml` under `--fixtures`. Matching and defaults exactly as
   05 §12.4. Returns realistic `usage` (characters ÷ 4). `tool_calls` responses use the OpenAI wire shape.
   `/v1/embeddings` returns `hash_embedding` vectors of the requested or default dimension (1024).
+- **`mock-judge`.** `judge-default` routes to the model `mock-judge`, which the mock server answers as it
+  answers any chat model: fixtures matched by the judge's prompt id — a platform judge by
+  `platform.knowledge.judge`, a pack's judge by its evaluator's id, which the header comment of its prompt file
+  carries (08 §8.7) — `respond.json` being `{ "result": "pass" | "fail" | "unknown" }`; an unmatched judge prompt is
+  the usual loud `422`. `aep eval judge --mode mock` (WP-7.10) does not use the server: it scripts the judge in
+  process from each dataset line's `mock_result`.
+- **Served model.** Every chat, embeddings and rerank response of the mock server carries, as its `model`, the
+  model name the request asked for (`mock-fast`, `mock-judge`, …), so the gateway reports it as the
+  provider's model and `model_calls.provider_model` equals the profile's pinned `provider_model`; the
+  served-model check (WP-7.4) finds no mismatch on the local stack.
 - **`hash_embedding`.** Fold the text (`aep.common.text` + diacritic stripping); tokens are word unigrams and
   bigrams; for each, `h = sha1(token)`; index = first 4 bytes mod `dim`; sign = +1 or −1 from the next bit;
   accumulate; L2-normalise; an empty text yields a fixed unit vector.
@@ -213,15 +225,18 @@ server so the stack runs without credentials.
 `aep/tests/unit/test_mock_llm.py` (ASGI client): `test_fixture_match_by_prompt_and_contains`;
 `test_absent_prevents_match`; `test_first_match_wins`; `test_intent_prompt_default_is_none`;
 `test_unmatched_prompt_is_422_naming_prompt`; `test_tool_calls_wire_shape`; `test_embeddings_shape`;
-`test_rerank_shape`.
+`test_rerank_shape`; `test_response_model_is_the_model_asked_for` (chat, embeddings and rerank each echo the requested `model`); `test_mock_judge_model_is_answered_from_a_fixture` (a fixture with `respond.json: { "result": "fail" }` for a judge prompt is returned for model `mock-judge`; an unmatched judge prompt is `422` naming it).
 
-`aep/tests/e2e/test_model_gateway_e2e.py`: `test_chat_through_litellm_to_mock`; `test_embeddings_through_litellm`.
+`aep/tests/e2e/test_model_gateway_e2e.py`: `test_chat_through_litellm_to_mock`; `test_embeddings_through_litellm`; `test_judge_default_through_litellm_to_mock` (a chat call with profile `judge-default` reaches `mock-judge` and is recorded in `model_calls` with that profile).
+
+`aep/tests/integration/test_model_profiles_seed.py`: `test_seed_creates_seven_profiles_including_judge_default` (`judge-default` has purpose `chat`); `test_seed_pins_each_profile_to_its_mock_model` (the six pins above; `provider_model` equals the model the mock configuration routes the profile to — the test reads `config.mock.yaml` and compares); `test_seed_is_idempotent`.
 
 ### Acceptance
 
 ```bash
 cd aep && uv run pytest -m unit tests/unit/test_litellm_gateway.py tests/unit/test_prompts.py \
   tests/unit/test_hash_embedding.py tests/unit/test_mock_llm.py
+cd aep && uv run pytest -m integration tests/integration/test_model_profiles_seed.py
 ! grep -q '^name = "litellm"' uv.lock
 make aep-up && cd aep && uv run pytest -m e2e tests/e2e/test_model_gateway_e2e.py
 ```

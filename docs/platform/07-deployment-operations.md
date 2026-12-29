@@ -48,7 +48,7 @@ All host ports are overridable with the variable shown. Existing services are un
 | `aep-api` | built `./aep` | `aep` | 8100 `AEP_PORT` (the host port Compose publishes — a Compose variable, not a platform setting; inside the container the API listens on `AEP_HTTP_PORT`) | The platform API |
 | `temporal` | `temporalio/temporal` (CLI 1.10.1) | `durable` | 7233, 8233 (UI) | Durable execution |
 | `aep-worker` | built `./aep` | `durable` | — | Workflows, activities, jobs |
-| Langfuse stack | `docker.langfuse.com/langfuse/langfuse:4` + stores | `llmops` | 3002 | LLM engineering store |
+| Langfuse stack | `docker.langfuse.com/langfuse/langfuse:4` + stores | `llmops` | 3002 | Engineering workbench for development and staging (06 §5.2). Where Opik or MLflow is already run, point the collector at that and leave this profile off |
 
 Port notes: 8080 is left free because `make docs` serves dbt documentation there. LiteLLM and Cube both default
 to 4000 inside their containers; on the host LiteLLM is published on 4001.
@@ -473,6 +473,8 @@ model_list:
   - model_name: reranker-default
     litellm_params: { model: infinity/mock-rerank, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
     model_info: { mode: rerank }
+  - model_name: judge-default
+    litellm_params: { model: openai/mock-judge, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
 
 litellm_settings:
   drop_params: true
@@ -502,6 +504,10 @@ model_list:
   # Strongest: planning only.
   - model_name: high-accuracy-planner
     litellm_params: { model: anthropic/claude-opus-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  # Judging models (06 §6.8). A profile of its own: changing the model that answers must not change the
+  # model that judges. Record what it is pinned to with `aep models pin` (02 §15).
+  - model_name: judge-default
+    litellm_params: { model: anthropic/claude-sonnet-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
   # Embeddings: any 1024-dimension model (the platform asserts the dimension).
   - model_name: embedding-default
     litellm_params: { model: openai/bge-m3, api_base: os.environ/EMBEDDING_API_BASE, api_key: os.environ/EMBEDDING_API_KEY }
@@ -585,16 +591,17 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 | `aep-lint` | `ruff check`, `ruff format --check`, `mypy`, `lint-imports` |
 | `aep-test` | Unit tests only — no services needed |
 | `aep-test-int` | Integration and security tests — needs `postgres`, `opa`, `valkey` |
-| `aep-e2e` | End-to-end scenarios T01–T24 against the running stack |
+| `aep-e2e` | End-to-end scenarios T01–T25 against the running stack |
 | `aep-verify` | Everything that must pass before a release, in order: lint, unit, integration and security, `aep-up`, `aep-durable-up`, `aep-e2e`, `aep-isolation`, `aep-containment`, `aep-eval` (WP-8.2) |
 | `aep-isolation` | `aep isolation audit` and `aep isolation check` against the running stack (04 §5.4) — needs `postgres`, `valkey` |
 | `aep-policies-replay` | `aep policies replay` of the built bundle over the stored decisions (04 §4.8) |
 | `aep-containment` | `aep guards containment` for every pack under `domain_packs/` (06 §8.2) — needs `postgres`, `opa`, `valkey` and the durable engine: run it after `aep-durable-up` |
 | `aep-eval` | `aep eval run --all --mode mock --fail-on-gate` |
+| `aep-eval-judges` | `aep eval judge --all` — validates every judge against its labelled cases (06 §6.8), skipping one whose prompt and model already have a passing row. Needs real model credentials: it is part of the nightly live evaluation and of every release, not of `aep-verify` |
 | `aep-token USER=alice` | Prints an access token for a development user (password grant on `aep-dev-cli`). `ORG=<alias>` names the organization for a user who belongs to several; `CLIENT=<id>` prints a service client's token instead |
 | `aep-ask Q="…" USER=alice` | Sends a request and pretty-prints the result |
 | `aep-dashboards` | Posts the Grafana dashboards to the local Grafana |
-| `llmops-up` · `llmops-down` | Starts, and stops, the Langfuse stack and the fan-out collector |
+| `llmops-up` · `llmops-down` | Starts, and stops, the workbench of the `llmops` profile (Langfuse) and the fan-out collector |
 | `aep-catalog` · `aep-eval-collections` · `eval-compare` | The collections use case's own targets (WP-9.4, WP-9.7): load the data catalogue source; run the collections suites; compare two evaluation runs |
 
 Quick start after implementation:
@@ -688,9 +695,11 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
 | Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers. The job sets `AEP_TEST_ADMIN_DB_URL` (02 §19), without which the isolation tests would be skipped — and a skipped test fails this stage | Yes |
 | Evaluation (mock) | `aep eval run --all --mode mock --fail-on-gate` | Yes |
 | Build | Image build, SBOM, scan, sign | Yes on critical findings |
-| End-to-end | Compose stack, T01–T24, then `aep-isolation` | Yes on the main branch |
+| End-to-end | Compose stack, T01–T25, then `aep-isolation` | Yes on the main branch |
 | Containment | `make aep-containment`, on the stack of the end-to-end stage with the durable profile up: a hostile model and hostile tool results against every pack | Yes |
-| Evaluation (live) | Nightly on staging | Alerts |
+| Evaluation (live) | Nightly on staging: every suite in `live` mode with the case-by-case comparison against the approved baseline (06 §6.3), then `make aep-eval-judges` | Alerts |
+| Judges, per environment | After a pack release that adds or changes an evaluator, and after every `aep models pin`: `aep eval judge` in that environment, production included. A validation is a row in that environment's database and says nothing about another's gateway (06 §6.4) | The release is not finished until it has run; an evaluator left without a valid row raises an alert |
+| Alert rules | Every rule in `deploy/alerts/` carries a `receiver` label that `deploy/alerts/routes.yaml` knows (06 §8.5) | Yes |
 
 ### 6.3 Releasing
 
@@ -705,7 +714,20 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
   is recorded on activation.
 - **After every roll-out**: `aep isolation audit` and `aep isolation check` (04 §5.4). A failure stops the
   promotion.
-- **Model profiles**: gateway configuration change + profile version bump + evaluation gate.
+- **Model profiles**: gateway configuration change, then `aep models pin` — which records the provider's
+  model identifier and its published retirement date and bumps the profile's version (02 §15). Nothing
+  polls a provider for that date: the platform team reads each provider's retirement page on the first
+  working day of the month and whenever a notice arrives, and records what it finds with the same
+  command. Then the
+  evaluation gate with its comparison against the baseline, then `aep eval judge` for every judge on that
+  profile — in staging first, and again in production when the change arrives there, since each
+  environment keeps its own validations. Between the pin and that run the judges on the profile are not
+  validated, and say so. When the change reaches production the tenant's administrator, at the request of
+  the owner of each use case it touches, doubles `quality.review_target_per_week` for a week — the new
+  rate applies from the next hourly run: the gate says the change did not break what was known; the
+  sample says what it did to real questions (06 §8.4).
+- **Prompts** are part of a pack and change only through a pack release — an evaluation for every change,
+  which is the first remedy of the best-documented quality incident in the field (deep dive 08 §2.5).
 
 Rollback: platform → previous image (migrations are backward-compatible). Pack → transition the previous
 release back to `active`. Policy → previous bundle. Model → previous gateway mapping. Each is one action and
@@ -715,8 +737,8 @@ each is audited.
 
 ## 7. Runbooks
 
-Kept as Markdown under `docs/runbooks/`. WP-7.4 writes the full text of ten; the other four come with the
-work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8). The first fourteen:
+Kept as Markdown under `docs/runbooks/`. WP-7.4 writes the full text of eleven; the other five come with the
+work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8, WP-7.10). The first sixteen:
 
 | Runbook | Trigger | First actions |
 |---|---|---|
@@ -733,6 +755,8 @@ work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8). T
 | Audit chain verification failed | Alert from `aep audit verify` | Page security. Preserve the database. Compare with the exported copy in write-once storage. |
 | Rotate a signing or provider key | Schedule or suspected leak | Publish new key → switch key id → retire old key after one token lifetime. For provider keys: update the secret, reload LiteLLM, verify, revoke the old key at the provider. |
 | A knowledge source has gone dark | `aep_knowledge_sync_age_seconds` past the source's limit; users report "nothing found" for a whole topic | By design: permissions older than the limit are not trusted. Check the pipeline that pushes the source and its service identity; a `409` on `sync` means the sweep was refused because it would delete more than 30 % — find out why before using `allow_mass_delete`. Do **not** raise `maxAgeHours` to bring it back without the data owner. |
+| A model is being retired, or another was served | `aep_model_profile_retires_in_days` below 60; any increase of `aep_model_served_mismatch_total` | Retirement: choose the candidate with the provider's notice in hand; change the gateway mapping in staging; `aep models pin`; run the gates with the baseline comparison and `aep eval judge`; promote, and run `aep eval judge` again in production; double the review sample for a week. Sixty days is the whole of one provider's notice and more than some others give — start at the first ticket. Mismatch: read which model answered (`model_calls.provider_model`); a fallback inside the profile is expected during an outage and is listed in the profile; anything else means the provider moved an alias — pin the dated identifier, and treat the period as un-evaluated |
+| The quality objective is at risk or missed | `aep_quality_objective_state` at 1 or 2; the review queue unread (`aep_quality_review_oldest_open_seconds`) | For the use case's owner, not the on-call engineer. First check the figure is real: `GET /v1/admin/quality/summary` — are the four weeks closed and complete, were there eligible reviewers (for answers that used a tool: does anyone hold the pack's review permission?), did the list of failure modes change? Then read the failures by mode and the cases behind the leading one. At state 2, only fixes for the leading modes are released for that capability until it recovers, and the release comment says so. An unread queue is fixed by a person: name a second reviewer, or lower `quality.review_target_per_week` to what can be read — a smaller sample that is read beats a larger one that is not |
 | Suspected poisoned content | A spike of findings from one source or tool; a user reports an answer that tells them to do something odd; a guard self-check failing | First contain, then look. `aep knowledge quarantine` the document — it stops being served at once — or kill-switch the tool. `aep guards report --tenant <id> --since 7d` shows which source and since when; `GET /v1/admin/guard-findings?source=…` lists the findings. Pull the audit events of requests that read the source in that window: for each, the result's warnings, any proposal offered and any approval raised show whether anything went further than an answer. Find how the text got into the source and close that; then release what was wrongly kept out. If the self-check is what failed, treat it as an outage of a control: a rule the design depends on is not running |
 
 ---

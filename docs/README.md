@@ -3,7 +3,7 @@
 This directory turns the brief in
 [`AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md`](../AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md)
 into an implementable design for this repository: a domain-agnostic **platform** (`aep/`), **use cases** that sit
-on it as domain packs (`domain_packs/`), and a **plan** of sixty-two work packages written so that a coding
+on it as domain packs (`domain_packs/`), and a **plan** of sixty-four work packages written so that a coding
 agent can build each one in a single session.
 
 **Status: design complete; nothing here is implemented yet.** No existing file in the repository was changed to
@@ -18,7 +18,7 @@ produce these documents.
 | Deciding whether this is the right design | [01-architecture](./platform/01-architecture.md), then the [decision records](./decisions/README.md) |
 | About to hand work to coding agents | [implementation/00-plan](./implementation/00-plan.md) — the order, the rules, and the prompt to use |
 | A coding agent given a work package | [00-plan §3 and §4](./implementation/00-plan.md), your work package, and only the sections it lists under "Read first" |
-| Reviewing security | [04-security-governance](./platform/04-security-governance.md) — threat model, controls, and the scenario list S01–S80 |
+| Reviewing security | [04-security-governance](./platform/04-security-governance.md) — threat model, controls, and the scenario list S01–S85 |
 | Adding a business use case | [08-domain-pack-sdk](./platform/08-domain-pack-sdk.md), then [usecases/02](./usecases/02-collections-pack.md) as the worked example, and the deep dives for what the domain expert and the analytics engineer must deliver: [01 §5–§6](./deep-dives/01-understanding-requests.md) (understanding requests), [02 §5–§6](./deep-dives/02-analytical-questions.md) (questions about numbers), [03 §5–§6](./deep-dives/03-knowledge-answers.md) (answers from documents) |
 | Operating it | [07-deployment-operations](./platform/07-deployment-operations.md) and [06-observability-evaluation](./platform/06-observability-evaluation.md) |
 
@@ -43,13 +43,13 @@ produce these documents.
 
 | Document | Purpose |
 |---|---|
-| [01 Sample pack](./usecases/01-sample-pack.md) | The conformance fixture: mock capabilities and the exact specification of scenarios T01–T24 |
+| [01 Sample pack](./usecases/01-sample-pack.md) | The conformance fixture: mock capabilities and the exact specification of scenarios T01–T25 |
 | [02 Collections intelligence](./usecases/02-collections-pack.md) | The first business use case: this repository's data platform as a governed assistant over Cube |
 | [03 Future packs](./usecases/03-future-packs.md) | HR, manufacturing and B2B2C described as packs, to show nothing in the platform is specific to one domain |
 
 ### Decisions — why
 
-[Twenty-four decision records](./decisions/README.md), each with context, decision, alternatives, consequences,
+[Twenty-five decision records](./decisions/README.md), each with context, decision, alternatives, consequences,
 security implications and the conditions under which to revisit it.
 
 ### Deep dives — is each step good enough?
@@ -67,6 +67,10 @@ best practice, who must be involved, and what changed in the design as a result.
 | [05 Actions that change something](./deep-dives/05-governed-actions.md) | Confirmation, approval, exactly-once execution, undo, from finding to action | The requester confirms what was understood before anyone approves it; approvers are chosen from the arguments, told, and must be present; a write that was sent and not answered is settled, never called failed; an undo needs no second approval; agents propose and cannot act (ADR-022, WP-5.5 – 5.8) |
 | [06 Guardrails and untrusted content](./deep-dives/06-guardrails-and-untrusted-content.md) | Text the platform did not write: where it enters, what a run that read it may still do, what reaches a screen, and how that is known to hold | The way out is computed from where a tool can connect, not declared; an agent that has read untrusted text sends nothing outside; taint is set by source trust and by what was actually returned, carried by conversations, and containable by a step with a closed output; every text of a result is checked — links must be ones the run was given; detectors are sensors with a watch-only mode; every pack is tested with a hostile model before release (ADR-023, WP-6.8 – 6.11) |
 | [07 Identity, policy and tenant isolation](./deep-dives/07-identity-policy-and-tenant-isolation.md) | Who a request is for, what they may do, who decides that, and what keeps tenants apart — the step every other step relies on | A role, a group and an attribute count only in the tenant whose organization granted them; machine callers are registered to one tenant; an account can be locked at once and a mover's running work loses the role they lost; platform-wide actions belong to an operator tenant, and a tenant's own administrators grant within a ceiling and, where it matters, with a second person; every decision's input is kept so a policy change is replayed before release; stronger separation and residency are a cell; a tenant is provisioned by a checked procedure and removed with a report; the separation is audited and attempted on the running system every day (ADR-024, WP-1.5, WP-7.6 – 7.8) |
+| [08 Knowing whether it is any good](./deep-dives/08-evaluation-and-observability.md) | After the answer: what is recorded, who reads it, what a gate can prove, what is promised in production, how a model change is handled | The use case's expert reviews a random sample of live answers inside the platform; failures have names; a judging model is validated before it decides anything; gates report their uncertainty and compare case by case; a quality objective per capability; content captured by reference; the outside store becomes an engineering workbench — Langfuse, Opik or MLflow (ADR-025, WP-7.9, WP-7.10) |
+
+Deep dive 08 is the first that is not a step of the request flow: it is about what happens to all the
+others once people use them.
 
 Every step of the request flow has now been reviewed this way — and then the set was read as a whole, by
 four independent readers: six requests followed from token to answer, every name checked against its one
@@ -87,10 +91,10 @@ earlier ones relied on; that reading found where they no longer agreed, and the 
 | [M4 Planning, orchestration, agents](./implementation/M4-planning-orchestration-agents.md) | 4.1 – 4.5 | Validated plans, a deterministic orchestrator, bounded agents, compound requests |
 | [M5 Durable workflows and approvals](./implementation/M5-durable-approvals.md) | 5.1 – 5.8 | Payload-bound approvals routed by argument, the requester's confirmation, Temporal, unknown outcomes settled, notifications and the approvals report, proposed actions, transaction tokens |
 | [M6 Knowledge, analytics, memory, guardrails](./implementation/M6-knowledge-memory-guardrails.md) | 6.1 – 6.11 | ACL-filtered retrieval with quote-verified answers; calibration and the source check; pushed documents with synchronised permissions; the semantic query service; retention; the guard pipeline and taint; what reaches the screen; outside hosts, bounded outputs and conversation taint; a detector that can be checked and a source owner's decisions; the containment check |
-| [M7 Observability, evaluation, operations](./implementation/M7-observability-evaluation-ops.md) | 7.1 – 7.8 | One trace per request; gates in CI; budgets; kill switch; feedback and review; the access report and policy replay; a tenant's life; the isolation check |
-| [M8 Domain-pack enablement](./implementation/M8-domain-packs.md) | 8.1 – 8.3 | Signed packs; all twenty-four scenarios; MCP adapter |
+| [M7 Observability, evaluation, operations](./implementation/M7-observability-evaluation-ops.md) | 7.1 – 7.10 | One trace per request; gates in CI; budgets; kill switch; feedback and review; answers reviewed by the use case's expert, judges validated, a quality objective; the access report and policy replay; a tenant's life; the isolation check |
+| [M8 Domain-pack enablement](./implementation/M8-domain-packs.md) | 8.1 – 8.3 | Signed packs; all twenty-five scenarios; MCP adapter |
 | [M9 Collections use case](./implementation/M9-collections-usecase.md) | 9.1 – 9.7 | Cube, API authorization, the pack, governed ingest, the portal |
-| [M10 Enterprise hardening](./implementation/M10-hardening.md) | 10.1 – 10.5 | Northbound MCP, Kubernetes, Langfuse, identity hardening, red team |
+| [M10 Enterprise hardening](./implementation/M10-hardening.md) | 10.1 – 10.5 | Northbound MCP, Kubernetes, the engineering workbench, identity hardening, red team |
 
 The specification's initial build scope is complete at M4 plus the two knowledge work packages; its definition
 of done is met at M8; M9 is the first business value.
@@ -158,8 +162,8 @@ of done is met at M8; M9 is the first business value.
 
 Open-source subsystems: Keycloak (identity), Open Policy Agent (authorization), LiteLLM (model gateway), Cube
 (semantic layer), Temporal (durable execution), LangGraph (agent loop), PostgreSQL with pgvector (state and
-knowledge), Valkey (rate limits), OpenTelemetry with Grafana's stack (telemetry), Langfuse (optional LLM
-engineering). Versions and licences are in [01 §5](./platform/01-architecture.md).
+knowledge), Valkey (rate limits), OpenTelemetry with Grafana's stack (telemetry), and optionally an engineering
+workbench for prompts and traces — Langfuse, Opik or MLflow. Versions and licences are in [01 §5](./platform/01-architecture.md).
 
 ---
 
@@ -216,6 +220,10 @@ tested step in a work package rather than assumed:
 | The starting values of this step — 30 s lock cache, 15 min sign-in age for administration, 72 h for a held change, 30 days of decision inputs, 20 concurrent workflows per tenant, 30 days before a purge — against real use | deep dive 07 §9; first deployment |
 | Whether the pinned Temporal offers task-queue fairness keyed by tenant, and under which option name | WP-5.2 |
 | With each owner of a system the assistant reads on a person's behalf: that its row and column rules key on the *level* the platform sends (derived from the pack's permissions), and that the same people hold the matching roles on any path that reaches the system directly | usecases/02 §3, §15; 02 §18 |
+| With each use case's owner: who its one or two experts are and that they have about an hour a week per capability; the first list of failure modes; and — after four weeks of use, not before — the quality objective | deep dive 08 §5–§6; WP-7.9, WP-7.10 |
+| With each tenant's security owner: whether what a model was shown may be kept by reference, for how many days, and who may read it | deep dive 08 §3.3; WP-7.1, WP-7.9 |
+| Which engineering workbench a deployment uses — the one it already runs, where there is one (Langfuse, Opik or MLflow) | deep dive 08 §3.2, §9; WP-10.3 |
+| The starting values of this step — 30 answers a week, 0.80 for a judge's two rates, 14 days of captured content, a ticket 60 days before a model retires — against real use; and counsel's reading of whether a use case falls under the EU Act's high-risk list | deep dive 08 §9; first deployment |
 | The timeout of the proxy or gateway in front of the API, against `AEP_SYNC_TIMEOUT_S`; and that every client follows a `202` for a read as it does for an approval | 02 §5.1; WP-3.3, WP-9.6 |
 | For each use case, the list of things only its people can supply before it goes live | usecases/02 §15 for collections |
 

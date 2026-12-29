@@ -174,9 +174,11 @@ What row security does not cover, and what stands in for it: `TRUNCATE` (no appl
 | 0007 | `0007_approvals.py` | §8 approvals, approval views, notifications, proposed actions | WP-5.1 |
 | 0008 | `0008_knowledge.py` | §10 knowledge; §11 `runtime.guard_findings` | WP-6.1 |
 | 0009 | `0009_preferences.py` | §11 `runtime.user_preferences` | WP-6.3 |
-| 0010 | `0010_evals.py` | §11 `evals.evaluation_runs` | WP-7.2 |
+| 0010 | `0010_evals.py` | §11 `evals.evaluation_runs`, `evals.evaluation_cases` | WP-7.2 |
 | 0011 | `0011_usage.py` | §11 `runtime.usage_daily` | WP-7.3 |
 | 0012 | `0012_understanding.py` | §11 `runtime.request_feedback`, `runtime.understanding_reviews`, `runtime.understanding_review_state` | WP-7.5 |
+| 0013 | `0013_quality.py` | §11 `runtime.answer_reviews`, `runtime.answer_review_verdicts`, `runtime.quality_review_state` | WP-7.9 |
+| 0014 | `0014_evaluators.py` | §11 `runtime.evaluator_results`, `evals.judge_validations` | WP-7.10 |
 
 The revision chain is linear and follows this numbering. Work packages that carry a migration therefore merge
 in this order; one developed in parallel rebases its revision onto the latest before merging.
@@ -395,7 +397,8 @@ create table control.domain_pack_releases (
 create table control.registry_item_versions (
     kind            text not null
                     check (kind in ('capability','tool','agent','workflow','intent','entity_type',
-                                    'knowledge_source','semantic_model','evaluation_suite','mcp_server')),
+                                    'knowledge_source','semantic_model','evaluation_suite','evaluator',
+                                    'mcp_server')),
     item_id         text not null,
     version         text not null,                         -- semver
     release_id      text not null references control.domain_pack_releases (release_id),
@@ -483,6 +486,8 @@ create table control.model_profiles (
     allowed_residencies     text[] not null default '{any}',
     default_params  jsonb not null default '{}',           -- temperature, max_tokens, timeout_s
     fallback_profile text references control.model_profiles (name),
+    provider_model  text,                                  -- the provider's id of the exact model the gateway is pinned to (02 §15)
+    retires_on      date,                                  -- the provider's published retirement date; null when none is known
     version         int  not null default 1,
     status          text not null default 'active' check (status in ('active', 'disabled')),
     updated_at      timestamptz not null default now()
@@ -616,6 +621,9 @@ create table runtime.model_calls (
     latency_ms      int not null,
     status          text not null check (status in ('ok', 'error')),
     error_code      text,
+    content_ref     text,                                  -- object key of the captured exchange; set only under
+                                                           -- content_capture: reference (02 §15); nulled when the object is deleted
+    content_expires_at timestamptz,
     created_at      timestamptz not null default now()
 );
 create index model_calls_tenant_time on runtime.model_calls (tenant_id, created_at desc);
@@ -794,6 +802,13 @@ create table runtime.task_outputs (
     size_bytes      int  not null,
     classification  text not null default 'internal'
                     check (classification in ('public','internal','confidential','restricted')),
+    request_id      text,                                  -- the request the output was produced for; set by
+                                                           -- the invoker on every call, so an output of a
+                                                           -- request served directly (no run, no task) can
+                                                           -- be found. Indexed with tenant_id
+    evidence        jsonb,                                 -- what an executor returned beside its output and
+                                                           -- no caller is given: a retrieval answer's trace
+                                                           -- (02-contracts §14.3). Read only by the request record
     tainted         boolean not null default false,        -- derived from untrusted content
     contained       boolean not null default false,        -- a bounded output of a step that read untrusted
                                                            -- content, or the output of a step that was
@@ -1203,7 +1218,12 @@ create table evals.evaluation_runs (
     metrics         jsonb not null,                        -- {metric: value}
     gates           jsonb not null,                        -- [{metric, op, threshold, actual, passed}]
     passed          boolean not null,
-    baseline_run_id text references evals.evaluation_runs (run_id),
+    baseline_run_id text references evals.evaluation_runs (run_id),   -- the run this one was compared with
+    baseline_approved_at timestamptz,                      -- set by `aep eval approve-baseline`: from then on this
+    baseline_approved_by text,                             -- run is what `--baseline latest-approved` selects for
+    baseline_counts jsonb,                                 -- its suite and mode. by: the actor's name; counts:
+                                                           -- {"removed": n, "turned_to_fail": n} against the
+                                                           -- baseline it replaced
     case_count      int not null,
     report_uri      text,
     started_at      timestamptz not null,
@@ -1211,6 +1231,47 @@ create table evals.evaluation_runs (
 );
 create index evaluation_runs_suite on evals.evaluation_runs (suite_id, finished_at desc);
 create index evaluation_runs_release on evals.evaluation_runs (release_id) where release_id is not null;
+create index evaluation_runs_baseline on evals.evaluation_runs (suite_id, mode, baseline_approved_at desc)
+    where baseline_approved_at is not null;
+
+-- One row per case and trial of a run (06 §6.3). It is what a baseline comparison is made from.
+-- No input or output text: a case is named by its id in the dataset.
+create table evals.evaluation_cases (
+    run_id      text not null references evals.evaluation_runs (run_id) on delete cascade,
+    case_id     text not null,                             -- the dataset line's `id`, else the first 12 hex digits
+                                                           -- of the sha256 of its canonical JSON
+    trial       smallint not null default 1,
+    passed      boolean not null,
+    outcome     text,                                      -- by suite type: 'ok', 'declined', 'wrong_result', 'not_retrieved', …
+    critical    boolean not null default false,
+    details     jsonb not null default '{}',               -- per-case metric values and attribution; never content
+    primary key (run_id, case_id, trial)
+);
+
+-- A judge measured against an expert's labels (06 §6.8). The key a judge is valid for is its version, its
+-- prompt version and the provider model that served it.
+create table evals.judge_validations (
+    validation_id     text primary key,                    -- jv_<ulid>
+    evaluator_id      text not null,
+    evaluator_version text not null,
+    prompt_id         text not null,
+    prompt_version    text not null,
+    profile           text not null,
+    provider_model    text not null,
+    mode              text not null check (mode in ('mock', 'live')),   -- a mock row validates only in dev and test
+    n_pass            int  not null,                       -- held-out cases the expert passed
+    n_fail            int  not null,
+    tpr               numeric(5,4),                        -- share of the expert's passes the judge passed
+    tnr               numeric(5,4),                        -- share of the expert's fails the judge failed
+    min_tpr           numeric(5,4) not null,
+    min_tnr           numeric(5,4) not null,
+    passed            boolean not null,                    -- false also when there were fewer than 30 of either label
+    dataset_hash      text not null,
+    git_sha           text not null,
+    created_at        timestamptz not null default now()
+);
+create index judge_validations_latest on evals.judge_validations
+    (evaluator_id, evaluator_version, prompt_version, provider_model, created_at desc);
 ```
 
 ```sql
@@ -1288,10 +1349,84 @@ create table runtime.guard_findings (
 );
 create index guard_findings_recent on runtime.guard_findings (tenant_id, created_at desc);
 create index guard_findings_source on runtime.guard_findings (tenant_id, source, created_at desc);
+
+-- Answers chosen for an expert's review (02-contracts §5.11). One row per request and capability — a
+-- compound or planned request has a capability per top-level task. No text is stored: the reviewer reads
+-- the request record, which expires with the rows it is assembled from.
+create table runtime.answer_reviews (
+    review_id         text primary key,                    -- arv_<ulid>
+    tenant_id         text not null,
+    request_id        text not null references runtime.requests (request_id) on delete cascade,
+    capability_id     text not null,
+    pack_id           text not null,
+    stratum           text not null check (stratum in ('random', 'flagged')),
+    reasons           text[] not null default '{}',        -- feedback_down, evaluator_failed, statements_removed,
+                                                           -- write_rejected, reasked
+    required_permissions text[] not null default '{}',     -- of every capability the request ran, at the
+                                                           -- versions it ran
+    used_tools        boolean not null default false,      -- the request executed a tool: review then needs
+                                                           -- the pack's quality.reviewPermission
+    reviews_needed    smallint not null default 1 check (reviews_needed in (1, 2)),
+    status            text not null default 'open' check (status in ('open', 'reviewed', 'dismissed', 'expired')),
+    dismiss_reason    text,                                -- 'over_cap', or 'reviewer'
+    iso_week          text not null,                       -- of the request's creation, UTC: '2027-W03'
+    created_at        timestamptz not null default now(),
+    expires_at        timestamptz not null,
+    unique (tenant_id, request_id, capability_id)
+);
+create index answer_reviews_queue on runtime.answer_reviews (tenant_id, status, stratum, created_at);
+create index answer_reviews_week on runtime.answer_reviews (tenant_id, capability_id, iso_week);
+
+-- One row per reviewer per item, created at the reviewer's first read.
+create table runtime.answer_review_verdicts (
+    review_id       text not null references runtime.answer_reviews (review_id) on delete cascade,
+    tenant_id       text not null,
+    reviewer_id     text not null,
+    first_read_at   timestamptz not null,
+    verdict         text check (verdict in ('pass', 'fail', 'unsure')),    -- null until given
+    failure_mode    text,                                  -- an id from the pack's quality.failureModes, or 'other'
+    modes_version   text,                                  -- the pack version whose list the mode came from
+    note            text check (char_length(note) <= 500), -- the reviewer's words; redacted before insert
+    expected        text check (char_length(expected) <= 2000),   -- what the right answer would have been; redacted
+    decided_at      timestamptz,
+    primary key (review_id, reviewer_id),
+    check (verdict is distinct from 'fail' or failure_mode is not null),
+    check (failure_mode is distinct from 'other' or note is not null)
+);
+
+-- The sampler's memory: this week's rate per capability and how far it has read.
+create table runtime.quality_review_state (
+    tenant_id         text not null,
+    capability_id     text not null,
+    rate              real not null check (rate >= 0 and rate <= 1),
+    rate_set_at       timestamptz not null,
+    target_used       int  not null,                       -- the review_target_per_week the rate was computed
+                                                           -- with; a different setting recomputes at once
+    collected_through timestamptz not null,
+    primary key (tenant_id, capability_id)
+);
+
+-- What a judge said about a live request (06 §6.8). No explanation text is kept.
+create table runtime.evaluator_results (
+    result_id         text primary key,                    -- evl_<ulid>
+    tenant_id         text not null,
+    request_id        text not null references runtime.requests (request_id) on delete cascade,
+    evaluator_id      text not null,
+    evaluator_version text not null,
+    prompt_version    text not null,
+    provider_model    text,
+    result            text not null check (result in ('pass', 'fail', 'unknown')),
+    validated         boolean not null,                    -- whether the judge was validated when it ran
+    cost_usd          numeric(14,6),
+    created_at        timestamptz not null default now(),
+    unique (tenant_id, request_id, evaluator_id)
+);
+create index evaluator_results_recent on runtime.evaluator_results (tenant_id, evaluator_id, created_at desc);
 ```
 
 `user_preferences`, `outbox`, `usage_daily`, `request_feedback`, `understanding_reviews`,
-`understanding_review_state`, `guard_findings`: §2.1 RLS pattern. `evals.evaluation_runs` is platform-level, no RLS; evaluation suite *definitions* live in `control.registry_item_versions` with `kind = 'evaluation_suite'`.
+`understanding_review_state`, `guard_findings`, `answer_reviews`, `answer_review_verdicts`,
+`quality_review_state`, `evaluator_results`: §2.1 RLS pattern. `evals.evaluation_runs`, `evals.evaluation_cases` and `evals.judge_validations` are platform-level, no RLS; evaluation suite *definitions* live in `control.registry_item_versions` with `kind = 'evaluation_suite'`.
 
 ---
 
@@ -1374,10 +1509,14 @@ Enforced by the worker's daily `retention_sweep` job (role `aep_ops`), configura
 | `runtime.guard_findings` | 90 days (`AEP_GUARD_FINDING_RETENTION_DAYS`) | Delete. A subject erasure nulls `excerpt` and `subject_id` on that subject's rows at once |
 | `runtime.request_feedback` | 90 days | Null out `comment` (user text); keep the rating and reason for metrics |
 | `runtime.understanding_reviews` | 180 days after `last_seen_at` | Delete. Holds no message text; an item whose sample request has expired shows no text. |
+| `runtime.answer_reviews`, `runtime.answer_review_verdicts` | 400 days; `note` and `expected` 180 days | Null out the reviewer's `note` and `expected` first; then delete. An item holds no request text. The sweep also marks `open` items past `expires_at` as `expired` |
+| `runtime.evaluator_results` | 400 days | Delete |
+| Captured model exchanges (`model_calls.content_ref`) | `retention.captured_content_days`, 14 by default, at most 30 | Delete the object, null `content_ref` and `content_expires_at`. A subject erasure deletes that subject's captured exchanges at once |
+| `runtime.quality_review_state` | Until the tenant is removed | — |
 
 A tenant's removal is a different procedure from retention, and overrides the periods above for that tenant: 04 §5.2 and 02 §21.6 — export, a grace period, two operators, a purge of every table in `TENANT_DATA_MAP` as the role `aep_purge`, and a report of what the platform could not delete.
 
-User deletion request (`DELETE /v1/conversations/{id}` or a full subject erasure): conversations, messages, preferences, the subject record and the subject's feedback rows are deleted immediately, stored policy inputs of the subject are set to null, and review items whose sample request belonged to the subject lose their sample (the text can no longer be shown); audit events keep the pseudonymous `subject_id` and are not erased (legal-obligation basis), which is why audit `details` must never contain message content.
+User deletion request (`DELETE /v1/conversations/{id}` or a full subject erasure): conversations, messages, preferences, the subject record and the subject's feedback rows are deleted immediately, stored policy inputs of the subject are set to null, and review items whose sample request belonged to the subject lose their sample (the text can no longer be shown). A full subject erasure also sets `input_text` and `result` to null on the subject's requests, deletes their task outputs and captured exchanges, marks that subject's open answer-review items `expired` — nobody is offered them again — and sets `note` and `expected` to null on the verdicts already given on that subject's items, since a reviewer's words may repeat the asker's; audit events keep the pseudonymous `subject_id` and are not erased (legal-obligation basis), which is why audit `details` must never contain message content.
 
 Production hardening, out of scope for the first release: monthly range partitioning of `audit.audit_events`, `runtime.messages`, `runtime.tool_executions` and `runtime.model_calls` so retention becomes `DROP PARTITION`.
 

@@ -253,8 +253,9 @@ later without untangling it first.
 | Semantic query service | Build `aep.semantic` + the `semantic` tool adapter | Turns a model's typed query into a governed one: members checked, values matched against the caller's own data, dates resolved, differences computed, verified queries offered and marked, what ran stated in words | none (per-caller caches in process) | 02 §11.6, 05 §9.1, 08 §8.6; [deep dive 02](../deep-dives/02-analytical-questions.md) |
 | Response generator | Build `aep.response` | Template rendering first, grounded model summary only when needed | — | 05 §13 |
 | Audit | Build `aep.observability.audit` | Append-only, hash-chained events | `audit.audit_events` | 03 §9 |
-| Telemetry | Adopt — **OpenTelemetry**, **Grafana LGTM**; optional **Langfuse** | Traces, metrics, logs; LLM-specific trace analysis and datasets | own stores | 06 |
-| Evaluation | Build `aep.evaluation` | Suites, runners, gates, baselines | `evals.*` | 06 §6 |
+| Telemetry | Adopt — **OpenTelemetry**, **Grafana LGTM**; optionally an engineering workbench — **Langfuse**, **Opik** or **MLflow** | Traces, metrics, logs; at the workbench, prompt and trace work in development and staging | own stores | 06 |
+| Evaluation | Build `aep.evaluation` | Suites, runners, gates with their uncertainty, baselines compared case by case, judges and their validation | `evals.*` | 06 §6 |
+| Quality in production | Build `aep.quality` | The request record; the expert's review of sampled and flagged answers; validated judges on live traffic; the quality figure, its objective and its evidence | `runtime.answer_reviews`, `runtime.evaluator_results` | 06 §6.7, §6.8, §8.4 |
 | Cache / limits | Adopt — **Valkey** | Rate limits, short-lived caches. Nothing correctness-critical. | volatile | 07 §2 |
 
 ---
@@ -281,7 +282,7 @@ not exist, use the newest patch of the same minor line and record the change in 
 | Cache | Valkey | 9.2.1 — `valkey/valkey:9.2.1-alpine3.24` | BSD-3 | GitHub releases, Docker Hub tags |
 | Telemetry SDK | OpenTelemetry Python | `opentelemetry-sdk` 1.46.1 with contrib 0.67b1 | Apache-2.0 | PyPI |
 | Telemetry backend (local) | Grafana `otel-lgtm` | 0.42.0 — `grafana/otel-lgtm:0.42.0` | AGPL-3.0 (components) | GitHub releases |
-| LLM engineering (optional) | Langfuse | 4.x — `docker.langfuse.com/langfuse/langfuse:4` | MIT (core) | GitHub releases |
+| Engineering workbench (optional; one of three, 06 §5.2) | Langfuse | 4.x — `docker.langfuse.com/langfuse/langfuse:4` | MIT (core) | GitHub releases |
 | Tool protocol | Model Context Protocol | Specification 2026-07-28; `mcp` Python SDK 2.3.0 | MIT | modelcontextprotocol.io, PyPI |
 | Data pipelines | Airflow, dbt | as in the repository today | Apache-2.0 | repository |
 | Secrets (production) | External Secrets Operator + OpenBao | OpenBao 2.7.3 | MPL-2.0 | GitHub releases |
@@ -303,7 +304,7 @@ accident is an expensive mistake to find late.
 | PostgreSQL full-text search | No BM25: `ts_rank_cd` ranks by proximity and frequency with no notion of how rare a term is. The BM25 extensions either need PostgreSQL 17 or later (`pg_textsearch`, PostgreSQL licence, and its statistics ignore row-level security) or are AGPL (ParadeDB). | The index and the query both use the built-in `english` configuration (stemming, stop-words), titles and headings are weighted, and the keyword branch contributes only a rank to the fusion. BM25 is a revisit item for the next PostgreSQL upgrade (ADR-020). |
 | Open-source enterprise assistants (Onyx, RAGFlow) — considered, not used | Onyx's Community Edition treats connector documents as public to every user; synchronising permissions from the source is a paid feature. RAGFlow documents no per-user document permissions. | Permission-aware retrieval is built on the platform's own identity, policy and audit; both projects remain useful references for parsing and chunking. |
 | Keycloak | Token-exchange delegation (the `act` claim) is a preview feature; resource indicators, client-id metadata documents and cross-domain identity assertion are experimental | The baseline does not depend on any preview or experimental Keycloak feature. Delegation is carried by platform-issued transaction tokens (02 §18). Keycloak token exchange is an optional connector mode for later (WP-10.4). |
-| Langfuse | Project-level role-based access, audit logs, retention policies | Langfuse is optional and is an engineering tool, not the system of record. Audit and retention are the platform's own. |
+| Langfuse | Project-level role-based access, audit logs, retention policies | The workbench is optional, is used in development and staging, and is not the system of record: review of production answers, audit and retention are the platform's own (06 §5.2, §6.7). Opik's self-hosted edition has no user management; MLflow has no built-in single sign-on and its workspaces are not an isolation boundary |
 
 ### 5.2 Supply chain
 
@@ -454,7 +455,7 @@ Compose profiles keep the default start fast and make every heavy subsystem opt-
 | `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api` | `make aep-up` |
 | `durable` | `temporal`, `aep-worker` | `make aep-durable-up` |
 | `pipeline` | `airflow` — existing | `make pipeline-up` |
-| `llmops` | Langfuse and its stores | `make llmops-up` |
+| `llmops` | The engineering workbench (Langfuse) and its stores | `make llmops-up` |
 
 The whole platform runs with **no paid credentials**: model profiles route to `mock-llm`, a small
 OpenAI-compatible stub in this repository that answers from scripted fixtures, and embeddings are a

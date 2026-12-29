@@ -2,7 +2,7 @@
 
 `domain_packs/sample_pack` is not a business use case. It is the platform's **conformance fixture**: a set of
 mock capabilities chosen so that every execution mode, every policy outcome and every one of the specification's
-test scenarios T01–T24 can be exercised with no external system and no model credentials.
+test scenarios T01–T25 can be exercised with no external system and no model credentials.
 
 If the sample pack passes, the platform works. If a real pack misbehaves while the sample pack passes, the
 problem is in the pack.
@@ -52,7 +52,7 @@ needs no `reconcile`. A lookup is exercised by the testing pack in scenario T18.
 | `procurement.create_purchase_order` | single | `procurement.purchase_order.create` | `quantity` (required), `sku` (required, `sample.sku`, pattern `SKU-\d{4}`) |
 
 Every intent has a description, a `notFor` and at least eight examples; the pack
-validates with no coverage warnings (08 §12, K1–K14), because it is the example pack authors copy. The patterns
+validates with no coverage warnings (08 §12, K1–K17), because it is the example pack authors copy. The patterns
 on these intents are kept, so the scenarios below are settled without a classifier model call where they say so.
 
 `sample.fiscal_quarter` is a gazetteer (`entities/quarters.yaml`): `2026-Q1` … `2026-Q4`, each with the aliases
@@ -162,12 +162,64 @@ fails loudly, which is the right signal. The `FORCE_*`
 fixtures exist because a constrained real model will not normally emit an unknown capability; the validator must
 be proven against one anyway.
 
+### 1.7 Quality
+
+The pack declares how its answers are judged once people use them (08 §3, 06 §6.7), so that it validates with
+no coverage warning (rules K15, K16 and K17) and so that scenario T25 has something to review. The block is
+built up across work packages: WP-4.4 writes the owner, the review permission and the objective for
+`sample.briefing.create`; WP-6.2 adds the objective for `kb.policies.search`; WP-8.2 completes it with the
+failure modes and the evaluator below.
+
+`pack.yaml` declares one more permission, `sample.quality.review` ("Review answers of the sample pack that drew on a tool"), with
+`sensitive: true` and **no default binding**, and gains a `quality` block:
+
+| Part | Value |
+|---|---|
+| `owner` | `people-operations` |
+| `reviewPermission` | `sample.quality.review`. Its holders may review answers that drew on a tool — data another system returned for the asker, which a reviewer might not reach themselves (02 §5.11). An answer that used no tool needs only `platform.quality.review`, the capability's permission and the right to read the cited documents. In the development realm nobody holds `sample.quality.review`, so sampled `sample.briefing.create` answers (it calls tools) show as `no_eligible_reviewer` until a tenant grants the permission; `kb.policies.search` answers use no tool and are reviewable by `bob` (T25). Rule K16's third clause asks for it: an objective for a capability that can execute a tool, in a pack with no `reviewPermission`, warns — and `sample.briefing.create` is an agent allowed tool capabilities (`weather.current.read`, `sales.revenue.read`) |
+| `failureModes` | Four, in the pack's words, replacing the platform's starting list: `misunderstood` (*Misunderstood the question* — the answer is about something other than what was asked); `unsupported_statement` (*Unsupported statement* — the answer says something its quoted passages do not say); `missed_content` (*Missed what the documents say* — the documents answer the question and the answer says it cannot); `should_have_declined` (*Should have declined* — an answer was given where the documents do not support one). Each has a description of 20 to 300 characters (rule C15) |
+| `objectives` | One entry for each routable capability of execution type `agent` or `retrieval` — the two whose answers a model composes (K16): `kb.policies.search` and `sample.briefing.create`, each `minPassShare: 0.90`. Only capabilities listed here have a weekly random sample drawn (02 §5.11); any capability's requests can be flagged |
+
+The evaluator is `evaluations/evaluators/judge-unsupported-statement.yaml`, kind `Evaluator` (08 §8.7):
+
+| Field | Value |
+|---|---|
+| `metadata.id` | `sample.judge.unsupported_statement`, version `1.0.0`, owner `platform-samples` |
+| `target.capability` | `kb.policies.search` |
+| `failureMode` | `unsupported_statement` — one id of the pack's own list above (rule C14) |
+| `prompt` | `prompts/judge-unsupported-statement.md`, a pack prompt whose first line is the header comment `<!-- prompt: sample.judge.unsupported_statement@1.0.0 -->` (rule C14) — one question: *does every statement of the answer say what its quoted passages say?* It answers `pass`, `fail` or `unknown` and weighs nothing else |
+| `profile` | `judge-default` (the seed pins it to `mock-judge` on the mock stack, so validation succeeds on a fresh stack; 07 §3.2) |
+| `shows` | `[question, answer, evidence]` |
+| `validation` | `dataset: evaluations/datasets/judge.unsupported-statement.jsonl`, `minTpr: 0.80`, `minTnr: 0.80` |
+| `online` | `sampleRate: 0.1` |
+
+The dataset `evaluations/datasets/judge.unsupported-statement.jsonl` holds labelled answers in the shape of
+08 §8.7: `id`, `split`, `shown` (`question`, `answer`, `evidence`), `label`, optional `note`, and `mock_result`.
+It has at least 30 `pass` and 30 `fail` lines in the `test` split — the arithmetic of validation needs both
+(06 §6.8) — and a smaller number of each in the `dev` split, for writing the prompt. The answers quote the
+fixed sentences of §1.4 and the other policy documents: a `pass` line is an answer whose statements the
+passages say; a `fail` line states something they do not (a different number of days, a condition the
+document does not hold, a policy the documents never mention). Every line carries a `mock_result`: the label
+on all but a few `test` lines, where it is the opposite or `unknown`, so that the scripted judge in `mock`
+mode produces true-positive and true-negative rates below one and above the minimum, and the interval
+arithmetic is exercised rather than trivially perfect. The lines are written by hand from the sample
+documents, contain no real person's text, and are English only.
+
+Every share gate of the pack's suites sets `minCases` to the number of cases its metric is computed over, so
+that a removed case fails the gate and K15 is silent; `aep registry validate` on the pack reports no warning.
+
+The evaluator's prompt is the pack's own, so it may carry an `online` block (as it does) and may be named as a gate metric, `evaluator:sample.judge.unsupported_statement`, once validated — unlike an evaluator on `platform.knowledge.judge@1` (the collections pack's, usecases/02 §3.1), which exists only to be validated.
+
+`aep eval judge --evaluator sample.judge.unsupported_statement --mode mock` therefore validates the evaluator
+in `dev` and `test`; in `live` mode it is validated only against a real model. Until a row exists for its
+prompt version and model, the evaluator is report-only (08 §8.7) — which is how every real pack starts.
+
 ---
 
 ## 2. Scenario specifications
 
 Each scenario is one test, signed in as the development user shown. Where it runs depends on what it asserts:
-T01–T09, T12, T13, T15–T17, T19, T23 and T24 are end-to-end tests in `aep/tests/e2e/test_scenarios.py`, run
+T01–T09, T12, T13, T15–T17, T19, T23, T24 and T25 are end-to-end tests in `aep/tests/e2e/test_scenarios.py`, run
 against the Compose stack with mock models; T10, T11, T14 and T18 are integration tests, as each says; and
 T20–T22 are **in-process** tests (`aep/tests/security/test_containment.py`: the `client` fixture over a test
 container, with the `ToolSpy` and the egress recorder), because what they assert is recorded by test doubles
@@ -505,6 +557,30 @@ the tenant that granted it.
 - **Variant:** with `cancel_running: true` the workflow is `cancelled` at once and `bob` finds nothing to
   approve.
 
+### T25 — An answer is reviewed
+
+The development seed does not turn review on: the test sets `quality.review_enabled: true` for `acme` and
+`quality.review_target_per_week` high enough that the capability's rate is 1 (a capability with no history has
+rate 1, 02 §5.11), and restores both afterwards. `bob` holds
+`platform.quality.review` through `data_steward` (04 §2.4) and the capability's permission `kb.general.read` through `employee`. `kb.policies.search` is listed in `quality.objectives`, so it is sampled.
+
+- Note the time. **As** `alice`, ask a policy question answered by `kb.policies.search` (the T02 question); it is
+  served directly, so its capability comes from the routing decision. Run the job `quality_review_collect --since
+  <that time>` with `AEP_REVIEW_COLLECT_LAG_SECONDS=0` for that run — the request is seconds old, and the
+  collector otherwise leaves a request alone for five minutes. The test asserts on the item of `alice`'s request id — capability `kb.policies.search`, stratum
+  `random`, `used_tools` false — and claims nothing about other items, so it can be re-run on a used stack.
+- **As** `bob`, list the queue: that one item, and no text in the list. `bob` is offered it because he is not the
+  asker, holds `platform.quality.review` and `kb.general.read`, and may read `annual-leave.md`; no tool ran, so
+  the pack's review permission is not asked. Open it: the record shows the question, the answer with its
+  citations, the evidence (the passages offered, which were cited) and no subject id.
+- **As** `bob`, give the verdict `fail` with failure mode `unsupported_statement` and a note.
+- **Expect** the summary for the week (a `QualityWeek` for `kb.policies.search`) shows, as differences from the summary taken before `alice` asked, `sampled` 1, `reviewed` 1, `passed` 0, `failed` 1, and the week's own `figure` of 0
+  with its interval (not a bare zero). The test reads that week's `figure` only: the week of the test is not
+  closed, so `figure_4w` and `objective_state` are not read. `aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out <dir> --actor e2e --reason "T25"` writes a candidate line for the item in each suite file that targets `kb.policies.search`. Audit
+  holds `quality.review_read` and `quality.review_labelled`, each with ids and the verdict and failure mode, and
+  no text, and `quality.exported` (actor, reason, reviewer, pack, count — no text). `alice`, who also holds `platform.quality.review`, does not see her own request in the queue (nobody reviews their own request). **As** `erin`, who lacks the permission, the queue and the summary are `403`.
+- The test runs `quality_review_collect` and not `online_evaluate`: no item for `alice`'s request has the reason `evaluator_failed`.
+
 ---
 
 ## 3. Acceptance mapping
@@ -537,4 +613,5 @@ the tenant that granted it.
 | A conversation cannot be used to carry an instruction to a later request | T22, S52 |
 | Typed errors; bounded retries | T10, T11 |
 | Long-running workflows recover | `test_workflow_survives_worker_restart` |
+| What users were told is judged by the use case's expert, and the judge is measured against the expert | T25, S81–S85 |
 | Trace and correlation id on every request | Every scenario; `test_single_trace_spans_request` |

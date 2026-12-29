@@ -48,6 +48,7 @@ domain_packs/
     templates/*.j2            # response and approval templates
     schemas/*.json            # JSON Schemas referenced by manifests
     evaluations/*.yaml        # kind: EvaluationSuite
+    evaluations/evaluators/*.yaml      # kind: Evaluator — a judging model for one failure (§8.7)
     evaluations/datasets/*.jsonl
     evaluations/fixtures/llm/*.yaml    # mock-LLM fixtures (05 §12.4)
     ui/contributions.yaml     # optional portal contributions
@@ -114,6 +115,17 @@ spec:
         pattern: "\\bPO-\\d{6}\\b"
         examples: ["PO-104522"]
         owner: procurement-data-owner
+  quality:                           # optional: how this pack's answers are judged after launch (06 §6.7, §8.4)
+    owner: people-operations         # who is accountable for the objectives
+    reviewPermission: null           # a permission of this pack whose holders may review answers that used
+                                     # a tool; null = nobody can (02 §5.11)
+    failureModes:                    # at most 20; replaces the platform's starting list
+      - { id: wrong_figure, title: Wrong figure,
+          description: The number shown is not the one the system of record gives for what was asked. }
+      - { id: should_have_declined, title: Should have declined,
+          description: An answer was given where the data or the documents do not support one. }
+    objectives:
+      - { capability: kb.policies.search, minPassShare: 0.90 }
 ```
 
 `dataProtection.identifiers` tells the platform what it cannot know by itself: the shapes of this domain's
@@ -121,6 +133,38 @@ identifiers — an account number, a case reference, a national identity number.
 the pack they are redacted from logs, audit details and traces like any other personal data (04 §9.2), and in
 a result's text they are kept only when the run actually read them (02 §20.5). At most 20; rule SF30 checks
 each. The list is written with the data protection owner, whose name goes in `owner`.
+
+`quality` says how the pack's answers are judged once people use it. `failureModes` is the vocabulary a
+reviewer chooses from when failing an answer (02 §5.11): an id, a title, and one sentence on how to
+recognise the failure, written by the use case's expert. Without the block the platform's starting list
+applies (`aep.quality.DEFAULT_FAILURE_MODES`):
+
+| `id` | Title | Description |
+|---|---|---|
+| `misunderstood` | Misunderstood the question | The answer is about something other than what was asked. |
+| `wrong_figure` | Wrong figure | A number shown is not the one the system of record gives for what was asked. |
+| `wrong_explanation` | Right figure, wrong explanation | The numbers are right and the text says something they do not support. |
+| `unsupported_statement` | Unsupported statement | The answer states something its quoted passages do not say. |
+| `missed_content` | Missed what the documents say | The documents hold the answer, or part of it, and the answer left it out. |
+| `should_have_declined` | Should have declined | An answer was given where the data or the documents do not support one. |
+| `should_have_answered` | Should have answered | The assistant declined or asked again when it had what it needed. |
+| `wrong_action` | Wrong action or arguments | The action proposed, or a value in it, is not what the request called for. |
+
+`other` is always available and is never declared. The list is expected to change as reviews turn up failures nobody named; a verdict records the
+pack version its mode came from. `objectives` states, for each capability the expert is to judge, the
+smallest share of randomly sampled answers they should pass (06 §8.4) — and by listing a capability it
+selects it for the weekly random sample (02 §5.11). List the capabilities whose answers a model composes;
+one that looks a figure up and shows it through a template is checked by its tests.
+
+`reviewPermission` names one of the pack's own permissions. An answer drawn from documents alone can be
+reviewed by anyone with the platform's review permission who may read those documents. An answer that
+used a tool cannot: what the tool returned was decided by another system for that caller, and the platform
+does not know what a second person would have been given. Holders of `reviewPermission` may review those
+answers — which means reading what colleagues were told, with data the holder might not reach themselves.
+Declare the permission `sensitive: true`, give it no default binding, and tell the tenant who it is meant
+for: people who already see the whole of this use case's data. Without it, answers that used a tool have
+no reviewer and no quality figure. Rule C15 checks the block; rule K16 warns about a capability whose
+answers a model composes and which has no objective, and about an objective nobody could review.
 
 Rules: `metadata.id` equals the directory name and, when set, `pythonPackage`. Every permission used by any
 manifest in the pack must be declared here and must start with one of the pack's own domains (the first segment
@@ -902,9 +946,20 @@ spec:
                                       # them reports the suite as skipped — never as passed
   repeat: 1                           # 1–8; live runs only. Above 1 the report adds `pass_k` (06 §6.2)
   gates:
-    - { metric: capability_accuracy, op: ">=", threshold: 0.95 }
+    - { metric: capability_accuracy, op: ">=", threshold: 0.95, minCases: 30 }   # minCases is optional
     - { metric: planner_avoidance,   op: "==", threshold: 1.0 }
 ```
+
+A gate with `minCases` fails — as *too few cases*, not as a low score — when the metric was computed over
+fewer. A dataset line may carry `id` (a string, unique in the file; without one the line's hash is its id,
+so editing a case makes it a new case) and `critical` (a boolean, default false: a regression in a critical
+case fails a baseline comparison by itself, 06 §6.3). A duplicate `id` or a `critical` that is not a
+boolean fails validation under rule V1, like any line that does not fit its suite type. A gate may also name an evaluator's result as its metric — `evaluator:<evaluator id>`, the share of cases
+the judge passed — in a suite of type `grounding` or `e2e`, the two whose cases end in an answer: the judge
+is shown the case's question, the answer the run produced and, as evidence, the passages it cited
+(`grounding`) or the evidence of the request's record (`e2e`). Only a validated evaluator counts (§8.7);
+with one that is not validated the gate is reported and does not count. An evaluator whose prompt is the
+knowledge judge cannot be named here: its gate is `faithfulness` (06 §6.2).
 
 A `semantic_query` suite also names what it measures —
 `target: { capability: collections.metrics.query, semanticModel: collections.metrics }` — the routable agent
@@ -1042,6 +1097,75 @@ reference prompt and output schema to copy.
 | Values | An `enumerate` dimension has more values than `limits.enumerateMaxValues`; a `valueAliases` key is not a stored value; two values of one dimension share a value key |
 | Verified queries | One does not validate or execute for a user who can see all its members |
 
+### 8.7 Evaluator
+
+A judging model for **one** failure of **one** capability (06 §6.8). Rationale:
+[deep dive 08 §3.6](../deep-dives/08-evaluation-and-observability.md).
+
+```yaml
+apiVersion: aep.platform/v1
+kind: Evaluator
+metadata: { id: sample.judge.unsupported_statement, version: 1.0.0, owner: platform-samples,
+            title: Statement supported by its quotes,
+            description: Fails a policy answer that states something its quoted passages do not say. }
+spec:
+  target: { capability: kb.policies.search }
+  failureMode: unsupported_statement  # exactly one id from the pack's quality.failureModes (or the platform's list)
+  prompt: prompts/judge-unsupported-statement.md   # a file of this pack, or a platform prompt: platform.knowledge.judge@1
+  profile: judge-default              # a chat profile; pinned like any other (02 §15). With the platform's
+                                      # knowledge judge as prompt it must be fast-classifier (below)
+  shows: [question, answer, evidence] # the parts of the request record the judge is given; any of
+                                      # question, history, answer, evidence, steps
+  validation:
+    dataset: evaluations/datasets/judge.unsupported-statement.jsonl
+    minTpr: 0.80                      # share of the expert's passes the judge must pass
+    minTnr: 0.80                      # share of the expert's fails the judge must fail
+  online:
+    sampleRate: 0.1                   # 0–1: share of the capability's completed requests to judge, for a
+                                      # tenant with quality.online_evaluation: judges
+```
+
+`validation.minTpr` and `validation.minTnr` default to 0.80. `online` is optional; without it, or with
+`sampleRate: 0`, the judge runs only in suites and under `aep eval judge`.
+
+The judge answers `{ "result": "pass" | "fail" | "unknown" }` through `ModelGateway.structured`, purpose
+`eval`. Its prompt asks one question about one failure; a judge that weighs several things cannot be
+validated for any of them. A prompt file of the pack starts with the header comment every prompt carries
+(05 §12), naming the evaluator: `<!-- prompt: <evaluator id>@<evaluator version> -->`.
+
+A dataset line is `{ "id", "split": "dev" | "test", "shown": { "question"?, "history"?, "answer",
+"evidence"?, "steps"? }, "label": "pass" | "fail", "note"?, "mock_result"? }` — an example the use case's
+expert has labelled, with anything that identifies a person removed. `mock_result` is what the scripted
+judge returns for the line in `mock` mode (06 §6.8); absent, it returns the label. `dev` lines are for writing the prompt; the
+validation is computed on `test` lines only, and needs at least 30 of each label. `aep quality export`
+(02 §5.11) writes reviewed answers in this shape for a person to check and split.
+
+An evaluator is **validated** while the newest row in `evals.judge_validations` for its version, its prompt
+version — for a prompt file, the first 12 hex digits of its sha256, so any edit is a new version — and the
+provider model its profile is pinned to has `passed` — in the environment that is asking: the rows are
+per database, and `aep eval judge` is run in each (06 §6.4). Until then, and again after its
+profile's model changes, it is *report-only*: it may be run and its results are stored, marked as not
+validated; it cannot be a gate, it does not feed the quality dashboard, and its failures do not put a
+request in the review queue.
+
+**The knowledge judge as an evaluator.** The platform ships one evaluator, `platform.groundedness`, whose
+prompt is the knowledge judge's (`platform.knowledge.judge@1`, 02 §14.4) and whose dataset is built from
+the sample pack's documents. A pack that sets `verify: quotes_and_judge` on documents of its own measures
+that judge on statements from those documents — an evaluator of its own with the same prompt — and rule
+K17 warns until it does. Four things are particular to an evaluator with this prompt:
+
+- `profile` is `fast-classifier`, the profile the answerer calls the judge on. Measuring it on a stronger
+  model would describe a judge nobody runs.
+- The prompt judges statement by statement, and validation calls the very function the answerer calls
+  (02 §14.4), with purpose `eval`. A dataset line is one statement — `shown.answer` is the statement and
+  `shown.evidence` its quotes; the result is `pass` when the judge finds it supported, `fail` when it does
+  not, and `unknown` when the reply cannot be read.
+- It has no `online` block and is not a gate metric. The judge is already in line on every answer; run
+  again over the stored answer it would only meet the statements it had itself let through. Its gate in a
+  suite is `faithfulness` (06 §6.2), which counts while this evaluator is valid.
+- This judge removes statements whether or not it is validated (06 §6.8). The measurement is for the
+  pack's owner: how often it removes a statement that was supported, and how often it lets one through.
+
 ---
 
 ## 9. Lifecycle
@@ -1054,7 +1178,7 @@ reference prompt and output schema to copy.
 | *(submit)* → `draft` | `platform.registry.submit` | Bundle parses. Every transition in this table is an operator's action: the permission counts only for a subject of the operator tenant (04 §4.7). A pipeline's service identity may submit and read; it may not review or activate |
 | `draft` → `validated` | Automatic | All validation rules pass (§12); pack unit tests and `opa test` pass in the submitting pipeline |
 | `validated` → `security_review` | Submitter | — |
-| `security_review` → `approved` | `platform.registry.review`, **not the submitter** | Review checklist recorded in the comment; trust tier decided; every coverage warning in the validation report (§12, K1–K14) is either fixed or accepted by rule id in the comment; for a pack with a side-effecting capability, the control owner's sign-off on its routes, acknowledgements and evidence, and the system-of-record owner's on its idempotency or `reconcile` (deep dive 05 §6), are named in the comment |
+| `security_review` → `approved` | `platform.registry.review`, **not the submitter** | Review checklist recorded in the comment; trust tier decided; every coverage warning in the validation report (§12, K1–K17) is either fixed or accepted by rule id in the comment; every baseline approved for the pack's suites since its last active release is named in the comment by run id, with what it removed (06 §6.3) — the reviewer is the second person a change of baseline needs; for a pack with a side-effecting capability, the control owner's sign-off on its routes, acknowledgements and evidence, and the system-of-record owner's on its idempotency or `reconcile` (deep dive 05 §6), are named in the comment |
 | `security_review` → `rejected` | `platform.registry.review` | Comment required |
 | `approved` → `active` | `platform.registry.activate` | Signature verified (outside `dev`); every suite in the release has a passing run recorded **for this release** (`aep eval run --release <id>`) in the mode `AEP_EVAL_GATE_MODE` requires; a containment report is stored for this release with no failed check (`aep guards containment --release <id>`, 06 §8.2); no id/version collision with another pack; if the pack ships a policy file, the running policy bundle contains exactly that file (04 §4.2) |
 | `active` → `deprecated` | `platform.registry.activate` | A newer version is active, or a retirement date is set |
@@ -1260,6 +1384,9 @@ failure, each with a rule id, a file and a JSON path.
 | C12 | Workflow step `approvalEvidence`: only on a step whose capability has `sideEffect: true`; at most 8 entries; each `label` at most 60 characters; each `ref` resolves to a scalar, or an array of scalars, in the output schema of a step this one depends on |
 | C13 | Templates: none uses the `safe` filter, `Markup`, an `autoescape` block or a `filter` block. An interpolation that begins a link destination — directly after `](`, after a reference definition's `]:`, or after `<` in an autolink — uses the `url` filter. A value interpolated anywhere else, including the middle of a literal URL, is escaped like any other, and the link rule of 02 §20.4 decides at run time |
 
+| C14 | `Evaluator`: `target.capability` resolves to a routable capability (R1); `failureMode` is one id of the pack's `quality.failureModes`, or of the platform's list when the pack declares none, and is not `other`; `prompt` is a file of the pack — which starts with the header comment naming the evaluator and its version — or a platform prompt reference; `profile` is a chat profile, and must be `fast-classifier` when the prompt is `platform.knowledge.judge@1` (any chat profile is allowed with a prompt of the pack's own); with that prompt there is no `online` block; `shows` is non-empty and includes `answer`; the validation dataset exists, every line has `split`, `shown.answer` and `label`, and ids are unique; `minTpr` and `minTnr` are between 0.5 and 1; `online.sampleRate` is between 0 and 1. A suite gate whose metric is `evaluator:<id>` names an evaluator of the pack whose prompt is the pack's own, in a suite of type `grounding` or `e2e` |
+| C15 | `quality`: at most 20 failure modes; ids unique, matching `^[a-z][a-z0-9_]*$`, none equal to `other`; each `description` 20 to 300 characters; `reviewPermission`, when set, is declared by this pack (R2) with `sensitive: true` — it lets its holder read what colleagues were told; each objective names a routable capability of the pack once, with `minPassShare` above 0 and at most 1 |
+
 **Safety** — ids `SF1`…`SF31`. (They are not written `S<n>`: `S01`…`S80` are the security scenarios of
 04 §12, which are tests, not rules.)
 
@@ -1322,6 +1449,9 @@ release may serve real users (§9), and what the onboarding procedures in
 | K12 | A capability with `sideEffect: true` and no `approval.summaryTemplate` (whoever confirms or approves sees only its title); a tier R3 capability used by a workflow step that declares no `approvalEvidence`, or that has no `approval.acknowledgements`; a tier R2 side-effecting capability with neither `risk.idempotent: true` nor `reconcile` — valid under SF1 only because it is compensated, and an unanswered call to it can only be settled by a person; an idempotent side-effecting capability with `retryPolicy: none` (the platform could settle an unanswered call by replaying it and is told not to) |
 | K13 | An agent whose `allowedCapabilities` or `context` hold both a capability that can return untrusted content — a retrieval over a source that is not `trusted` or is not loaded from the pack's own files (its trust is each tenant's to grant), a tool with `outputTrust: untrusted`, any MCP tool — and a capability with `externalCommunication: true`. Its outside calls are refused once it has read (02 §20.7); split the agent, or move the outside call to a workflow step |
 | K14 | A workflow step with a side effect takes an input bound to the output of a `boundedOutput` capability. Allowed — it is the pattern for unattended work — and the reviewer records, for each such step, which values content from outside can choose and that the record acted on comes from the workflow's input |
+| K15 | A gate with `>=` or `<=` and a threshold strictly between 0 and 1 — a share — in a suite whose dataset has fewer than 30 lines, and no `minCases`. (The validator counts every line of the dataset; a metric computed over a subset has fewer still, which `minCases` checks exactly at run time.) The validation report prints the 95 % interval of the weakest result that still meets the gate at that size: `wilson(k, n)` with `k = ceil(threshold · n − 1e-9)` for `>=` and `k = floor(threshold · n + 1e-9)` for `<=`; with no lines at all, the whole range. The gate still runs; the number of cases cannot carry what the threshold claims (06 §6.3) |
+| K16 | A routable capability of execution type `agent` or `retrieval` — one whose answer a model composes — with no entry in the pack's `quality.objectives`; or a pack that has such a capability and no `quality.owner`. Nobody has said what good is, or who answers for it. Other capabilities may be listed and need not be. Also: an objective for a capability that can execute a tool — execution type `tool` or `workflow`, or an `agent` whose `allowedCapabilities` include one of type `tool` — in a pack with no `quality.reviewPermission`: nobody could be offered its answers for review (02 §5.11) |
+| K17 | An `Evaluator` whose validation dataset has fewer than 30 `test` lines of either label; or a retrieval capability with `verify: quotes_and_judge` in a pack that has no evaluator with `prompt: platform.knowledge.judge@1` targeting it — the judge would remove statements from this pack's answers without ever having been compared with a person on this pack's documents |
 
 ---
 

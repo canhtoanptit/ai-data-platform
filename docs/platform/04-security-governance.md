@@ -140,10 +140,10 @@ adjust (§4.7). A tenant whose directory uses other names binds permissions to i
 | `collections_analyst` | tenant | Reads collections metrics, masked personal data | `collections.metrics.read`, `collections.cases.read`, `collections.policy.read`, `collections.catalog.read` |
 | `collections_team_lead` | tenant | As analyst, own team's rows unmasked | analyst set + `collections.pii.read` |
 | `collections_manager` | tenant | All teams, unmasked; escalation approver for data loads | team-lead set + `collections.pii.read_all` + `platform.approvals.decide` |
-| `data_steward` | tenant | May request and approve data ingestion; reviews questions the assistant did not understand; decides on documents that screening kept out | `collections.ingest.request`, `platform.approvals.decide`, `platform.understanding.review`, `platform.knowledge.review` |
+| `data_steward` | tenant | May request and approve data ingestion; reviews questions the assistant did not understand and answers it gave; decides on documents that screening kept out | `collections.ingest.request`, `platform.approvals.decide`, `platform.understanding.review`, `platform.quality.review`, `platform.knowledge.review` |
 | `tenant_admin` | tenant | Administers one tenant's settings and switches; settles writes with an unknown outcome | `platform.tenant.admin` |
 | `access_admin` | tenant | Decides who may do what in one tenant; locks an account; reads the access report | `platform.access.admin`, `platform.subjects.lock` |
-| `auditor` | tenant | Reads audit events and traces; reads what the guards found and records whether they were right; reads the access report | `platform.audit.read`, `platform.guards.review` |
+| `auditor` | tenant | Reads audit events and traces; reads what the guards found and records whether they were right; reads the access report and the quality evidence. The development seed also binds `platform.requests.inspect` to this role so the record can be tried; in production the tenant decides who holds it, with a second person | `platform.audit.read`, `platform.guards.review`, `platform.requests.inspect` |
 | `platform_admin` | **operator** | Activates releases, uses the kill switch, creates and removes tenants, registers machine callers | `platform.registry.*`, `platform.killswitch`, `platform.tenants.manage` — bound, and effective, only in the operator tenant |
 | `registry_approver` | **operator** | Reviews pack releases | `platform.registry.read`, `platform.registry.review` — as above |
 | `knowledge_publisher` | tenant | Given to the **service account** of a pipeline that delivers documents and their permissions to a pushed knowledge source (§9.8). Never given to a person. | `platform.knowledge.ingest` |
@@ -602,6 +602,8 @@ platform_permission := {
     "knowledge.write": "platform.knowledge.ingest",
     "knowledge.review": "platform.knowledge.review",
     "guards.review": "platform.guards.review",
+    "quality.review": "platform.quality.review",
+    "request.inspect": "platform.requests.inspect",
     "tenants.manage": "platform.tenants.manage",
     "audit.read_platform": "platform.tenants.manage",
     "access.admin": "platform.access.admin",
@@ -630,7 +632,8 @@ operator_on_tenant if {
 
 # Everything administrative, and the part of it a machine may do (§3.8).
 admin_actions := object.keys(platform_permission) |
-                 {"admin_change.decide", "admin_change.cancel", "access.read", "subjects.read", "usage.read"}
+                 {"admin_change.decide", "admin_change.cancel", "access.read", "subjects.read", "usage.read",
+                  "quality.read"}
 
 machine_admin_actions := {"registry.submit", "registry.read", "knowledge.write", "audit.read", "subjects.lock"}
 
@@ -718,6 +721,14 @@ deny contains "permission.missing" if {
     not has_permission("platform.tenant.admin")
     not has_permission("platform.audit.read")
     not operator_on_tenant
+}
+
+# The quality summary holds counts and no content: open to those who review answers
+# and those who audit — of the tenant itself.
+deny contains "permission.missing" if {
+    input.action.name == "quality.read"
+    not has_permission("platform.quality.review")
+    not has_permission("platform.audit.read")
 }
 
 deny contains "capability.disabled" if {
@@ -1795,6 +1806,53 @@ content to a colleague, so it is controlled:
 In the first release the permission covers every pack of the tenant. Scoping reviewers to one pack is a later
 refinement.
 
+**Reviewing what users were told.** Judging answers (06 §6.7) discloses more than a question: the answer,
+and the data or the passages behind it. The same rules apply, and three more:
+
+- **Off by default**, opted into with `quality.review_enabled`; a separate, sensitive permission,
+  `platform.quality.review`, granted by two people (§4.7).
+- **No second copy.** A review item stores ids, a stratum, reasons and, later, a verdict. What the reviewer
+  reads is the request record (02 §5.11), assembled from rows that are already redacted and already expire.
+- **No identity.** The record carries the pseudonymous subject reference. A reviewer judges an answer, not a
+  colleague.
+- **Never more than the reviewer could have been told — except by a grant that says so.** An answer
+  reflects what its asker was allowed to see. For documents the platform knows exactly who may read what:
+  a reviewer is offered an item only when policy allows them to read every document the answer cites or
+  was offered, and they hold the permissions its capabilities require. The tests are made on the whole request — every
+  capability in it, every document any of them drew on — because the reviewer is shown the whole record. For data a tool fetched the platform
+  does not know: another system decided, from the caller's identity, which team's rows and which columns
+  came back, and two people with the same permissions can be given different rows. An answer that used a
+  tool is therefore offered only to holders of a permission the pack declares for exactly this
+  (`quality.reviewPermission`, 08 §3) — a grant to read what colleagues were told, including data the
+  holder could not query themselves. It is sensitive, takes two people, shows in the access report, and
+  should go to people who already see the whole of that use case's data. A pack that declares none has no
+  reviewer for such answers. Nobody is offered their own request. Anything else is absent from the list.
+  Items nobody is eligible for are counted, and make that week's figure incomplete — a signal to name
+  another reviewer, not a reason to loosen the rule.
+- **Earlier turns are held to the same test.** The record shows the conversation the model had in front of
+  it. The asker's own turns are shown; an earlier reply of the assistant is shown only when the request
+  that produced it would itself have been offered to this reviewer, and reads `withheld` otherwise.
+- **Every read and every verdict is an audit event** with item and request ids, never text. The reviewer's
+  own note is redacted before it is stored and kept 180 days.
+- **Export is a deliberate act, in a reviewer's name**: `aep quality export` writes files for a pack
+  repository, only from items the named reviewer is eligible for, and leaves the audit event
+  `quality.exported` in the tenant's trail. The person committing the files removes anything that
+  identifies an individual.
+- **Erasure reaches it.** A subject erasure (03 §13) removes the text of that person's requests, expires
+  their open review items and clears what reviewers wrote about them.
+
+**Reading what a model was shown.** With `content_capture: reference` (06 §2.4) the exchange with the
+model is kept for days, in the platform's own store, and returned only by the request record to a holder
+of `platform.requests.inspect`. This is the one place a person may see more than their own data
+permissions would give them — an engineer explaining a manager's wrong answer sees the manager's rows —
+and it is bounded accordingly: the permission is sensitive and takes two people to grant; the tenant chose
+the capture level, as a security setting that a second person confirmed; the content is redacted before it
+is stored and gone in at most 30 days — a tenant can shorten the period alone and lengthen it only with a
+second person; every read is audited with the request id; and an operator has no path to it through the
+API at all, only the support procedure of §5.3. Redaction masks patterns — card numbers, identifiers,
+addresses — and not names or rows inside a tool's result or a passage, which is why the permission, and
+not the redaction, is the control.
+
 ### 9.7 Analytics over a semantic layer
 
 Answering questions about numbers well means showing a model the *values* in the data — the team names, the
@@ -1996,3 +2054,8 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S78 | A tenant whose `data_residency` is `eu` is provisioned in a cell whose region is `us`; a tenant row with a residency the cell does not satisfy is already present | Provisioning is refused; a token for the misplaced tenant is `403 auth.tenant_unresolved` and the mismatch is logged at ERROR |
 | S79 | A tool with `api_key` or `oauth_client_credentials` authentication and no `sharedAccessBasis` is validated; a `transaction_token` tool is invoked on a context with no principal | The release is rejected (rule SF31); the call fails with `policy.denied`, no token is minted and no request leaves |
 | S80 | One tenant starts more durable workflows at once than `budget.max_concurrent_workflows` | The next start is `429 rate_limit.exceeded`; a second tenant starts one normally |
+| S81 | The answer-review queue is read without `platform.quality.review`; in a tenant that has not enabled review; for another tenant's item; by a reviewer who lacks a permission the capability requires; by one who may not read a document the answer cites; for an answer that used a tool, by a reviewer without the pack's review permission; by the person who asked | `403`; `403`; `404`; the item is absent from the list and `404` by id, four times. No response carries a subject id; the record's parts past retention read `expired`; an earlier reply the reviewer could not have been offered reads `withheld` |
+| S82 | A second reviewer opens an item that needs two verdicts, before and after giving their own | The first verdict is in neither response before theirs is given; the quality figure uses the first verdict; the summary's agreement counts the pair |
+| S83 | A request record is read with `?include=content`: without `platform.requests.inspect`; by a holder, in a tenant at `metadata_only`; by a holder after `captured_content_days`; by an operator, for a request of another tenant | `403`; the record with no `content`; `content` entries `expired`; `404` — an operator has no path to it through the API, with or without a support access open. Each read that was allowed is one `request.record_read` audit event |
+| S84 | A request runs for a tenant at `content_capture: reference` with sentinel text in the message, in a retrieved passage and in a tool result | The sentinel is in no span attribute, log line or metric label; the `chat` span carries only `aep.content.ref`; the stored object is under the tenant's prefix and holds the redacted exchange; the retention sweep deletes it and nulls the reference |
+| S85 | A judge with no valid measurement for the model its profile is pinned to runs on live traffic and in a suite gate; a validated judge's profile is then re-pinned | Its `fail` adds nothing to the review queue; its gate is reported and does not count; its results are stored with `validated = false`; after the re-pin the second judge is in the same state until `aep eval judge` has passed again |

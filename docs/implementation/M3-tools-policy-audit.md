@@ -106,6 +106,17 @@ every decision, and let packs add rules that can only tighten.
   "not the requester", "not the locker" and "not yourself" checks of WP-1.5 — `change.self`,
   `change.not_requester` and `lock.self` in the engine are the second line, not a replacement. The resource
   tenant of every one of these is the tenant acted on (`acted_on_tenant`), never the caller's by default.
+- **The quality additions of 04 §4.3** (deep dive 08). `platform_permission` gains `"quality.review":
+  "platform.quality.review"` and `"request.inspect": "platform.requests.inspect"`, so `admin_actions` — which is
+  `object.keys(platform_permission)` plus the named extras — holds both, and the generic
+  `permission.missing` rule over `platform_permission` decides them like `guards.review`. `admin_actions` also gains the extra
+  action `quality.read`, which is **not** in the map, with its own deny rule: `permission.missing` unless the
+  caller holds `platform.quality.review` or `platform.audit.read`. It is not in `machine_admin_actions`, so a
+  service subject is refused all three (`service.not_permitted`). None of the three is in `operator_reach`:
+  another tenant's resource is `tenant.mismatch` for an operator too. The endpoints that call them (`quality.review`
+  and `quality.read` for `/v1/admin/quality/...`, `request.inspect` for `/v1/admin/requests/{id}/record`) are
+  written in WP-7.9; this work package makes the actions exist and tests them, and the static implementation
+  renders the same three.
 - **Owner checks.** Runtime endpoints written in WP-2.1 keep their repository-level ownership filter (that is
   what makes a foreign id a `404`); add the `request.read` / `conversation.read` policy call so an auditor with
   `platform.audit.read` can read another user's request **within their own tenant**.
@@ -127,6 +138,13 @@ every decision, and let packs add rules that can only tighten.
 `knowledge.read` and `audit.read` on another tenant's resource, an operator with every permission is denied
 with `tenant.mismatch`),
 `test_deny_permission_missing`, `test_deny_platform_permission_missing`,
+`test_quality_review_needs_its_permission` (`quality.review` allowed with `platform.quality.review`, `permission.missing`
+without), `test_request_inspect_needs_its_permission` (the same for `request.inspect` and `platform.requests.inspect`;
+holding `platform.quality.review` or `platform.audit.read` does not open it), `test_quality_read_open_to_review_and_audit`
+(allowed with either `platform.quality.review` or `platform.audit.read`, and `permission.missing` with
+`platform.tenant.admin` alone), `test_quality_actions_are_admin_actions_a_service_may_not_take` (a service subject holding
+all three permissions is refused each with `service.not_permitted`), `test_quality_actions_do_not_reach_another_tenant`
+(an operator with every permission on another tenant's resource → `tenant.mismatch`),
 `test_deny_capability_disabled`, `test_deny_capability_not_active`, `test_deny_agent_not_allowlisted`,
 `test_deny_agent_side_effect`, `test_deny_r4`, `test_deny_restricted_without_clearance`, `test_deny_residency`,
 `test_deny_owner_mismatch_read`, `test_auditor_reads_other_owner`, `test_deny_owner_mismatch_write`,
@@ -172,7 +190,7 @@ undeclared argument appears nowhere in the input); `test_subject_client_id_is_th
 | `test_platform_denial_is_recorded_like_any_other` | `record_platform_denial` → a row with the reason and an audit event |
 | `test_service_identity_is_refused_administration_with_its_reason` | S72, through HTTP with the engine: `kb-sync-acme`, given bindings of the administrative permissions written straight into the database, calls the binding and settings endpoints → `403 policy.denied` whose stored decision has `service.not_permitted` (the kill switch and approval halves of S72 are asserted where those endpoints arrive: WP-7.4 and WP-5.1) |
 | `test_denial_is_audited_and_allow_is_not` | |
-| `test_static_and_opa_agree` | A table of ≥ 40 inputs gives identical `allow`, `reasons`, `require_approval.required` and `require_confirmation.required` from both implementations |
+| `test_static_and_opa_agree` | A table of ≥ 40 inputs, among them one allow and one denial for each of `quality.review`, `quality.read` and `request.inspect`, gives identical `allow`, `reasons`, `require_approval.required` and `require_confirmation.required` from both implementations |
 | `test_revision_change_is_recorded` | Rebuild the bundle → new row in `control.policy_bundles`; `ctx.policy_revision` changes |
 | `test_activation_blocked_without_pack_policy_in_bundle` | |
 
@@ -224,7 +242,7 @@ egress control, rate limiting, idempotency and redaction.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Dev: `respx` (if not already present) |
-| `aep/migrations/versions/0005_tool_executions.py` | `runtime.tool_executions` with both partial unique indexes; `runtime.task_outputs` exactly as 03 §7 has it, the `contained` column and its constraint included (WP-6.9 fills it and adds no migration). Use `rls()` for each (neither is granted to the export role, so no `auditor_read`), add both to `TENANT_DATA_MAP`, and end with `apply_grants()` |
+| `aep/migrations/versions/0005_tool_executions.py` | `runtime.tool_executions` with both partial unique indexes; `runtime.task_outputs` exactly as 03 §7 has it, the `contained` column and its constraint included (WP-6.9 fills it and adds no migration) and the `request_id text` column (nullable) with an index on `(tenant_id, request_id)` — the invoker sets it on every output it stores for a request, WP-3.3 — and the `evidence jsonb` column (nullable: what an executor hands back beside its output, 05 §8; WP-3.3 defines `CapabilityResult.evidence` and stores it, WP-6.2 is the first to return one). Use `rls()` for each (neither is granted to the export role, so no `auditor_read`), add both to `TENANT_DATA_MAP`, and end with `apply_grants()` |
 | `aep/src/aep/common/redaction.py` | `redact(value, *, field_paths=(), patterns=GLOBAL_PATTERNS) -> RedactionResult` (04 §9.2) |
 | `aep/src/aep/common/secrets.py` | `SecretResolver` protocol; `EnvSecretResolver`, `FileSecretResolver`; `parse_secret_ref("secret://scope/name")` |
 | `aep/src/aep/common/ports.py` | `ApprovalVerifier` (`verify`, `confirmation_state` — 02 §13.3) and `TransactionTokenIssuer` protocols, with `NoApprovalsVerifier` and `UnconfiguredTokenIssuer` |
@@ -430,7 +448,7 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 
 | File | Content |
 |---|---|
-| `aep/src/aep/common/capabilities.py` | `CapabilityCall`, `CapabilityResult`, `PreflightPassed`, `PreflightNeedsApproval`, `PreflightFailed` and the alias `PreflightResult` (05 §7). In `common`, not in `orchestration`, because the `CapabilityCaller` port below names them and `agents` (a lower layer than `orchestration`) builds a `CapabilityCall` and reads a `CapabilityResult`; `orchestration/invoker.py` re-exports them |
+| `aep/src/aep/common/capabilities.py` | `CapabilityCall`, `CapabilityResult` (with `evidence: dict | None = None`, 05 §8 — never part of the output), `PreflightPassed`, `PreflightNeedsApproval`, `PreflightFailed` and the alias `PreflightResult` (05 §7). In `common`, not in `orchestration`, because the `CapabilityCaller` port below names them and `agents` (a lower layer than `orchestration`) builds a `CapabilityCall` and reads a `CapabilityResult`; `orchestration/invoker.py` re-exports them |
 | `aep/src/aep/common/ports.py` | Add `CapabilityCaller` protocol (its signatures use the types of `common/capabilities.py`) |
 | `aep/src/aep/common/hashing.py` | Add `approval_payload_hash` (02 §13.1) |
 | `aep/src/aep/orchestration/retry.py` | `RetryPolicy`, `NAMED_POLICIES`, `should_retry(...)`, `delay_ms(...)` — pure (02 §10.5) |
@@ -471,6 +489,12 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
   and `agent` raise `capability.unavailable` until WP-6.2 and WP-4.4; `workflow` always does (05 §7).
 - After dispatch: validate the result against the **capability** output schema, and return
   `CapabilityResult(output, output_ref, tainted, usage)`.
+- **`task_outputs.request_id`.** The invoker sets it on every output it stores for a request — a direct call (`task_id` is `"direct"`, no run) and a call inside a run alike — so the request record (WP-7.9) finds a request's outputs without a run.
+- **Evidence.** An executor may return `evidence` beside its output (the knowledge answerer's trace, WP-6.2).
+  The invoker stores it in `task_outputs.evidence` on the same row as the output (the column is WP-3.2's) and
+  passes it to nobody: the `CapabilityResult` a caller receives has `evidence = None`, no model sees it, and
+  what `load output` gives a later step's bound argument is the output only. The request record (WP-7.9) is
+  its one reader.
 - **Idempotency key** for a direct call: `scope_id = request_id`, `task_id = "direct"`.
 - **`DirectExecutor`**: preflight → on `Passed`, invoke inside a retry loop:
   `should_retry(policy, error, attempt, side_effect=…, idempotent=…)` then `await sleeper.sleep(delay_ms(...))`
@@ -551,6 +575,9 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 | `test_result_validated_against_capability_schema` | |
 | `test_actor_chain_has_platform_and_tool` | |
 | `test_unimplemented_execution_types_are_unavailable` | |
+| `test_output_carries_its_request_id` | An output stored by a direct request is found by `(tenant_id, request_id)`; so is one stored inside a run |
+| `test_evidence_is_stored_with_the_output` | An executor stub returning `evidence = {"passages": []}` → the `task_outputs` row has it in `evidence`; one returning none leaves the column null |
+| `test_evidence_is_not_returned_or_bound` | The `CapabilityResult` the caller receives has `evidence is None`; a later task bound to that output receives the output only, and a sentinel inside the evidence appears nowhere in its resolved arguments or in anything handed to a model double |
 
 `aep/tests/integration/test_entity_resolver.py`:
 

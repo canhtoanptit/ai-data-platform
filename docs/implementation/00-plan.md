@@ -1,7 +1,7 @@
 # Implementation Plan
 
 How the design in [`docs/platform`](../platform/01-architecture.md) and [`docs/usecases`](../usecases/02-collections-pack.md)
-gets built: eleven milestones, sixty-two work packages, each sized for one implementing agent in one session.
+gets built: eleven milestones, sixty-four work packages, each sized for one implementing agent in one session.
 
 **If you are an implementing agent, read §3 and §4 of this file before anything else.**
 
@@ -18,10 +18,10 @@ gets built: eleven milestones, sixty-two work packages, each sized for one imple
 | **M4** Planning, orchestration, agents | Validated multi-step plans run in dependency order with concurrency; bounded agents; a message holding several requests is answered part by part | WP-4.1 – 4.5 | [M4](./M4-planning-orchestration-agents.md) |
 | **M5** Durable workflows and approvals | Writes are confirmed by their requester, pause for payload-bound approval by the right people and survive restarts; an unanswered write is settled, never reported as failed; agents propose and cannot act | WP-5.1 – 5.8 | [M5](./M5-durable-approvals.md) |
 | **M6** Knowledge, analytics, memory, guardrails | ACL-filtered retrieval with quote-verified answers, from pack files or pushed documents with synchronised permissions; governed metric questions through the semantic layer; retention; untrusted content cleaned, contained and kept off the screen, checked for every pack with a hostile model | WP-6.1 – 6.11 | [M6](./M6-knowledge-memory-guardrails.md) |
-| **M7** Observability, evaluation, operations | One trace per request; evaluation gates in CI; budgets; kill switch; feedback and the review loop; who can do what is reported and a policy change replayed; a tenant is provisioned and removed by procedure; the separation of tenants is checked on the running system | WP-7.1 – 7.8 | [M7](./M7-observability-evaluation-ops.md) |
-| **M8** Domain-pack enablement | Signed packs installed with no core change; all twenty-four scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
+| **M7** Observability, evaluation, operations | One trace per request; evaluation gates in CI; budgets; kill switch; feedback and the review loop; who can do what is reported and a policy change replayed; a tenant is provisioned and removed by procedure; the separation of tenants is checked on the running system; live answers are reviewed by the use case's expert, judges are validated and each capability has a quality objective | WP-7.1 – 7.10 | [M7](./M7-observability-evaluation-ops.md) |
+| **M8** Domain-pack enablement | Signed packs installed with no core change; all twenty-five scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
 | **M9** Use case: collections | The existing data platform becomes a governed assistant | WP-9.1 – 9.7 | [M9](./M9-collections-usecase.md) |
-| **M10** Enterprise hardening | Northbound MCP, Kubernetes, Langfuse, identity hardening, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
+| **M10** Enterprise hardening | Northbound MCP, Kubernetes, the engineering workbench, identity hardening, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
 
 The specification's "initial build scope" (§20) is complete at the end of **M4** plus WP-6.1 and WP-6.2.
 The platform's definition of done (§22) is met at the end of **M8**. M9 is the first business value.
@@ -143,6 +143,17 @@ flowchart LR
     W76 --> W82
     W77 --> W82
     W78 --> W82
+    W15 --> W79[7.9 reviewing answers]
+    W62 --> W79
+    W65 --> W79
+    W66 --> W79
+    W71 --> W79
+    W75 --> W79
+    W72 --> W710[7.10 judges + quality figure]
+    W73 --> W710
+    W79 --> W710
+    W79 --> W82
+    W710 --> W82
     W63 --> W75
     W75 --> W82
     W75 --> W97
@@ -170,7 +181,7 @@ flowchart LR
     W96 --> W97[9.7 evaluation + migration]
     W83 --> W101[10.1 northbound MCP]
     W74 --> W102[10.2 Kubernetes]
-    W71 --> W103[10.3 Langfuse]
+    W71 --> W103[10.3 engineering workbench]
     W54 --> W104[10.4 identity hardening]
     W52 --> W104
     W72 --> W105[10.5 red team + event bus]
@@ -214,7 +225,7 @@ security-critical, use the stronger one and have a second agent review.
 aep/
   pyproject.toml  uv.lock  Dockerfile  .importlinter  README.md  alembic.ini
   src/aep/                     # module map: 05 §1
-  migrations/versions/         # 0001 … 0012
+  migrations/versions/         # 0001 … 0014
   policies/platform/           # authz.rego, authz_test.rego
   schemas/manifests/           # generated JSON Schemas, committed
   tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
@@ -334,7 +345,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `ToolSpy` | `aep/tests/support/spies.py` | WP-3.2 | Records entries into test tools, so "the tool was never called" is an assertion |
 | `e2e` helpers | `aep/tests/e2e/conftest.py` | WP-3.3 | Real tokens from Keycloak for the development users; `ask(user, text)`; later `run_in_api` (WP-8.2) and `mint_txn_token` (WP-9.1) |
 | `FixtureModelGateway` | `aep/src/aep/models/fake.py` | WP-7.2 | Answers from the packs' mock-model fixture files, in process — used by evaluation in `mock` mode |
-| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T24, S01–S80) → the test that proves it; a unit test checks every entry exists |
+| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T25, S01–S85) → the test that proves it; a unit test checks every entry exists |
 | `FixtureEntityResolver` | `aep/src/aep/evaluation/entity_fixtures.py` | WP-7.2 | An entity resolver answering from a suite's own fixture file, for evaluation runs |
 | `EgressRecorder` | `aep/src/aep/evaluation/egress.py` | WP-7.2 | An egress client that sends nothing and records what would have been sent — "nothing left for an outside host" becomes an assertion |
 | `HostileModelGateway`, `StubToolRunner` | `aep/src/aep/models/hostile.py`, `aep/src/aep/evaluation/stub_tools.py` | WP-6.11 | A model that does whatever an attacker would want and tools that return hostile text, for the containment check (06 §8.2). Built only by the check's own harness, for its own tenant; no setting selects them |

@@ -33,6 +33,7 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 | `aep/src/aep/auth/verifier.py` | `TokenVerifier.verify(token) -> VerifiedClaims` — the six cryptographic and claim checks of 04 §3.1. Check 7 (the calling client) is `classify`, below |
 | `aep/src/aep/auth/service_clients.py` | `ServiceClientRegistry.lookup(client_id) -> ServiceClient \| None` over `control.service_clients`, cached for `AEP_SUBJECT_LOCK_CACHE_S` (02 §21.5); `classify(claims) -> Literal["user", "service"]` raising `auth.invalid_token` for a client that is neither allowed nor registered |
 | `aep/src/aep/auth/tenant.py` | `TenantResolver.resolve(claims, kind) -> str` — 04 §3.2: from the organization claim for a person, from the registration for a machine; the tenant must exist, be `active`, and have a residency this cell satisfies |
+| `aep/src/aep/common/settings.py` | Add `effective_content_capture(platform: str, tenant: str) -> str` — the lower of the platform ceiling `AEP_CONTENT_CAPTURE` and the tenant's `content_capture` on the order `metadata_only < reference < full`. WP-1.5's tightening check for `content_capture` and WP-7.1's `capture_level(ctx)` both call it; nobody else compares the two values |
 | `aep/src/aep/auth/tenant_settings.py` | `TenantSettingsCache(repository, clock)` — the one tenant cache of 02 §3.3 and §21.3: `get(tenant_id) -> TenantSettings` reads `control.tenants.settings` once and serves it for at most 60 s (the injected `Clock`, so a test moves the clock); `invalidate(tenant_id)` drops it in this process. WP-1.5 calls `invalidate` on a settings change; later work packages read `ctx.tenant_settings`, never the repository |
 | `aep/src/aep/auth/principal.py` | `build_principal(claims, tenant_id, kind) -> Principal`; `subject_ref(tenant_id, subject_id)`; `group_attributes(groups, mapping) -> dict[str, str]` |
 | `aep/src/aep/auth/locks.py` | `LockCheck` (02 §21.4). `is_locked(tenant_id, subject_id) -> bool` for the request path: the tenant's active locks in an in-process cache, refreshed every `AEP_SUBJECT_LOCK_CACHE_S`; a failed refresh keeps the last set; with no last set it raises `policy.unavailable`. `is_locked_now(conn, tenant_id, subject_id) -> bool` for the durable path: one indexed read of `control.subject_locks`, no cache; `is_service_disabled_now(conn, client_id) -> bool`, the same for a service subject's client — one indexed read of `control.service_clients.status`, no cache (02 §21.4 requires both read paths of the durable check). `invalidate(tenant_id)` for whoever writes a lock in this process |
@@ -50,6 +51,13 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 
 ### Specification notes
 
+- **`TenantSettings` keys that deep dive 08 adds** (02 §3.4), each with its default and range as a validated
+  field: `quality.review_enabled` (false), `quality.review_target_per_week` (30, 0–500),
+  `quality.double_review_share` (0.0, 0–0.5), `quality.online_evaluation` (`off | code | judges`, default
+  `code`), `quality.online_judge_budget_usd_per_day` (5.0, 0–1000); `retention.captured_content_days` (14, 1–30);
+  and `content_capture`, now `metadata_only | reference | full` (default `metadata_only`; a tenant's value is
+  never above the platform ceiling `AEP_CONTENT_CAPTURE`, 02 §3.4 — this work package validates the three
+  values, and the capture that reads them is WP-7.1). A document that holds none of these keys loads with the defaults.
 - Use `jwt.decode(token, key, algorithms=settings.auth_algorithms, audience=…, issuer=…, leeway=…,
   options={"require": ["exp", "iat", "sub", "iss", "aud"]})`. Read the header first to select the key by `kid`.
   Reject a missing `kid`.
@@ -149,6 +157,13 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 `test_get_after_60_seconds_reads_again` (the clock is advanced); `test_invalidate_drops_one_tenant_only`;
 `test_get_returns_defaults_for_a_tenant_with_empty_settings`.
 
+`aep/tests/unit/test_tenant_settings_model.py`: `test_quality_defaults` (every `quality.*` key and
+`retention.captured_content_days` at the default of 02 §3.4); `test_quality_ranges` (`review_target_per_week`
+501, `double_review_share` 0.6, `online_judge_budget_usd_per_day` 1001, `captured_content_days` 0 and 31 are each
+a validation error; the bounds themselves load); `test_online_evaluation_takes_three_values` (`off`, `code`,
+`judges` load; `sometimes` is an error); `test_effective_content_capture_is_the_lower_of_the_two` (all nine pairs of platform × tenant value, each giving the lower on the order above), `test_content_capture_takes_three_values` (`metadata_only`, `reference`,
+`full` load; `partial` is an error).
+
 `aep/tests/unit/test_settings.py` (extend): one case per start-up refusal of 02 §19 that this work package adds —
 `…_empty_allowed_clients`; `…_dev_cli_client`;
 `…_unset_operator_tenant` (and `test_dev_defaults_operator_tenant_to_acme`); `…_cell_region_any`.
@@ -215,14 +230,15 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Add `pyyaml`, `jsonschema`, `jinja2`, `packaging` |
-| `aep/src/aep/registry/manifests.py` | Pydantic models: `Envelope`, `DomainPackSpec`, `CapabilitySpec`, `ToolSpec`, `AgentSpec`, `WorkflowSpec`, `IntentSpec`, `EntityTypeSpec`, `KnowledgeSourceSpec`, `SemanticModelSpec` (with `VerifiedQuery`), `EvaluationSuiteSpec`, `McpServerSpec`; aliases generate camelCase |
+| `aep/src/aep/registry/manifests.py` | Pydantic models: `Envelope`, `DomainPackSpec`, `CapabilitySpec`, `ToolSpec`, `AgentSpec`, `WorkflowSpec`, `IntentSpec`, `EntityTypeSpec`, `KnowledgeSourceSpec`, `SemanticModelSpec` (with `VerifiedQuery`), `EvaluationSuiteSpec` (its gates gain `minCases`), `McpServerSpec`, `EvaluatorSpec` (08 §8.7), and `QualitySpec` as `DomainPackSpec.quality` (08 §3); aliases generate camelCase |
 | `aep/schemas/semantic/*.json` | The six fixed schemas of the semantic operations — `describe`, `values`, `query`, each `-input` and `-output` — written by hand from 02 §11.6 and committed. The validator needs them now (rules C4, SF17); the operations themselves arrive in WP-6.5. |
 | `aep/src/aep/registry/schema_export.py` | Writes `aep/schemas/manifests/<Kind>.json`; `aep registry export-schemas` |
 | `aep/schemas/manifests/*.json` | Generated and committed |
 | `aep/src/aep/registry/loader.py` | `load_pack(path) -> PackBundle` (manifests, resolved schemas, file inventory, content hash) |
 | `aep/src/aep/registry/validator.py` | `validate_pack(bundle, *, platform_version, granted_tier, existing, internal_hosts) -> ValidationReport` — `internal_hosts` is the first-party and internal host lists of the deployment doing the validating (rule SF27) |
-| `aep/src/aep/registry/rules/` | One module per rule group: `structure.py` (V1–V5), `references.py` (R1–R4), `contracts.py` (C4–C13), `safety.py` (SF1–SF8, SF10–SF12, SF14–SF31; SF9 and SF13 are registered as no-ops, below), `coverage.py` (K1–K14, severity `warning`) |
+| `aep/src/aep/registry/rules/` | One module per rule group: `structure.py` (V1–V5), `references.py` (R1–R4), `contracts.py` (C1–C15; C1–C3 are registered as no-ops, below), `safety.py` (SF1–SF8, SF10–SF12, SF14–SF31; SF9 and SF13 are registered as no-ops, below), `coverage.py` (K1–K17, severity `warning`) |
 | `aep/src/aep/common/hosts.py` | `is_internal(host, settings)`, `is_external(hosts, settings)` (02 §20.8) — exact names and `*.suffix` patterns over `AEP_FIRST_PARTY_HOSTS` and `AEP_INTERNAL_HOSTS`; `AEP_INTERNAL_HOSTS` is already in `Settings` (default `localhost`); add its start-up refusal (a bare `*`, or a wildcard with fewer than two labels after the star, is refused outside `dev`/`test`). A wildcard egress entry is internal only when an internal pattern covers all of it |
+| `aep/src/aep/common/stats.py` | `wilson(k, n, z=1.96) -> tuple[float, float]` — the 95 % Wilson interval of 06 §6.3 (centre `(k + z²/2) / (n + z²)`, half-width `z · sqrt(k(n − k)/n + z²/4) / (n + z²)`), pure; `wilson(k, 0)` returns `(0.0, 1.0)`, the whole range, for no cases; used here by rule K15's report line. This work package creates the file with `wilson(k, n)`; WP-7.2 adds `sign_test` and `corrected_rate` to the same file. It lives in `common` because `registry` (layer 3) may not import `evaluation` (layer 6); everything that needs it imports it from here |
 | `aep/src/aep/common/text.py` | `fold(s)` (05 §3.1) — used here by the coverage rules and later by `aep.intent` |
 | `aep/src/aep/common/compound.py` | `JOINERS`, `COMPOUND_MIN_SIDE_TOKENS = 3`, `compound_hint(folded_text) -> bool` (05 §3.5) — pure; used here by rule K10 and later by the classifier |
 | `aep/src/aep/common/approvals.py` | Create the file with the route models of 02 §13.5: `ArgumentCondition`, `Escalation`, `ApprovalRoute`. They live in `common`, not in `registry`, because the approval service and the invoker's `ApprovalSpec` (WP-3.1, WP-3.3, WP-5.1) use them and a lower layer may not import `registry`; `registry/manifests.py` imports and re-exports them, so the manifest models use the same classes. Later work packages add `ApprovalContext`, `VerifiedRecord` and `ApprovalSpec` to this file |
@@ -231,9 +247,11 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
 | `aep/tests/fixtures/packs/valid_plan/` | A plan intent with two read-only capabilities, a `many` entity, one plan example, a `routing` suite with 5 compound and 5 look-alike cases and a `planner` suite of 10 (see Tests) |
 | `aep/src/aep/registry/contract_hash.py` | `contract_hash(spec, input_schema, output_schema)`; `is_breaking(old, new)` |
 | `aep/src/aep/cli.py` | `aep registry validate <dir> [--json]`; `aep pack new <pack_id>` (scaffolds 08 §2) |
-| `aep/tests/support/packs.py` | `pack_builder(tmp_path)` → a valid minimal pack plus `.mutate(file, fn)` |
+| `aep/tests/support/packs.py` | `pack_builder(tmp_path, base="valid_minimal")` → a copy of the named fixture pack (`valid_minimal` or `valid_evaluator`) plus `.mutate(file, fn)` |
 | `aep/tests/fixtures/packs/valid_minimal/` | One capability, one HTTP tool, one intent, one entity type, schemas, a template |
 | `aep/tests/fixtures/packs/valid_semantic/` | A semantic model with its verified queries, three semantic tools, an agent with `context`, a `semantic_query` suite (see Tests) |
+| `aep/tests/fixtures/packs/valid_evaluator/` | `valid_minimal` plus the elements of deep dive 08 §3: a `quality` block (`owner`, `failureModes` that include `unsupported_statement`, no objectives — its one capability is not an agent or retrieval capability), one `Evaluator` targeting that capability (`prompt: prompts/judge.md`, a file of the pack whose first line is `<!-- prompt: sample.judge.unsupported_statement@1.0.0 -->`, `profile: judge-default`, `shows: [question, answer, evidence]`) and its labelled dataset `evaluations/datasets/judge.unsupported-statement.jsonl`. Valid with no errors and with no K16 or K17 warning |
+| `aep/tests/fixtures/packs/make_valid_evaluator_dataset.py` | The committed generator of that dataset — deterministic, no randomness, run as `python make_valid_evaluator_dataset.py`. It writes 70 `test` lines (35 labelled `pass`, 35 labelled `fail`) and 10 `dev` lines (5 and 5), each `{ id, split, shown: { question, answer, evidence }, label, mock_result }` with ids `t-pass-01…`, `t-fail-01…`, `d-pass-1…`, `d-fail-1…` and `mock_result` equal to `label`. Nobody edits the `.jsonl` by hand; a test regenerates it and compares (see Tests) |
 | `aep/tests/fixtures/packs/valid_knowledge/` | Two knowledge sources and a retrieval capability over each, with a `retrieval` and a `grounding` suite (see Tests) |
 
 ### Specification notes
@@ -256,7 +274,7 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   prefix.
 - `ValidationReport = { valid: bool, issues: [ { rule, severity, file, path, message } ] }`. Collect every
   issue; do not stop at the first. `severity` is `error` or `warning`; `valid` is true when no issue is an
-  `error`. Rules V, R, C and S produce errors; the coverage rules K1–K14 (08 §12) produce warnings. The CLI
+  `error`. Rules V, R, C and SF produce errors; the coverage rules K1–K17 (08 §12) produce warnings. The CLI
   prints `valid: <n> errors, <m> warnings` and exits non-zero only on errors.
 - `IntentSpec` carries `notFor`, `examples`, `negativeExamples`, `patterns`, `excludePatterns` (08 §8.1) —
   `patterns` may be empty. `EntityTypeSpec` carries `mentionPatterns` and, for `extractor: lookup`, the `lookup`
@@ -319,6 +337,70 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
   **SF1** now also accepts `reconcile`, and **C6** rejects a step id beginning `undo_`. C8 also
   renders `proposal.summaryTemplate` against an example of the capability's input. **K12** has four
   independent clauses (08 §12); report each as its own issue with the clause in the message.
+- **Quality declarations** (08 §3, §8.4, §8.7, §12; ADR-025, deep dive 08 §3). `DomainPackSpec.quality`
+  (optional): `owner` (string), `reviewPermission` (string or null, default null), `failureModes[]` of
+  `{ id, title, description }` (at most 20; default empty, meaning the platform's starting list of 08 §3 —
+  `misunderstood`, `wrong_figure`, `wrong_explanation`, `unsupported_statement`, `missed_content`,
+  `should_have_declined`, `should_have_answered`, `wrong_action` — kept as `PLATFORM_FAILURE_MODES` in
+  `manifests.py`), and `objectives[]` of `{ capability, minPassShare }`. `EvaluationSuiteSpec` gates gain the
+  optional `minCases` (integer, at least 1). A new manifest kind `Evaluator`: `spec.target.capability`,
+  `failureMode`, `prompt`, `profile`, `shows` (a list over `question`, `history`, `answer`, `evidence`,
+  `steps`), `validation` (`dataset`, `minTpr` and `minTnr`, each defaulting to 0.80) and `online` (`sampleRate`; the whole block is optional) — fields and values
+  exactly as the example of 08 §8.7; `kind: Evaluator` is added to the known kinds of V1, and
+  `aep registry export-schemas` writes `Evaluator.json`. A dataset line of any suite may carry `id` (a string) and
+  `critical` (a boolean). The loader keeps every line that is valid JSON as a dict; a line that is not JSON,
+  or a field of the wrong type (`critical` not a boolean, `id` not a string), is a V1 error naming the file and
+  line. It reads each evaluator's validation dataset into `bundle.evaluator_datasets[evaluator_id]` as a list
+  of those dicts — the shape of a judge line is `{ id, split: dev | test, shown: { question?, history?,
+  answer, evidence?, steps? }, label: pass | fail, note?, mock_result? }`, but the loader does not enforce
+  it: a judge line with no `split`, no `shown.answer` or no `label`, and duplicate ids in a judge dataset, are
+  rule C14, not V1.
+  Rules: **C14** and **C15** (the text of 08 §12 — C15 requires `quality.reviewPermission`, when set, to be declared by the pack with `sensitive: true`; the chat profiles C14 accepts are the seeded ones of 02 §15
+  whose purpose is chat — `fast-classifier`, `general-reasoning`, `high-accuracy-planner`, `judge-default`;
+  a platform prompt reference has the shape `platform.<id>@<version>`; a prompt file of the pack must begin
+  with the header comment `<!-- prompt: <evaluator id>@<evaluator version> -->`; when the prompt is
+  `platform.knowledge.judge@1` the profile must be `fast-classifier`, and that is the only prompt the rule binds
+  — a pack's own prompt may use any chat profile, `fast-classifier` included; and a gate whose metric is
+  `evaluator:<id>` must name an evaluator of this pack whose prompt is the pack's own — not `platform.groundedness`
+  and not a pack evaluator on the platform prompt — in a suite of type `grounding` or `e2e`; an evaluator whose
+  prompt is `platform.knowledge.judge@1` has no `online` block), and coverage rules **K15** (a gate
+  with `>=` or `<=` and a threshold strictly between 0 and 1, in a suite whose dataset has fewer than 30 lines, and no
+  `minCases`. The validator counts every line of the dataset; a metric computed over a subset has fewer
+  still, which `minCases` checks exactly at run time. One warning per gate; its message prints the 95 % interval of
+  the weakest result that still meets the gate at that size: `wilson(k, n)` with `k = ceil(threshold · n − 1e-9)`
+  for `>=` and `k = floor(threshold · n + 1e-9)` for `<=`, as whole percentages (`0.90` over 20 lines reads
+  `70 % – 97 %`); with no lines at all, the whole range, `0 % – 100 %`, still one warning), **K16** (three clauses, each
+  its own issue: a routable capability of execution type `agent` or `retrieval` absent from
+  `quality.objectives`; a pack that has such a capability and no `quality.owner`; and an objective for a
+  capability that can execute a tool — execution type `tool` or `workflow`, or an `agent` whose
+  `allowedCapabilities` include a capability of type `tool` — in a pack with no `quality.reviewPermission`:
+  nobody could be offered its answers for review, 02 §5.11. An agent that only retrieves needs none. Other capabilities may be listed and
+  need not be) and **K17** (two clauses, each its own issue: an `Evaluator` whose dataset has fewer than
+  30 `test` lines of either label; a retrieval capability with `verify: quotes_and_judge` and no evaluator of
+  the pack with `prompt: platform.knowledge.judge@1` whose `target.capability` is that capability). A pack
+  with no `quality` block is valid — only K16 speaks, and only for a pack with an agent or retrieval capability. `bundle.evaluator_datasets` is the only place the
+  validator reads dataset lines for rules about evaluators.
+- **Fixtures and K16.** Every clean `valid_*` fixture must still validate with no coverage warning, checked
+  against all three clauses of K16. What each `quality` block holds:
+  - `valid_knowledge` (retrieval capabilities, routable): `owner`, and one objective with `minPassShare` for the
+    retrieval capability over each source. No `reviewPermission` — it has no capability that can execute a tool
+    (retrieval capabilities only), so the third clause does not apply.
+  - `valid_action`: its agent capability (the one with `mayPropose`) answers a request, so it is **routable**;
+    its `allowedCapabilities` include a tool capability (its lookup), so the third clause applies to it; the
+    block holds `owner`, one objective for that agent capability, and a `reviewPermission` naming a
+    permission the fixture declares, `<domain>.quality.review` (`<domain>` the first segment of the fixture's
+    capability ids), declared in `permissions` with `sensitive: true` and bound by no `roleBindings` default.
+  - `valid_plan`: two read-only tool capabilities and a plan intent, no agent or retrieval capability — **no
+    `quality` block**.
+  - `valid_semantic`: its agent capability is declared `routable: false` and its three semantic-tool
+    capabilities are internal, so **none is routable** — **no `quality` block**.
+  - `valid_minimal`: one routable tool capability — **no `quality` block**; coverage warnings other than K16
+    are expected of it, as before.
+  - `valid_evaluator`: a block with `owner` and `failureModes`, no objectives (above).
+  The C15 mutations start from `valid_knowledge`, which has a block; the K16 mutations from `valid_knowledge`
+  and `valid_action`. None of these fixtures sets `verify: quotes_and_judge`, so K17 does not apply to them,
+  and a gate on a share in a suite of fewer than 30 lines would make K15 fire, so every such gate in these
+  fixtures either carries `minCases` or is an exact one (`==`).
 - The fixture packs `valid_semantic` and `valid_knowledge` must stay free of warnings: keep each to a single
   routable intent (rule K10 then does not apply) or give its routing dataset the ten cases K10 asks for.
 - **`compound_hint`** exactly as 05 §3.5: on folded text, true for two or more `?`, or when any occurrence of
@@ -425,6 +507,8 @@ error) is reported. Minimum set of mutations:
 | SF1 (`reconcile`) | A non-idempotent, uncompensated write that declares `reconcile` is valid; the same without `reconcile` fails |
 | C6 (`undo_`) | A workflow step with id `undo_create` |
 | SF25 | `mayPropose` with six entries; naming an agent capability; a non-routable capability; one without `proposal.summaryTemplate`; one that is also in `allowedCapabilities` |
+| C14 | On `valid_evaluator`, one mutation each: `target.capability` naming a capability that is not routable; one that does not exist (R1 as well); `failureMode: other`; a `failureMode` that is not in the pack's `quality.failureModes`; a `prompt` file that does not exist (V3 as well); a prompt file whose first line is not the header comment, or names another evaluator id or version; `prompt: platform.unknown` (no `@<version>`); `prompt: platform.knowledge.judge@1` with `profile: judge-default`; `profile: embedding-default`; `profile: vision-document-understanding`; `shows: [question]`; a dataset line with no `shown.answer`; a line with no `split`; a line with no `label`; two lines with one `id`; `minTpr: 0.4`; `minTnr: 1.2`; `online.sampleRate: 1.5`; `prompt: platform.knowledge.judge@1` with `profile: fast-classifier` and `online.sampleRate: 0.1`; a gate in a `routing` suite with metric `evaluator:sample.judge.unsupported_statement`; a gate in a `grounding` suite with metric `evaluator:platform.groundedness`; a gate in a `grounding` suite naming a second pack evaluator whose prompt is `platform.knowledge.judge@1`; a gate in a `grounding` suite with metric `evaluator:nobody`. Passing cases: the fixture itself; the same with the `quality.failureModes` removed and `failureMode: should_have_declined` (the platform's list applies); `prompt: platform.knowledge.judge@1` with `profile: fast-classifier`; the pack's own prompt with `profile: fast-classifier`; a gate in a `grounding` suite, and one in an `e2e` suite, with the fixture's evaluator as metric; `prompt: platform.knowledge.judge@1` with `profile: fast-classifier` and no `online` block. V1 cases, in the same file: a dataset line that is not JSON; `critical: "yes"`; `id: 7` — each reported as V1 with the line number, and none as C14 |
+| C15 | On `valid_knowledge`, one mutation each: 21 failure modes; two with one id; the id `Wrong-Figure`; the id `other`; a `description` of 19 characters; one of 301; `reviewPermission` naming a permission the pack does not declare; `reviewPermission` naming a permission the pack declares without `sensitive: true`; an objective naming a capability that is not routable; one naming a capability that does not exist; two objectives for one capability; `minPassShare: 0`; `minPassShare: 1.2`. Passing cases: `minPassShare: 1`; `reviewPermission` naming a permission declared with `sensitive: true` (`valid_action` as it stands); no `failureModes` at all |
 | SF18 | A `push` source without `aclSync`; with `maxAgeHours: 0`; with a `defaultAcl`; a `principalMap` entry whose `to` is `user:someone`; two entries with the same `from`; a `confidential` source whose `defaultAcl` contains `tenant:acme` |
 
 Coverage warnings, in the same file — each asserts the rule id is reported with severity `warning` and that
@@ -437,7 +521,26 @@ Coverage warnings, in the same file — each asserts the rule id is reported wit
 `test_k10_too_few_look_alike_cases`; `test_k10_not_applied_to_a_single_intent_pack`;
 `test_k11_plan_intent_without_example`; `test_k11_too_few_planner_cases`; `test_k11_no_decline_cases`; `test_k11_plan_intent_lists_a_proposing_agent`;
 `test_k12_write_without_summary_template`; `test_k12_r3_step_without_evidence_or_acknowledgements`;
-`test_k12_r2_write_that_only_a_person_can_settle`; `test_k12_idempotent_write_with_retry_none`.
+`test_k12_r2_write_that_only_a_person_can_settle`; `test_k12_idempotent_write_with_retry_none`;
+`test_k15_share_gate_over_few_cases_without_min_cases` (a `>=` gate of 0.90 in a suite of 20 lines → one warning);
+`test_k15_report_line_prints_the_interval` (the same warning's message contains `70 %` and `97 %`, the
+row of 06 §6.3 for 20 cases, and the two numbers equal `wilson(18, 20)` rounded; a suite of 30 lines is not warned about);
+`test_k15_min_cases_silences_it`; `test_k15_interval_for_a_le_gate` (`<=` 0.05 over 20 lines → one warning whose numbers equal `wilson(1, 20)`);
+`test_k15_dataset_with_no_lines` (one warning reading `0 % – 100 %`);
+`test_k15_exact_gate_is_not_a_share` (`==` 1.0 and `<=` 0 over 5 lines → none);
+`test_k16_agent_or_retrieval_capability_without_objective` (the objectives of `valid_knowledge` removed → one warning
+naming each capability); `test_k16_pack_without_owner` (`quality.owner` removed from `valid_knowledge` → one warning; a pack
+with no agent or retrieval capability and no owner → none); `test_k16_other_capabilities_need_no_objective` (`valid_minimal`,
+which has no block → none); `test_k16_pack_without_quality_block` (`valid_knowledge` with no block → both of the first two clauses report);
+`test_k16_objective_on_a_non_retrieval_capability_needs_a_review_permission` (`valid_action` with `quality.reviewPermission`
+removed → one warning naming the agent capability; with it → none; `valid_knowledge` with an extra objective on a
+tool or workflow capability and no `reviewPermission` → one warning; an objective on a retrieval capability needs none;
+an agent whose `allowedCapabilities` are retrieval capabilities only, with an objective and no `reviewPermission` → none; the same agent with a tool capability added → one warning);
+`test_k17_too_few_test_lines` (29 `fail` lines in the `test` split → one warning; 29 `dev` lines do not count);
+`test_k17_quotes_and_judge_without_evaluator` (`valid_knowledge` with `verify: quotes_and_judge` → one warning;
+adding an evaluator with `prompt: platform.knowledge.judge@1` targeting that capability, over a dataset of 30 and
+30 `test` lines → none; an evaluator with a prompt file of the pack does not satisfy it);
+`test_valid_evaluator_pack_has_no_errors_and_no_k16_or_k17`; `test_valid_evaluator_dataset_is_the_generators_output` (runs `make_valid_evaluator_dataset.py` into a temporary file and compares it byte for byte with the committed dataset).
 The governed-action cases build on `valid_action`, which must validate with no errors and no warnings
 (`test_valid_action_pack_is_clean`).
 
@@ -478,13 +581,18 @@ with six members and five verified queries, three semantic tools and their capab
 (`test_valid_semantic_pack_is_clean`).
 Also `test_intent_without_patterns_is_valid` and `test_intent_with_neither_patterns_nor_examples_fails_s11`.
 
+`aep/tests/unit/test_stats.py`: `test_wilson_matches_the_table_of_06_6_3` (18 of 20 → 70 %–97 %; 27 of 30 →
+74 %–97 %; 45 of 50 → 79 %–96 %; 90 of 100 → 83 %–94 %; 180 of 200 → 85 %–93 %, each within one percentage point);
+`test_wilson_of_zero_and_all` (0 of 10 and 10 of 10 stay within 0 and 1); `test_wilson_of_no_cases_is_the_whole_range` (`wilson(0, 0) == (0.0, 1.0)`); `test_wilson_is_pure`.
+
 `aep/tests/unit/test_contract_hash.py`: `test_hash_is_stable`; `test_description_change_is_not_breaking`;
 `test_new_required_input_is_breaking`; `test_removed_output_is_breaking`; `test_breaking_without_major_bump_fails_v2`.
 
 ### Acceptance
 
 ```bash
-cd aep && uv run pytest -m unit tests/unit/test_manifest_models.py tests/unit/test_validator_rules.py tests/unit/test_contract_hash.py
+cd aep && uv run pytest -m unit tests/unit/test_manifest_models.py tests/unit/test_validator_rules.py tests/unit/test_contract_hash.py tests/unit/test_stats.py
+uv run aep registry validate tests/fixtures/packs/valid_evaluator         # "valid: 0 errors, …"; no K16 or K17 line
 uv run aep registry validate tests/fixtures/packs/valid_minimal          # "valid: 0 errors, …" (coverage warnings are expected for a minimal pack)
 uv run aep registry export-schemas && git diff --exit-code schemas/      # generated schemas are committed and current
 ```
@@ -507,14 +615,14 @@ Persistence, lifecycle, signing, executing tools, policy-file validation.
 **Goal.** Store releases and items, move them through the lifecycle, enable packs per tenant, and serve
 tenant- and subject-scoped discovery.
 **Size.** L · **Depends on.** WP-1.1, WP-1.2
-**Read first.** 03 §2.1, §4, §12; 08 §9; 02 §6, §12.2, §21.1, §21.2 (`is_sensitive`, `sensitive_defaults`, `newly_sensitive`); 01 §3.1; 04 §2.3 ("Where each seed comes from"), §4.7 (the two planes — the first table and the
+**Read first.** 03 §2.1, §4, §12; 08 §8.7, §9; 02 §6, §12.2, §15, §21.1, §21.2 (`is_sensitive`, `sensitive_defaults`, `newly_sensitive`); 01 §3.1; 04 §2.3 ("Where each seed comes from"), §4.7 (the two planes — the first table and the
 three paragraphs after it).
 
 ### Deliverables
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0002_registry.py` | 03 §4. Use `rls()` for each table of §4 that carries a `tenant_id`, add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()`; pass `auditor_read=True` only for a table 03 §12 grants to the export role (none here) |
+| `aep/migrations/versions/0002_registry.py` | 03 §4, including `control.model_profiles.provider_model` and `retires_on` (nullable; 02 §15) and the `evaluator` value in the `kind` check of `control.registry_item_versions` (see the first specification note). Use `rls()` for each table of §4 that carries a `tenant_id`, add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()`; pass `auditor_read=True` only for a table 03 §12 grants to the export role (none here) |
 | `aep/src/aep/registry/repository.py` | Releases, items, transitions, tenant packs, overrides, revision |
 | `aep/src/aep/registry/lifecycle.py` | `TRANSITIONS` table (08 §9) and `transition(release, to, actor, comment)` |
 | `aep/src/aep/registry/installer.py` | `submit(bundle, actor) -> release_id`; `autoload(packs_dir, names)` for `dev`/`test` (installs each named pack and walks it to `active`); `enable(tenant_id, pack_id, actor)` and `disable(...)` |
@@ -531,6 +639,14 @@ three paragraphs after it).
 
 ### Specification notes
 
+- **The `Evaluator` kind** (08 §8.7) is a registry item like the others: the installer stores one row per
+  evaluator in `control.registry_item_versions` with `kind = 'evaluator'`, and the snapshot exposes it
+  (`evaluators_for(tenant_id)`, `evaluator(id, version=None)`) with the same active/deprecated rules as any
+  item. Its contract hash covers `target`, `failureMode`, `shows` and `validation`. This work package only
+  stores and serves it; running it is WP-7.10.
+- **Model profiles.** The two new columns are what `aep models pin` (WP-7.4) writes. The profile `judge-default`
+  (purpose `chat`, `gateway_model` `judge-default`, 02 §15) is one of the seeded profiles; its row is created by
+  the profile seed of WP-2.2 (the seventh row), which needs these columns to exist.
 - **Snapshot.** Built from all items whose status is `active` or `deprecated`, plus tenant bindings. Accessors:
   `capability(id, version=None)`, `tool(id, major)`, `agent(...)`, `intents_for(tenant_id)`,
   `capabilities_for(tenant_id)`, `is_enabled(tenant_id, capability_id)`. Look-ups by pinned version may return a
@@ -598,6 +714,8 @@ rejected; re-activation by the suspender rejected.
 | `test_activation_deprecates_previous_version` | v1 `deprecated`, v2 `active`; unique-active index holds |
 | `test_breaking_change_needs_major_bump` | v1.1 with a removed property rejected by V2 |
 | `test_revision_bumps_and_cache_reloads` | Snapshot changes within the poll interval |
+| `test_evaluator_is_stored_and_served` | Submitting the `valid_evaluator` fixture (WP-1.2) stores a row with `kind = 'evaluator'`; once active, `snapshot.evaluator(id)` returns it and `evaluators_for(tenant_id)` lists it for a tenant that has the pack enabled and not for one that has not |
+| `test_model_profiles_have_pin_columns` | After migration 0002, `control.model_profiles` has nullable `provider_model` (text) and `retires_on` (date); an inserted profile without them gets nulls |
 | `test_transitions_are_audited` | One `registry.transition` event per move, tenant `_platform` |
 | `test_suspended_item_not_resolvable` | `capability(id)` returns nothing; pinned look-up raises `capability.revoked` |
 
@@ -746,7 +864,8 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 | File | Content |
 |---|---|
 | `aep/src/aep/policies/bindings.py` | `BindingChange` model; `check_change(tenant, current, change, catalogue, settings, *, service_clients, holders) -> list[Problem]` — the five rules of 02 §21.2, in order; `apply_change(conn, tenant_id, change, actor)`; `impact(conn, tenant_id, change) -> dict` (subjects seen in 30 days who gain or lose each permission); `admin_holders(conn, tenant_id, bindings) -> int` (people on record — `subject_type = 'user'` — seen in 90 days and not locked, holding a principal of an active binding of `platform.access.admin`) |
-| `aep/src/aep/policies/settings_rules.py` | `SETTING_CLASS: dict[str, Literal["operator", "ordinary", "security"]]` — every leaf key of `TenantSettings`, exactly, as 02 §21.3 lists them; a key missing from the map is `security`; `is_tightening(key, old, new) -> bool` — one table (02 §21.3); `classify_patch(old, new) -> Literal["operator", "ordinary", "security_tightening", "security"]` |
+| `aep/src/aep/policies/settings_rules.py` | `SETTING_CLASS: dict[str, Literal["operator", "ordinary", "security"]]` — every leaf key of `TenantSettings`, exactly, as 02 §21.3 lists them; a key missing from the map is `security`; `is_tightening(key, old, new) -> bool` — one table (02 §21.3); `classify_patch(old, new) -> Literal["operator", "ordinary", "security_tightening", "security"]`. The keys of deep dive 08 are classed as in 02 §21.3: ordinary — `quality.review_target_per_week`, `quality.double_review_share`, `quality.online_judge_budget_usd_per_day`; `retention.captured_content_days` is ordinary only when lowered and security when raised (02 §21.3, so `is_tightening` is true for a lowering); security — `content_capture` (whose tightening test uses `effective_content_capture`, WP-1.1), `quality.review_enabled`, `quality.online_evaluation`. Tightenings added to the table: `quality.review_enabled` true → false; `content_capture` moved towards `metadata_only` (`full` → `reference` → `metadata_only`); `quality.online_evaluation` moved towards `off` (`judges` → `code` → `off`) |
+| `aep/src/aep/policies/scopes.py` | Add to `PLATFORM_PERMISSIONS` (WP-1.3 created the table) the two permissions of deep dive 08: `platform.quality.review` and `platform.requests.inspect`, plane `tenant`, sensitive (02 §21.1, §21.2) — binding either waits for a second person and cannot name a broad principal |
 | `aep/src/aep/policies/changes.py` | `AdminChange` (02 §21.3); `ChangeKind` — a small record per kind: `permission` (what a confirmer must hold), `summarise`, `recheck`, `apply`; `ChangeService.register(kind, ChangeKind)`; `.submit(kind, change, ctx, tenant_id) -> Applied \| Held`; `.decide(change_id, decision, comment, ctx, tenant_id)`; `.cancel_for_subject(tenant_id, subject_id)`; `.expire_due(tenant_id, now) -> int`. Kinds registered by `policies` itself: `role_bindings`, `settings`. `pack_enable` is registered from `aep/runtime/container.py` (the composition root), because its `apply` is `installer.enable` and `policies` never imports `registry` (05 §1). `tenant_purge` is registered by WP-7.7 |
 | `aep/src/aep/storage/repositories/admin.py` | Role bindings (with `status`), `admin_changes`, `subject_locks`, `service_clients`, `tenant_capability_overrides`; every write through `control_session(tenant_id=…)` |
 | `aep/src/aep/auth/locks.py` | Add `LockService.lock(tenant_id, subject_id, reason, source, actor, cancel_running)` and `.unlock(tenant_id, subject_id, reason, actor, *, operator)`; both call `LockCheck.invalidate` |
@@ -875,7 +994,12 @@ the table), §12.3, §21.1–§21.5; 03 §3; 05 §1 (the three ports), §2.1;
 `approvals.r2_requires_approval` is security); `test_mixed_patch_takes_most_demanding_class`;
 `test_operator_and_tenant_keys_do_not_mix` (the service answer is `422 request.invalid`);
 `test_lowering_authz_window_is_a_tightening` (`approvals.authz_window_seconds` 604800 → 3600 is immediate;
-raising it is held).
+raising it is held); `test_captured_content_days_lowered_is_immediate_raised_is_held`; `test_quality_keys_have_the_classes_of_02_21_3` (the five `quality.*` keys, `content_capture` and
+`retention.captured_content_days`, one assertion each); `test_content_capture_towards_metadata_only_is_a_tightening`
+(`full` → `reference`, `reference` → `metadata_only` immediate; `metadata_only` → `reference` held);
+`test_online_evaluation_towards_off_is_a_tightening` (`judges` → `code`, `code` → `off` immediate; the reverse
+held); `test_quality_review_enabled_off_is_a_tightening` (true → false immediate, false → true held).
+
 
 `aep/tests/integration/test_administration.py`:
 
@@ -883,6 +1007,7 @@ raising it is held).
 |---|---|
 | `test_plain_grant_applies_at_once` | `200`; version incremented; registry revision bumped; the grantee's next request has the permission |
 | `test_sensitive_grant_is_held` | `202`; nothing granted; `summary.impact` counts the subjects seen holding the principal |
+| `test_review_and_inspect_permissions_are_sensitive` | A binding of `platform.quality.review`, and of `platform.requests.inspect`, to `role:hr_staff` is held (`202`); to `role:employee` is `422` with the sensitive-to-broad-principal reason; nothing is granted either way |
 | `test_requester_cannot_confirm` | `403`; change still `pending` (S67) |
 | `test_second_admin_confirms` | Applied; audit has `admin.change_requested` and `admin.change_decided` with both subjects |
 | `test_refusals_over_http` | S67, through the endpoint: another pack's permission, `platform.*`, and a sensitive permission to `role:employee` are each `422` with their reason; removing the last binding of `platform.access.admin` is `409 last_admin`; nothing changed |

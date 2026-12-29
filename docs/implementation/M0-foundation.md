@@ -52,6 +52,10 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 - `Settings` uses `env_prefix="AEP_"` and `extra="ignore"`. Defaults are the "local" column of 02 §19.
   `validate_for_env()` raises `ValueError` naming the offending variable for each prod-refusal rule listed
   under that table. `create_app` calls it.
+- `AEP_CONTENT_CAPTURE` is typed as the three values `metadata_only` (default), `reference` and `full` (02 §19):
+  any other value fails to load. `validate_for_env()` refuses `full` outside `dev`/`test` and nothing else —
+  `reference` is allowed in every environment, because it keeps the exchange in the platform's own object
+  store rather than on spans. The capture itself arrives in WP-7.1.
 - `new_id("req")` returns `req_` + a 26-character ULID. Reject an unknown prefix with `ValueError`.
 - `PlatformError.__init__(code, message=None, *, details=None)` looks the code up in the catalogue and raises
   `KeyError` at construction for an unknown code. `to_error_info()` returns the `ErrorInfo`.
@@ -65,7 +69,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Cases |
 |---|---|
-| `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture` |
+| `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture`; `test_content_capture_accepts_three_values` (`metadata_only`, `reference`, `full` load in `dev`/`test`; any other value is a validation error); `test_prod_allows_reference_content_capture` (`reference` passes `validate_for_env()` in `prod`; `full` is the refusal above) |
 | `test_ids.py` | `test_format_and_prefix`; `test_unknown_prefix_rejected`; `test_ids_sort_by_creation_time` |
 | `test_hashing.py` | `test_key_order_does_not_matter`; `test_unicode_preserved`; `test_nan_rejected`; `test_known_answer` (a fixed input with its expected SHA-256 hard-coded) |
 | `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message` |
@@ -198,7 +202,7 @@ make aep-down && docker compose ps                        # postgres, api, web s
 
 ### Out of scope
 
-Temporal, Langfuse, Cube configuration (WP-9.1 — the `cube` service may be left out of the file until then),
+Temporal, the engineering-workbench stack (WP-10.3), Cube configuration (WP-9.1 — the `cube` service may be left out of the file until then),
 Kubernetes.
 
 ### Pitfalls
@@ -239,7 +243,7 @@ Kubernetes.
 | `aep/src/aep/observability/audit.py` | `AuditEmitter.emit(conn, event: AuditEvent)` implementing the chain of 03 §9.1; `AuditEmitter.emit_platform(event)`, which opens its own `platform_session()` transaction and writes the event under `_platform`; `verify_chain(conn, tenant_id)` |
 | `aep/src/aep/observability/counters.py` | A minimal in-process counter registry: `inc(name, **labels)` and `value(name, **labels) -> int` (a dict keyed by name and sorted labels; `reset()` for tests). Work packages that must count something before the metrics module exists (WP-1.5, WP-2.1) use it, and their tests read it with `value`. WP-7.1 exports these counters as metrics |
 | `aep/src/aep/cli.py` | `aep db upgrade`, `aep audit verify --tenant`, `aep dev seed` |
-| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`, status `active`; the tenant-plane role bindings of 04 §2.3 for the `platform.*` permissions only (`source='platform'`; pack permissions arrive through `installer.enable` in WP-1.3 — 04 §2.3 "Where each seed comes from") for both; the operator bindings (`platform_admin`, `registry_approver`) **for the operator tenant only** — and, so that scenario S66 has something to defeat, a `role:platform_admin` binding of `platform.killswitch` written straight into `globex`, which the resolver must ignore; the service client `kb-sync-acme` registered to `acme` |
+| `aep/src/aep/devtools/seed.py` | Idempotent: tenants `acme` and `globex`, status `active`; the tenant-plane role bindings of 04 §2.3 for the `platform.*` permissions only (`source='platform'`; pack permissions arrive through `installer.enable` in WP-1.3 — 04 §2.3 "Where each seed comes from"), among them `platform.quality.review` → `role:data_steward` and `platform.requests.inspect` → `role:auditor`, for both; the operator bindings (`platform_admin`, `registry_approver`) **for the operator tenant only** — and, so that scenario S66 has something to defeat, a `role:platform_admin` binding of `platform.killswitch` written straight into `globex`, which the resolver must ignore; the service client `kb-sync-acme` registered to `acme` |
 | `aep/src/aep/api/routers/health.py` | `ready` now checks the runtime database |
 | `deploy/compose/aep.yml` | `aep-migrate` runs `alembic upgrade head && aep dev seed`, with the environment of 07 §2.3: the migrations URL, the control and ops URLs (service name `postgres`, not `localhost`), `AEP_PACKS_DIR`, `AEP_PACKS_AUTOLOAD` and the read-only packs volume. WP-1.3's seed needs them to install and enable the autoloaded packs |
 | `Makefile` | Add `aep-test-int` (07 §4): `pytest -m "integration or security"` against the Compose `postgres`, `opa` and `valkey`. The target exports `AEP_TEST_ADMIN_DB_URL` for the Compose Postgres superuser when it is not already set — without it the database tests would skip and the run would look green |
@@ -291,6 +295,7 @@ Kubernetes.
 | `test_runtime_role_cannot_write_control` | `aep_app` insert into `control.tenants` → permission denied |
 | `test_platform_tenant_cannot_be_used` | `tenant_session("_platform")` raises |
 | `test_platform_session_writes_platform_rows` | Through `platform_session()` and through `control_session("_platform")` an audit event under `_platform` is written and read back; `AuditEmitter.emit_platform(event)` writes one under `_platform` in its own transaction; a session on `acme` cannot read it |
+| `test_seed_binds_review_and_inspect_permissions` | After `aep dev seed`, `acme` has `source = 'platform'` bindings `platform.quality.review` → `role:data_steward` and `platform.requests.inspect` → `role:auditor`; `globex` has them too; re-running the seed adds no row |
 | `test_ops_session_requires_allowed_job` | Unknown job name raises before any query |
 | `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison of `tenant_id` with `app.tenant_id`, alone or AND-ed with more, never with an OR (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep` (the audit table has the same expression as two policies, `tenant_purge_select` and `tenant_purge_delete`, and the test accepts those two instead); it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
 | `test_request_path_roles_cannot_bypass` | `aep_app`, `aep_control` and `aep_purge` are neither superuser nor `BYPASSRLS`, and `pg_auth_members` gives none of them a role that is |

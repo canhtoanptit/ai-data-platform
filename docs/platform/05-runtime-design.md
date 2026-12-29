@@ -14,7 +14,8 @@ Everything here is asynchronous Python 3.12 (`async def`, `asyncio`), SQLAlchemy
 ```
 aep/src/aep/
   sdk/            public surface for domain packs: tool decorator, ToolContext, ToolError, testing helpers
-  common/         ids, hashing, errors, settings, types, redaction, cache keys, i18n, clock
+  common/         ids, hashing, errors, settings, types, redaction, cache keys, i18n, clock, statistics
+                  (the interval, the sign test, the corrected rate — 06 §6.3, §6.8)
   storage/        engine, tenant session, repositories, outbox
   observability/  tracing, metrics, genai attribute names, audit emitter, logging
   auth/           token verifier, tenant resolver, principal, service-client registry, subject record and
@@ -37,7 +38,10 @@ aep/src/aep/
   routing/        discovery, entity resolution, decision table, clarification
   response/       template renderer, grounded summariser
   runtime/        RequestService — the request pipeline that ties the above together; tenant lifecycle
-  evaluation/     suites, runners, gates, the containment check, the isolation check
+  evaluation/     suites, runners, gates, judges and their validation, the containment check,
+                  the isolation check
+  quality/        the request record, the review queue for answers, verdicts, judges on live traffic, the
+                  quality figure and its evidence
   api/            FastAPI app, routers, middleware, error handlers, SSE
   worker/         Temporal worker entry point, background jobs
   devtools/       mock LLM server, dev key generation, seed scripts
@@ -49,7 +53,7 @@ aep/src/aep/
 | Layer (top to bottom) | Modules |
 |---|---|
 | 7 Entry points | `api`, `worker`, `cli`, `devtools` |
-| 6 Pipeline | `runtime`, `evaluation` |
+| 6 Pipeline | `runtime`, `evaluation`, `quality` |
 | 5 Decisioning | `routing`, `planning`, `orchestration`, `response` |
 | 4 Capabilities | `agents`, `tools`, `knowledge`, `semantic`, `approvals`, `intent`, `memory`, `guardrails` |
 | 3 Platform services | `registry`, `policies`, `models`, `auth` |
@@ -59,7 +63,8 @@ aep/src/aep/
 Modules in the **same** layer may import each other where this document shows one using another
 (`knowledge`, `tools`, `agents` and `intent` use `guardrails` — the stages of 02 §20.1 and content
 marking; `tools` uses `semantic` in its semantic adapter; `registry` uses `policies` to
-check a pack's policy file) — write each layer
+check a pack's policy file; `quality` uses `evaluation` to run a judge, and never the reverse) — write
+each layer
 with import-linter's `:` separator, which permits sibling imports. Sibling pairs that must stay apart are
 separate `forbidden` contracts:
 
@@ -1035,7 +1040,11 @@ unable to contain workflows, the deepest call chain is request → plan task →
 child executions are added.
 
 Afterwards it validates the result against the capability output schema, stores it in `task_outputs` with its
-classification and taint, and returns a `CapabilityResult(output, output_ref, tainted, usage)`.
+classification and taint, and returns a `CapabilityResult(output, output_ref, tainted, usage)`. An executor
+may hand back, beside its output, an `evidence` object — the knowledge answerer's trace is the one there is
+(02 §14.3). The invoker stores it in `task_outputs.evidence` on the same row — every output row also
+carries the request's id — and passes it to nobody: not
+to the caller, not to a model, not to a later step. The request record is its only reader (02 §5.11).
 
 **Taint of a result.** A tool result is tainted as the gateway reports (`ToolResult.tainted`, 02 §11.3); a
 retrieval answer when any passage came from a source that is not trusted in the tenant (02 §20.7); an
@@ -1717,6 +1726,11 @@ lists it under `contains`.
 `respond` is one of `json` (returned as the message content), `text`, or `tool_calls`
 (`[{ name, arguments }]`). Fixtures are tried in file order, files in name order; the first match wins. With no match: for `platform.intent.classify` it returns "no intent"; for anything else it returns HTTP
 422 naming the unmatched prompt, so a missing fixture is loud.
+
+The judging profile is scripted the same way: `judge-default` routes to the model `mock-judge`, and a judge's
+prompt is matched by its id like any other: a platform judge by `platform.knowledge.judge`, a pack's by its
+evaluator's id, which the header comment of its prompt file carries (08 §8.7). `aep eval judge --mode mock` does not use the server at all: it scripts the judge in
+process from each dataset line's `mock_result` (06 §6.8).
 
 `/v1/embeddings` returns a deterministic **hashing embedding**: fold the text, take word unigrams and bigrams,
 hash each to an index in `[0, 1024)` and a sign, accumulate, L2-normalise. Texts that share words land close

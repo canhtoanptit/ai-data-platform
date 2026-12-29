@@ -594,7 +594,7 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 | `aep/src/aep/response/renderer.py` | Attach evidence as `output.artifacts`; set `output.warnings`; set `output.interpretation` |
 | `aep/src/aep/runtime/finalize.py`, `aep/src/aep/runtime/service.py` | When the assistant message is stored, put `output.interpretation` (if any) in `content_meta.interpretation` — on the inline path and the durable path alike |
 | `aep/src/aep/memory/context_window.py` | `ConversationContext` messages carry `interpretation` from `content_meta` |
-| `domain_packs/sample_pack/` | Agent `sample.briefing_agent`, capability `sample.briefing.create`, intent `sample.briefing_request`, permission `sample.briefing.read` bound to `role:employee`, prompt, schemas, fixtures `briefing-step-1`, `briefing-step-2`, `briefing-forbidden-tool` |
+| `domain_packs/sample_pack/` | Agent `sample.briefing_agent`, capability `sample.briefing.create`, intent `sample.briefing_request`, permission `sample.briefing.read` bound to `role:employee`, prompt, schemas, fixtures `briefing-step-1`, `briefing-step-2`, `briefing-forbidden-tool`. `pack.yaml` also gains its first `quality` block, because `sample.briefing.create` is the pack's first capability whose answer a model composes and rule K16 would warn from here on: `owner: people-operations`; `reviewPermission: sample.quality.review`, a permission declared in the pack's `permissions` with `sensitive: true` and no default binding (C15 and K16's third clause need both — the agent's answers use tools, 02 §5.11); and one objective `{ capability: sample.briefing.create, minPassShare: 0.90 }`. WP-6.2 adds the objective for `kb.policies.search`, WP-8.2 the failure modes and the evaluator; [usecases/01 §1.7](../usecases/01-sample-pack.md) is the specification |
 
 ### Specification notes
 
@@ -670,6 +670,8 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 `test_offers_only_allowlisted_and_authorised`; `test_final_answer_schema_is_the_output_schema`;
 `test_descriptions_come_from_capability_manifests`.
 
+`aep/tests/integration/test_sample_pack_quality.py`: `test_sample_pack_validates_without_k16` (`validate_pack` on `domain_packs/sample_pack` reports no K15, K16 or K17 issue and no C15 error); `test_review_permission_is_sensitive_and_unbound` (the pack declares `sample.quality.review` with `sensitive: true`, and no `roleBindings` entry names it).
+
 `aep/tests/unit/test_numeric_grounding.py`: `test_exact_and_rounded_match`; `test_percent_and_thousands_separators`;
 `test_invented_number_reported`; `test_small_integers_and_years_exempt`.
 
@@ -730,8 +732,8 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_agent_functions.py \
   tests/unit/test_numeric_grounding.py tests/unit/test_agent_calls.py tests/unit/test_agent_runtime.py \
-  tests/integration/test_agent_capability.py
-uv run aep registry validate ../domain_packs/sample_pack
+  tests/integration/test_agent_capability.py tests/integration/test_sample_pack_quality.py
+uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
 uv run python -c "import langchain" 2>&1 | grep -q ModuleNotFoundError    # LangChain itself is not installed
 make aep-up && cd aep && uv run pytest -m e2e tests/e2e/test_agents.py
 ```

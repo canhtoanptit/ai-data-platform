@@ -13,7 +13,7 @@ that fills in file-level detail in the same format as the earlier milestones.
 |---|---|---|
 | WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3 |
 | WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.7, WP-7.8 |
-| WP-10.3 Langfuse | Prompt or model work needs side-by-side comparison and annotation | WP-7.1 |
+| WP-10.3 The engineering workbench | Prompt or model work in development or staging needs side-by-side comparison and annotation | WP-7.1 |
 | WP-10.4 Identity hardening | A downstream system accepts only identity-provider tokens (A); leavers must be stopped without anyone calling the lock (B); a tenant requires its own identity provider (C); the portal's tokens must be useless to a thief (D) | WP-5.4, WP-5.2, WP-1.5 |
 | WP-10.5 Red-team suite and event bus | Before production; or when an ADR-008 threshold is met | WP-7.2, WP-4.2 |
 
@@ -158,34 +158,44 @@ values).
 
 ---
 
-## WP-10.3 — Langfuse for LLM engineering
+## WP-10.3 — The engineering workbench
 
-**Goal.** Optional side-by-side prompt and model analysis, fed by trace fan-out, without touching platform code.
+**Goal.** Optional side-by-side prompt and model analysis, fed by trace fan-out, without touching platform code:
+the `llmops` profile runs Langfuse, and the same collector exporter can point at Opik or MLflow instead.
+Development and staging only.
 **Size.** S
-**Read first.** 06 §5.2, §2.4; 07 §2.1 (the Langfuse row).
+**Read first.** 06 §5.2, §2.4; 07 §2.1 (the Langfuse stack row); [deep dive 08 §3.2](../deep-dives/08-evaluation-and-observability.md).
 
 ### Deliverables
 
 | Path | Content |
 |---|---|
 | `deploy/compose/llmops.yml` | The Langfuse stack (web, worker, its own Postgres, ClickHouse, Redis, object storage) and an OpenTelemetry Collector, profile `llmops` |
-| `deploy/otel/collector.yaml` | The two-pipeline configuration of 06 §5.2 |
+| `deploy/otel/collector.yaml` | The two-pipeline configuration of 06 §5.2 (`traces/ops` strips the content attributes, `traces/llm` feeds the `otlphttp/workbench` exporter). The exporter is Langfuse's; the Opik and MLflow endpoints and the MLflow header sit beside it as the commented alternatives of 06 §5.2 |
 | `Makefile` | `llmops-up`, `llmops-down` |
-| `docs/runbooks/llmops.md` | Enabling content capture for one tenant; what Langfuse is and is not for |
+| `docs/runbooks/llmops.md` | Enabling `full` content capture in a development or staging environment; what the workbench is and is not for; how to point the exporter at Opik or MLflow instead (the endpoint, and for MLflow the `x-mlflow-experiment-id` header and the version it needs: 3.6 or later, SQL backend), and what each store lacks (06 §5.2's table) |
 
 ### Specification
 
 - With the profile on, `aep-api` and `aep-worker` export to the collector instead of straight to the tracing
   backend; the collector fans out. With it off, nothing changes.
-- The pipeline feeding the general tracing backend strips the content attributes; only the Langfuse pipeline
-  can carry them — and only for tenants whose settings allow capture.
+- The pipeline feeding the general tracing backend strips the content attributes; only the workbench pipeline
+  can carry them. Content is on spans only at level `full` (06 §2.4), which exists in `dev` and `test` alone —
+  the platform refuses to start with it elsewhere — so the workbench is a development and staging tool. A
+  tenant's `reference` capture puts nothing on spans and so nothing in the workbench; production review lives
+  in the platform (WP-7.9).
+- The spans carry the grouping attributes WP-7.1 sets (`gen_ai.conversation.id`, `aep.subject.ref`, and the
+  `langfuse.*` attributes for Langfuse); this work package adds no instrumentation.
 - Validate the collector file with `otelcol-contrib validate` in CI. Pin every image by digest after pulling.
-- Langfuse is not the audit trail and not the source of cost truth; the runbook says so.
+- The workbench is not the audit trail, not the source of cost truth and not where an expert reviews production
+  answers; the runbook says so. A team that already runs Opik or MLflow uses that and leaves the profile off.
 
 ### Tests
 
-Collector configuration validates; with capture off, a request's trace in Langfuse has no message content;
-with platform and tenant capture on, it has redacted content; the general backend has none in both cases.
+Collector configuration validates; with the platform ceiling `AEP_CONTENT_CAPTURE=metadata_only`, a request's
+trace in the workbench has no message content; with `full` (`dev`), it has redacted content; the general
+backend has none in both cases. With the exporter changed to the Opik or the MLflow alternative, the file
+still validates.
 
 ### Acceptance
 
@@ -195,7 +205,8 @@ pseudonymous user reference.
 ### Out of scope
 
 Langfuse prompt management as the source of prompts (prompts stay in the repository), datasets synchronisation,
-enterprise features that need a licence.
+enterprise features that need a licence, running an Opik or MLflow stack (the deployment's own), and any
+production use: review, verdicts and the quality figure are the platform's (WP-7.9, WP-7.10).
 
 ---
 

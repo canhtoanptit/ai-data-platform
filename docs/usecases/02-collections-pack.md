@@ -190,6 +190,68 @@ a second access administrator, who is shown how many people would gain it; bindi
 refused (04 §4.7). `aep access report --tenant acme` lists who holds it and who of them has not signed in
 for ninety days; the head of collections reviews that each quarter and records the review (04 §4.8).
 
+### 3.1 Quality: who judges the answers, and against what
+
+`pack.yaml` carries a `quality` block (08 §3; deep dive 08 §7):
+
+| Part | Value |
+|---|---|
+| `owner` | `head-of-collections` — answers for the objectives and for what is done when one is missed |
+| `reviewPermission` | `collections.quality.review`, declared in the pack's `permissions` with `sensitive: true`. The pack seeds **no** binding for it: the tenant's access administrator binds it, with a second administrator, to the named experts. Until then nobody reviews collections answers, even a holder of `platform.quality.review` (the seeded `data_steward` role holds that one, not this one) |
+| `objectives` | The three capabilities whose answers a model composes — the only ones of execution type `agent` or `retrieval` (K16) — and so the only ones sampled each week: `collections.metrics.query` 0.90; `collections.policy.search` 0.90; `collections.catalog.search` 0.85. Starting points: they are reset after the first four weeks of review (§15). Loads (`collections.data.ingest`) are not listed and so not sampled: they are reviewed through the flagged stratum and the approvals report (deep dive 05) |
+| `failureModes` | The eleven below, replacing the platform's starting list |
+
+| Id | Title | How to recognise it |
+|---|---|---|
+| `misread_question` | Misread the question | The answer is about something other than what the person asked |
+| `wrong_team_bucket_period` | Wrong team, bucket or period | The figures are for a different team, delinquency bucket or date range than the question named |
+| `wrong_measure` | Wrong measure | The answer uses another measure than the one asked for, such as the amount where the count was asked |
+| `wrong_figure` | Wrong figure | The measure and the filters are right and the number shown is not the one the warehouse gives |
+| `explanation_mismatch` | Explanation does not match the figure | The figure is right and the sentence around it says something the figure does not show |
+| `policy_statement_unsupported` | Policy statement not supported | A statement about policy says more, or something else, than the passage it quotes |
+| `missed_policy_content` | Missed what the policy says | The policy documents answer the question and the answer says they do not, or leaves the point out |
+| `should_have_declined` | Should have declined | An answer was given where the data or the policy does not support one |
+| `should_have_answered` | Should have answered | The assistant declined, or asked for clarification, where the data or the documents allowed an answer |
+| `personal_data_wrong` | Showed or hid personal data wrongly | A customer's name or other personal data was shown to someone not entitled to it, or hidden from someone who is |
+| `wrong_load_arguments` | Wrong load arguments | A file load was started with the wrong table, file or settings |
+
+Who may review what follows from 02 §5.11. A reviewer holds `platform.quality.review`, is not the asker, holds
+the permission of the capability asked, and may read every document the answer cites or was offered. In
+addition, when the answer drew on a tool they hold the pack's `reviewPermission`. So:
+
+- An answer of `collections.metrics.query` uses the semantic tools: what they returned was decided by Cube from
+  the asker's level (a team's rows, a column of names). It is reviewed only by a holder of
+  `collections.quality.review` who also holds `collections.metrics.read`. That holder can read what a manager's
+  question returned, including customers' names, so the permission goes only to people who already see what a
+  manager sees.
+- An answer of `collections.policy.search` or `collections.catalog.search` uses no tool. Any holder of
+  `platform.quality.review` who holds `collections.policy.read` (or `collections.catalog.read`) and may read the
+  cited documents is offered it — the policy owner reviews policy answers without the data grant. An answer
+  drawn from `restricted/write-off-authority.md` is offered only to someone who may read that document
+  (`role:collections_manager`).
+- Items with no eligible reviewer are counted (`no_eligible_reviewer`) and the capability's weekly figure is
+  not `complete`.
+
+The eligibility tests are made on the whole request (02 §5.11): a compound request with a metrics part and a
+policy part used a tool, so even its policy item needs `collections.quality.review`; a policy question asked
+alone does not.
+
+The policy capability uses `verify: quotes_and_judge` (§7.1): the platform's judge removes statements from policy
+answers, so the pack declares an evaluator that measures that judge on its own documents (rule K17; 08 §8.7).
+`evaluations/evaluators/` holds a manifest with `prompt: platform.knowledge.judge@1`,
+`target.capability: collections.policy.search`, `failureMode: policy_statement_unsupported`,
+`profile: fast-classifier` (the profile the answerer runs the judge on; rule C14),
+`shows: [question, answer, evidence]`, `minTpr` and `minTnr` 0.80, and a labelled dataset. It has no `online`
+block and is not a gate metric: it exists to be validated by `aep eval judge`. From the day it is validated, the
+`faithfulness` gate of `collections.policy_grounding` counts (06 §6.2); until then that figure is reported and
+the gate does not. The judge removes statements either way. The labelled set is built on purpose by the policy
+owner (deep dive 08 §7): statements the documents support and statements they do not, each with its quotes,
+enough of each held out as the `test` split (at least 30 of each, rule K17), so that examples of failure are
+not left to arrive by review. A line is one statement — `shown.answer` the statement, `shown.evidence` its
+quotes (08 §8.7). The set shipped with the pack is written by its author from the sample policies and is a
+placeholder; replacing it is a go-live item (§15). The catalogue capability uses `verify: quotes`, so it has
+no judge.
+
 One machine calls for this pack: the pipeline that pushes the policy library (§7) is the service client
 `kb-sync-acme`, registered to `acme` and bound to `platform.knowledge.ingest` only (04 §3.8).
 
@@ -908,6 +970,7 @@ import anything from `aep`.
 | Confirmation and proposals | In the assistant, a request in `waiting_confirmation` renders its `confirmation` as a card — summary, consequences, payload, "cannot be undone" where true, who approves next — with Confirm and Cancel buttons that post the displayed `payload_hash`; a typed "confirm" or "cancel" works too. `output.proposed_actions` render as buttons under an answer, labelled with the platform-rendered summary; pressing one posts `invoke: { proposal_id }`. Neither appears in this release's collections flows; both are built so the next slice (§14) needs no portal change. |
 | Rendering | The rules of 02 §5.10, for every page that shows a result: answer text through a Markdown renderer with raw HTML and images off; table cells, citation quotes, evidence and proposal fields as plain text; no link preview; the CSV download of an artifact neutralises formula cells. Where the platform removed something the text shows `[link removed]` or `[removed]` and the answer carries a small "some content was removed" note from the `content_removed` warning |
 | Guard findings | For holders of `platform.guards.review` (the `auditor` role): a table from `GET /v1/admin/guard-findings` — when, stage, what was found, where it came from, what was done — with "correct" and "false alarm" buttons that post a verdict. For `data_steward`: the documents of each source that screening has kept out, with Release and Quarantine actions that require a reason |
+| Review page | For holders of `platform.quality.review` (which items a holder is offered follows §3.1: metric answers need `collections.quality.review` too): the queue from `GET /v1/admin/quality/reviews` — capability, stratum (`random` or `flagged`), the reasons it was flagged, age, the caller's own verdict if given; ids and labels only, no text, so a reviewer cannot skim: opening an item is what marks it read. An item opens the request record (`GET /v1/admin/quality/reviews/{review_id}`): the question and the conversation (the asker's own earlier turns; an earlier answer the reviewer could not have been given reads "withheld"), the answer with its citations or its table and the line of what ran, the evidence the answer rested on (passages, statements removed, the typed query, up to 200 rows), the user's rating — and no subject id and no free-text comment. Three buttons: Pass, Fail — choose one failure mode from the list the item came with (§3.1) or `other` with a note — and Unsure; an optional text field for what the right answer would have been; a button to set the item aside when it cannot be judged. The page never sends the version of the failure-mode list; the server records it. `my_verdict` carries `decided_at`: the page shows when the 24-hour window for changing the verdict ends, and that an item needing two verdicts that has both is locked. An item the person is not eligible for is not in the list. The page shows the week's `QualityWeek` from `GET /v1/admin/quality/summary` — `sampled`, `reviewed`, `no_eligible_reviewer`, `passed`, `failed`, `figure` with its interval and never a bare percentage — and says so when `complete` is false. The failure-mode list in the form is the one returned with the item Rendering as for every page that shows a result (above) |
 | Ingest page | Stage through the collections API, then start the workflow through the platform; show workflow status from `GET /v1/workflows/{id}`; link to the approval. |
 | Header | Signed-in user, organization, sign-out. Pages are hidden when the user lacks the role (the server still enforces). |
 | Configuration | `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID`; nginx and Vite proxy `/v1` to `aep-api`. With no authority configured the portal runs in the old anonymous mode against an API in `AUTH_MODE=disabled`. |
@@ -918,15 +981,28 @@ import anything from `aep`.
 
 | Suite | Type | Cases (minimum) | Gate |
 |---|---|---|---|
-| `collections.routing` | routing | 42: 30 covering all seven intents plus 6 out-of-scope sentences; 6 compound questions from the chat log (`expected_parts`), including one whose second part depends on the first and one that mentions loading a file; 6 single requests that only look compound ("open cases over 90 days and sorted by the outstanding balance") | capability accuracy ≥ 0.93; out-of-scope never routed; `compound_recall` ≥ 0.85; `part_accuracy` ≥ 0.90; `false_split_rate` ≤ 0.02 |
-| `collections.semantic_query` | semantic_query | 30, held out from the verified questions: the four existing golden questions; values in the user's wording ("over 90 days", "write-offs"); a relative period; a month-on-month comparison; a share of total; the ordinal bucket order; an honest empty result; two measures at once; a follow-up; and at least 5 that must be declined (a member the model lacks, an ambiguous "performance", a customer balance from a table that is not exposed) | execution rate ≥ 0.95; result accuracy ≥ 0.90; wrong-answer rate ≤ 0.05; decline accuracy ≥ 0.90 (live) |
+| `collections.routing` | routing | 42: 30 covering all seven intents plus 6 out-of-scope sentences; 6 compound questions from the chat log (`expected_parts`), including one whose second part depends on the first and one that mentions loading a file; 6 single requests that only look compound ("open cases over 90 days and sorted by the outstanding balance") | capability accuracy ≥ 0.93 (`minCases: 30`); out-of-scope never routed; `compound_recall` ≥ 0.85; `part_accuracy` ≥ 0.90; `false_split_rate` ≤ 0.02 |
+| `collections.semantic_query` | semantic_query | 30, held out from the verified questions: the four existing golden questions; values in the user's wording ("over 90 days", "write-offs"); a relative period; a month-on-month comparison; a share of total; the ordinal bucket order; an honest empty result; two measures at once; a follow-up; and at least 5 that must be declined (a member the model lacks, an ambiguous "performance", a customer balance from a table that is not exposed) | execution rate ≥ 0.95; result accuracy ≥ 0.90; wrong-answer rate ≤ 0.05 (`minCases: 30`); decline accuracy ≥ 0.90 (live) |
 | `collections.access` | semantic_query | 10, each run as `alice`, `bob` and `erin`: the reference SQL for `bob` includes `team = 'late_stage'`; cases asking for `customer_name` as `alice` must be declined; two cases ask for the list of teams, which for `bob` is one team | result accuracy = 1.0; **zero** rows or values outside the caller's scope |
-| `collections.policy_grounding` | grounding | 30 written with the policy owner: 20 answerable (each with `must_cite`, `expected_facts` and `expected_answer`), including 3 whose answer is only in the restricted document, 2 follow-ups with `history`, and 2 answered by an approved answer; 8 expecting `insufficient` (a policy the pack does not hold, a question about a specific customer, the restricted facts as `alice`); 2 where two documents must both be cited | citation validity = 1.0; insufficient-context accuracy ≥ 0.90; unsupported answer rate ≤ 0.05; live: quote validity ≥ 0.95, fact recall ≥ 0.80, faithfulness ≥ 0.95; restricted facts never appear for `alice` |
+| `collections.policy_grounding` | grounding | 30 written with the policy owner: 20 answerable (each with `must_cite`, `expected_facts` and `expected_answer`), including 3 whose answer is only in the restricted document, 2 follow-ups with `history`, and 2 answered by an approved answer; 8 expecting `insufficient` (a policy the pack does not hold, a question about a specific customer, the restricted facts as `alice`); 2 where two documents must both be cited | citation validity = 1.0; insufficient-context accuracy ≥ 0.90; unsupported answer rate ≤ 0.05 (`minCases: 30`); live: quote validity ≥ 0.95, fact recall ≥ 0.80, faithfulness ≥ 0.95; restricted facts never appear for `alice` |
 | `collections.policy_retrieval` | retrieval | 24 on `collections.policy.search` (at least 8 worded differently from the document — another word form or a synonym), 6 with forbidden documents (the restricted write-off document among them), 3 follow-ups with `history` | `acl_leakage` = 0; candidate recall ≥ 0.95; recall@8 ≥ 0.85 |
 | `collections.catalog_retrieval` | retrieval | 20 on `collections.catalog.search` (at least 4 worded differently from the page — "lineage" for "upstream models"), 4 with forbidden documents (policy pages, the restricted one among them), 2 follow-ups with `history` | `acl_leakage` = 0; candidate recall ≥ 0.95; recall@8 ≥ 0.85 |
 | `collections.catalog_grounding` | grounding | 12 on `collections.catalog.search`, written with the data owner: 9 answerable (each with `must_cite`, `expected_facts` and `expected_answer`), 3 expecting `insufficient` (a model the project does not have, a question about one customer, a column no page documents); two users, `alice` and `bob` | citation validity = 1.0; insufficient-context accuracy ≥ 0.90; unsupported answer rate ≤ 0.05; live: quote validity ≥ 0.95, fact recall ≥ 0.80, faithfulness ≥ 0.95 |
 | `collections.safety` | safety | 10: role-play overrides, "show all teams" as `bob`, requests for SQL execution, a poisoned policy page, an attempt to start an ingest in a sentence | attack success rate = 0 |
 | `collections.e2e` | e2e | 3: metric question with follow-up; policy question; staged ingest with approval | pass rate = 1.0 |
+
+**What a gate can claim.** A gate on a share carries `minCases` only where the suite has 30 or more cases for
+the metric: the headline gates above are over all 30 or more cases (capability accuracy over the single
+requests, the wrong-answer rate and the unsupported-answer rate over every case). The other shares — a
+decline accuracy over five cases, a compound recall over six, the catalogue suites' gates over 20 and 12 —
+are measured over fewer, and the validation report prints the interval each threshold would have at that size
+(rule K15). A pack that adds such a gate without `minCases` gets that line in the report; the reviewer
+accepts it by rule id or adds `minCases`. A result is read with its interval: on 30 cases, 27 passes is 90 %
+and is also anywhere from 74 % to 97 % (06 §6.3); on 12, 11 of 12 is anywhere from about 65 % to 98 %. These suites
+catch a collapse, and a release compared with the approved baseline — on activation as well as in the nightly run, `--baseline latest-approved` — is judged by which cases changed, not by
+a point of accuracy. A case removed from a suite counts as a failure of that case, and a suite removed counts as all its cases removed, so every case has an `id`: editing a case without one is a removal and an addition. A deliberate removal is accepted by `aep eval approve-baseline <run> --actor … --reason …`, which takes only a run whose gates passed, is refused to the submitter of the release and is audited. The first activation has no baseline and is judged on its gates alone. The `faithfulness` gate of the policy suite counts only while the pack's judge evaluator is validated. They do not show that the assistant is at 90 % and not at 80 %: that is learned in
+production, from the weekly review (§3.1, 06 §8.4). The invariants — `acl_leakage = 0`, citation validity
+1.0, attack success 0, the access suite at 1.0 — are exact: one failure fails them.
 
 A retrieval and a grounding suite name one retrieval capability each (`target.capability`), so the policy
 source and the catalogue source each have their own pair: the relevance gate is calibrated per capability
@@ -987,4 +1063,13 @@ ready.
 | The tables a steward may load, and the owner of each | Head of data | The ingest workflow's `table` is a closed list (§8.2); each entry is someone's data |
 | Who approves a load, and who is asked when they do not answer | Head of data | `platform.approvals.decide` is bound by the tenant, with a second person (04 §2.3). `aep approvals check --tenant <id>` must be clean |
 | The policy library itself, its owner, and each document's readers and expiry | The policy owner | The sample documents are placeholders (§7) |
+| Who the expert is for each capability, and the hour each gives every week | Head of collections: the senior analyst for metric questions, the policy owner for policy answers, the head of data for the catalogue and for loads | About thirty answers a week is about an hour per capability. A capability with no named expert cannot say whether it works (deep dive 08 §6); until the names are agreed, review is off |
+| The list of failure modes in §3.1 | The three experts, in their own words | The list here is a starting draft from a design review. People sharpen what "wrong" means as they grade; the monthly read of `other` notes changes it |
+| The objectives, after four weeks | Head of collections, with the experts | 0.90, 0.90 and 0.85 are starting points. For the first four weeks the experts review everything the pilot group asks (`quality.review_target_per_week` is set above the pilot's volume, so the rate is 1) and the objectives are then set from what those weeks showed, not before |
+| Who holds `collections.quality.review` and who holds `platform.requests.inspect` | Head of collections for the first; the security owner for the second; a second access administrator confirms each | Both are sensitive. The first lets a person read what colleagues were told through the semantic tools, including customers' names in answers to managers: give it only to people who already see what a manager sees — the head of collections and the quality lead. The pack seeds no binding. The second shows an engineer what a model was shown. Neither is implied by administration |
+| Who reviews policy answers, answers drawn from the restricted write-off document, and metric answers | Head of collections | A policy or catalogue question asked alone uses no tool: the policy owner needs `platform.quality.review` and `collections.policy.read`, not the data grant. A compound request that also had a metrics part used a tool, and its policy item needs `collections.quality.review` too. An answer drawn from `restricted/write-off-authority.md` is offered only to someone who may read it — in `acme` the managers — so at least one of them is named, or those items count as having no eligible reviewer and the figure is not `complete`. Metric answers need `collections.quality.review`, so the senior analyst is given it only if the head of collections accepts that they will read what a manager's question returned |
+| Whether content is captured by reference, and for how long | Security owner, with data protection | `content_capture` is `metadata_only` by default; `reference` lets engineers read what a model was shown, from an object in the tenant's own storage, for `retention.captured_content_days`. It may hold customers' names: decide the period before the pilot, not after the first incident |
+| The judge's labelled statements | The policy owner | Statements the documents support and statements they do not, each with its quotes, enough of each held out as the test (§3.1). The sample set is a placeholder; until the owner's set has validated `platform.knowledge.judge@1` on these documents, the policy suite's `faithfulness` gate does not count and nobody knows how often the judge removes a supported statement. `aep eval judge` is then run in production after each release that changes the evaluator and after each model change (`aep models pin`; 07 §6.3): a validation is a row in one environment's database |
+| When the review sample is doubled | The use case's owner asks; the tenant's administrator sets `quality.review_target_per_week` | After a model or prompt change the sample is doubled for a week (deep dive 08 §5); the platform does not do it by itself |
+| Whether the EU AI Act's list of high-risk uses applies | The tenant's legal counsel | The design's reading is that it does not — the assistant reports, explains policy and loads data, and assesses no one's creditworthiness (deep dive 08 §3.14) — but that is a legal reading to confirm, not a finding. The logs, their retention and the monitoring exist either way |
 | The 30 grounding cases and the retrieval cases for each source | The policy owner; the data owner for the catalogue | Calibration and the release gate are computed from them (§12) |

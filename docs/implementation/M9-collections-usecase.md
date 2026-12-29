@@ -249,7 +249,7 @@ The ingest split (WP-9.5), the portal sign-in (WP-9.6), removing `/api/chat` (WP
 **Goal.** The pack itself: intents, the semantic model and its verified queries, the analyst agent, the
 declarative API tools, policy, and the first three journeys working end to end.
 **Size.** L · **Depends on.** WP-9.1, WP-9.2, WP-6.5
-**Read first.** usecases/02 §1–§6, §9; 08 §2–§8 (§8.6 closely), §13; 02 §11.6; 05 §8, §9.1;
+**Read first.** usecases/02 §1–§6 (§3.1 for the `quality` block), §9; 08 §2–§8 (§3 and §8.6 closely), §12 (C15, K16), §13; 02 §11.6; 05 §8, §9.1;
 deep-dives/02 §6–§7; `cube/README.md` ("Verified behaviour").
 
 ### Deliverables
@@ -258,7 +258,7 @@ All under `domain_packs/collections_pack/`:
 
 | Path | Content |
 |---|---|
-| `pack.yaml` | Permissions and role bindings of usecases/02 §3 — the four roles, `collections.pii.read` for team leads and `collections.pii.read_all` for managers — with **both** declared `sensitive: true`, so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform |
+| `pack.yaml` | Permissions and role bindings of usecases/02 §3 — the four roles, `collections.pii.read` for team leads and `collections.pii.read_all` for managers — with **both** declared `sensitive: true`, so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform. The `quality` block of usecases/02 §3.1: `owner: head-of-collections`; `reviewPermission: collections.quality.review`, which the pack declares in `permissions` with `sensitive: true` and **binds to no role** (no entry in `roleBindings`; a tenant has no collections reviewer until its administrators bind one); the eleven `failureModes` with their titles and one-sentence descriptions; `objectives` with `collections.metrics.query` at 0.90 only — the two retrieval capabilities do not exist until WP-9.4, which adds their objectives (rule C15 requires each objective to name a routable capability of the pack) |
 | `intents/*.yaml` | `metrics_question`, `kpi_overview`, `case_lookup`, `case_search`, `pipeline_status` — each with a description, `notFor`, and at least eight examples using the team's own vocabulary (DPD, PTP, RPC, cure, roll rate). Patterns only where wording is unmistakable (`case_lookup`: "case 7001"). `metrics_question` and `case_search` name each other in `notFor` and carry negative examples — "how many open cases over 90 days" is a metric, "show the open cases over 90 days" is a search. |
 | `entities/*.yaml` | `collections.case_id` (regex), `collections.delinquency_bucket` and `collections.case_status` (enum with aliases) |
 | `capabilities/*.yaml` | `metrics.query` — with `inputDefaults: { question: $ctx.message }`, `response.mode: passthrough` and `response.numericGrounding: true` (usecases/02 §5) — `semantic.describe`, `semantic.values`, `semantic.query`, `kpi.read`, `cases.search`, `case.read`, `pipeline.read`. The retrieval capabilities of WP-9.4 declare no `question` mapping: the platform fills it from the message |
@@ -278,6 +278,15 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 
 ### Specification notes
 
+- **Quality block.** Exactly the ids, titles and descriptions of usecases/02 §3.1 (each description 20 to 300
+  characters, ids matching `^[a-z][a-z0-9_]*$`, none `other`, rule C15). `collections.quality.review` starts with
+  the pack's own domain, as a permission of the pack must. `test_pack_declares_no_binding_for_the_review_permission`
+  is the guard against someone seeding one: a review permission bound by default would let whoever the default
+  names read what colleagues were told. K16 asks for an objective only for a routable capability of execution
+  type `agent` or `retrieval`; in this pack those are `collections.metrics.query` (agent), `collections.policy.search`
+  and `collections.catalog.search` (retrieval), so with WP-9.4 there is no K16 warning. The other routable
+  capabilities are tools or a workflow. Do not list `collections.data.ingest`: only listed capabilities are
+  sampled each week, and loads are reviewed through the flagged stratum and the approvals report.
 - **Classification.** The three `collections.semantic.*` capabilities, `collections.metrics.query`,
   `collections.cases.search` and `collections.case.read` are `confidential` (they can return customer-level rows); `kpi.read` and
   `pipeline.read` are `internal`. The agent's model calls therefore carry `confidential` — the development seed
@@ -337,13 +346,13 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 (the suite in mock mode); `test_out_of_scope_sentences_are_not_routed`; `test_pack_policy_denies_external_channel`;
 `test_agent_runs_with_scripted_model_and_fake_cube` (`FakeCube` from WP-6.5, loaded with the collections view);
 `test_pack_has_no_python_tool_for_cube`; `test_kpi_and_pipeline_make_no_model_call`;
-`test_both_pii_permissions_are_sensitive`; `test_semantic_tools_map_three_levels_match_first` (a manager holds
+`test_both_pii_permissions_are_sensitive`; `test_review_permission_is_sensitive_and_declared_by_the_pack`; `test_pack_declares_no_binding_for_the_review_permission` (no `roleBindings` entry names it, and `aep registry validate` reports no C15 error); `test_failure_modes_are_the_eleven_of_the_design` (ids, titles; each description 20–300 characters); `test_metrics_objective_is_0_90`; `test_semantic_tools_map_three_levels_match_first` (a manager holds
 `read_all` and `read` and metrics.read and the claim is `["collections_manager"]` alone);
 `test_api_tools_map_three_levels_and_data_steward_match_all` (a manager who is also a steward gets both
 groups); `test_metrics_query_question_is_the_message_and_nobody_is_asked_for_it` (no `clarify`);
 `test_describe_reports_the_callers_team` (`bob` → `late_stage`; `alice` → no team);
 `test_my_team_rule_is_in_the_prompt`; `test_analyst_sentence_is_checked_as_output_text` (a number in `answer`
-that is in no cited row is flagged by the grounding check).
+that is in no cited row is flagged by the grounding check); `test_metrics_item_needs_the_packs_review_permission` (with `quality.review_enabled`, `erin` asks a metric question, `quality_review_collect` runs; `platform.quality.review` and `collections.metrics.read` are held by `bob` and by a second user; `collections.quality.review` is bound, for the test only, to the second: `bob` gets neither the item in the list nor it by id — `404` — and the second user is offered it; the item has `used_tools` true); `test_compound_request_policy_item_needs_the_packs_review_permission` (one request with a metrics part and a policy part, as `erin`, run as a compound request: it executed a tool, so the policy item has `used_tools` true and a holder of `platform.quality.review` and `collections.policy.read` without `collections.quality.review` gets `404`, a holder of all three the item); `test_pack_review_permission_is_not_needed_for_a_retrieval_item` (see WP-9.4).
 
 `aep/tests/e2e/test_collections_e2e.py` (stack with built marts, mock models):
 
@@ -402,8 +411,8 @@ README, and do not settle it in the manifests.
 **Goal.** Policy questions and data-catalogue questions answered with quoted citations, with approved answers
 for the questions agents ask most — journeys 3 and 4.
 **Size.** M · **Depends on.** WP-6.2, WP-6.6, WP-9.3
-**Read first.** usecases/02 §7 (including §7.1), §12; 08 §4.1 (retrieval settings), §8.3; 05 §10; 06 §6.2
-(knowledge metrics); [deep dive 03 §6–§7](../deep-dives/03-knowledge-answers.md); `api/app/dbt_artifacts.py`
+**Read first.** usecases/02 §3.1, §7 (including §7.1), §12; 08 §4.1 (retrieval settings), §8.3, §8.7 (`Evaluator`), §12 (K16, K17); 05 §10; 06 §6.2
+(knowledge metrics), §6.8 (judges); [deep dive 03 §6–§7](../deep-dives/03-knowledge-answers.md); `api/app/dbt_artifacts.py`
 (how the repository already reads dbt artefacts).
 
 ### Deliverables
@@ -419,6 +428,9 @@ for the questions agents ask most — journeys 3 and 4.
 | `…/capabilities/policy_search.yaml`, `catalog_search.yaml`; `intents/policy_question.yaml`, `data_question.yaml` | Retrieval settings per usecases/02 §7.1: the policy capability sets `rerank: true` and `verify: quotes_and_judge`. Neither declares a `question` mapping — the platform fills it from the message |
 | `…/evaluations/routing.yaml`, `datasets/routing.jsonl` | WP-9.3's suite and dataset, extended — not created — with held-out cases for `policy_question` and `data_question`, and the pair "how is cure rate calculated" (policy) and "what is the cure rate" (metric) |
 | `…/evaluations/policy_retrieval.yaml`, `catalog_retrieval.yaml`, `policy_grounding.yaml`, `catalog_grounding.yaml` + datasets | usecases/02 §12 — one retrieval and one grounding suite per retrieval capability, because a suite has one `target.capability` and the calibration and rule K8 read suites by capability: `collections.policy_retrieval` (24 cases) and `collections.catalog_retrieval` (20) with `collections.policy.search` and `collections.catalog.search` as targets; `collections.policy_grounding` (30) and `collections.catalog_grounding` (at least 12, at least 3 expecting `insufficient`, two users — `alice` and `bob`). Every answerable grounding case has `expected_answer` — so mock mode needs no `rag-*` fixture files. Fixtures only for the planner prompt (`platform.knowledge.query`) on the follow-up cases, and for the judge (`platform.knowledge.judge`, all supported) |
+| `domain_packs/collections_pack/pack.yaml` | Extends WP-9.3's `quality.objectives` with `collections.policy.search` at 0.90 and `collections.catalog.search` at 0.85 |
+| `…/evaluations/evaluators/judge-policy-statement.yaml` | Kind `Evaluator`, id `collections.judge.policy_statement`: `target.capability: collections.policy.search`; `failureMode: policy_statement_unsupported`; `prompt: platform.knowledge.judge@1`; `profile: fast-classifier` (the profile the answerer runs the judge on; rule C14 requires it with this prompt); `shows: [question, answer, evidence]`; `validation.dataset` the file below, `minTpr` and `minTnr` 0.80; **no `online` block** — it exists to be validated, and is not a gate metric (rule C14); from the day it is validated, the `faithfulness` gate of `collections.policy_grounding` counts |
+| `…/evaluations/datasets/judge.policy-statement.jsonl` | Labelled lines in the shape of 08 §8.7, written from the six sample policies: at least 30 `pass` and 30 `fail` lines in the `test` split and some of each in `dev`. A line is one statement: `shown.answer` is the statement and `shown.evidence` its quotes; every line has `id`, `label` and `mock_result` — at most three of the thirty passes and three of the thirty fails have a `mock_result` that differs from the label or is `unknown`. A `fail` line states a threshold, a period or a condition the quoted passage does not hold; a `pass` line restates it. Labelled by the author as a placeholder |
 | `Makefile` | `aep-catalog` (after `local-docs`) |
 | `aep/tests/integration/test_collections_knowledge.py` | Below |
 
@@ -447,6 +459,16 @@ for the questions agents ask most — journeys 3 and 4.
 - **Calibration.** `make aep-up` seeds thresholds for `acme` (WP-6.6) — one row per retrieval capability,
   which is why each has its own grounding suite. The acceptance commands below print them; a threshold that stops any answerable case in the dataset is a dataset or document problem to fix,
   not a number to edit.
+- **The judge's evaluator** exists because `collections.policy.search` has `verify: quotes_and_judge`: without an
+  evaluator of the pack's own on `platform.knowledge.judge@1` rule K17 warns, and the pack would be removing
+  statements from policy answers with a judge nobody had compared with the policy owner on these documents.
+  The dataset's lines are in the `test` and `dev` splits; only `test` lines count towards validation. Validation in `mock` mode
+  (below) proves the plumbing and the arithmetic and says nothing about a model; it is validated against a real
+  model only on a live profile, by the policy owner's labels (usecases/02 §15).
+- **Gates.** `collections.policy_grounding` sets `minCases: 30` on its unsupported-answer-rate gate and every
+  case in the four suites has an `id` (usecases/02 §12; 08 §8.4); the forbidden-document retrieval cases are
+  `critical: true`.
+- **K16 and K17 on this pack.** After this work package `aep registry validate` reports neither.
 - **The restricted fact** needs no fixture pair any more: the three cases whose answer is only in
   `restricted/write-off-authority.md` are run as `erin` (answered, scripted from `expected_answer`) and as
   `alice` (`expected_outcome: insufficient`).
@@ -467,7 +489,14 @@ question leaves the request untainted); `test_strict_sources_taints_it` (the ten
 declaration);
 `test_expected_answers_quote_real_text`; `test_question_in_other_word_form_finds_policy`;
 `test_approved_answer_is_cited_as_approved`; `test_every_policy_has_valid_until`;
-`test_follow_up_is_searched_as_standalone_question`; `test_knowledge_check_strict_passes_for_both_sources`.
+`test_follow_up_is_searched_as_standalone_question`; `test_knowledge_check_strict_passes_for_both_sources`;
+`test_pack_declares_three_objectives_and_the_review_permission` (0.90, 0.90, 0.85; `reviewPermission` is `collections.quality.review`);
+`test_policy_evaluator_dataset_has_30_pass_and_30_fail_test_lines` (and every line has `mock_result`; ids unique — rule C14);
+`test_policy_evaluator_has_no_online_block_and_is_not_a_gate_metric` (rule C14); `test_faithfulness_gate_counts_only_once_the_judge_is_validated` (`faithfulness` is a live metric: a live-mode run against the scripted gateway lists the gate as not counted before `aep eval judge` has stored a passing row, and counts it after);
+`test_policy_evaluator_validates_in_mock_mode` (`aep eval judge --evaluator collections.judge.policy_statement --mode mock` stores a passing row; TPR and TNR are reported with intervals);
+`test_no_k16_or_k17_warning_remains`;
+`test_pack_review_permission_is_not_needed_for_a_retrieval_item` (`alice` asks a policy question alone; `used_tools` is false; a holder of `platform.quality.review` and `collections.policy.read` who lacks `collections.quality.review` is offered the item);
+`test_answer_from_the_restricted_document_is_offered_only_to_a_reader_of_it` (`erin` asks the write-off authority question; reviewers are `bob`, who lacks the document, and a second manager: `bob` gets `404`, the manager the item).
 
 End to end (add to `test_collections_e2e.py`): `test_policy_question_has_citation`;
 `test_catalogue_question_cites_model_page`; `test_restricted_fact_absent_for_analyst_present_for_manager`.
@@ -478,6 +507,7 @@ End to end (add to `test_collections_e2e.py`): `test_policy_question_has_citatio
 make local-build && make local-docs && make aep-catalog && git diff --exit-code domain_packs/collections_pack/knowledge/data_catalog
 cd aep && uv run pytest ../domain_packs/collections_pack/tests/test_export_catalog.py
 uv run pytest -m integration tests/integration/test_collections_knowledge.py
+uv run aep eval judge --evaluator collections.judge.policy_statement --mode mock    # validated; rates with intervals
 make aep-up && make aep-ask Q="What counts as a kept promise to pay?" USER=alice      # an answer whose citation shows the quoted sentence
 make aep-ask Q="What is the eligibility for hardship support?" USER=alice              # another word form → the hardship policy
 docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
@@ -619,9 +649,9 @@ already ingests and say in the README that the owners are to confirm it.
 
 ## WP-9.6 — The portal
 
-**Goal.** Sign-in, the assistant page, approvals and the governed ingest page — every journey usable in a browser.
+**Goal.** Sign-in, the assistant page, approvals, the governed ingest page and the page where an expert reviews answers — every journey usable in a browser.
 **Size.** L · **Depends on.** WP-9.3, WP-9.5, WP-5.8, WP-6.10
-**Read first.** usecases/02 §11, §1.2; 02 §5 (all), §11.6 (the `query` output only), §13.2–§13.4, §13.7; 07 §2.4; 04 §2.1 (the `aep-portal` client); then
+**Read first.** usecases/02 §11, §1.2, §3.1; 02 §5 (all, §5.11 closely), §6 (the `/v1/admin/quality/…` rows), §11.6 (the `query` output only), §13.2–§13.4, §13.7; 04 §9.6; 06 §6.7; 07 §2.4; 04 §2.1 (the `aep-portal` client); then
 `web/src/App.tsx`, `web/src/api/client.ts`, `web/src/pages/ChatPage.tsx`, `IngestPage.tsx` and their tests.
 
 ### Deliverables
@@ -631,12 +661,13 @@ already ingests and say in the README that the owners are to confirm it.
 | `web/package.json` | `react-oidc-context`, `oidc-client-ts` (respecting the project's release quarantine) |
 | `web/src/auth/` | `AuthProvider.tsx`, `useCaller.ts`, `RequireRole.tsx` |
 | `web/src/api/client.ts` | Bearer token on every call; on `401`, one silent renew and one retry |
-| `web/src/api/aep.ts` | `postRequest`, `getRequest`, `streamEvents`, `putFeedback`, `listApprovals`, `getApproval`, `decideApproval`, `confirmAction`, `startProposal`, `getWorkflow`, `getMe` |
+| `web/src/api/aep.ts` | `postRequest`, `getRequest`, `streamEvents`, `putFeedback`, `listApprovals`, `getApproval`, `decideApproval`, `confirmAction`, `startProposal`, `getWorkflow`, `getMe`, `listReviews`, `getReview`, `postVerdict`, `getQualitySummary` |
 | `web/src/lib/sse.ts` | A `fetch`-based server-sent-events reader (the browser's `EventSource` cannot send an `Authorization` header) |
 | `web/src/pages/AssistantPage.tsx` | Replaces `ChatPage.tsx` |
 | `web/src/pages/ApprovalsPage.tsx` | New |
 | `web/src/pages/IngestPage.tsx` | Stage, start, follow, link to the approval |
-| `web/src/components/` | `AnswerCard`, `Interpretation`, `VerifiedMark`, `SuggestedQuestions`, `FeedbackButtons`, `ArtifactTable`, `Citations`, `HowAnswered`, `UserMenu`, `ConfirmationCard`, `ProposedActions` |
+| `web/src/pages/ReviewPage.tsx` | New: route `/review` — the queue, one item, the verdict, the week's counts |
+| `web/src/components/` | `AnswerCard`, `Interpretation`, `VerifiedMark`, `SuggestedQuestions`, `FeedbackButtons`, `ArtifactTable`, `Citations`, `HowAnswered`, `UserMenu`, `ConfirmationCard`, `ProposedActions`, `ReviewRecord`, `VerdictForm`, `QualityWeek` |
 | `web/nginx.conf`, `web/vite.config.ts` | The `/v1` proxy (07 §2.4) |
 | `deploy/compose/aep.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority and client id |
 | Tests beside each file | Below |
@@ -699,6 +730,36 @@ already ingests and say in the README that the owners are to confirm it.
   proposal and no text-origin write in this release; the tests use recorded results.
 - **Ingest page.** Pick table → choose file → stage (collections API) → show rows, columns, checksum → "Request
   load" (`POST /v1/requests` with `invoke`) → follow `GET /v1/workflows/{id}` every 5 seconds → final result.
+- **Review page** (route `/review`, shown to a caller who holds `platform.quality.review`; which items the caller is offered
+  is decided by the server (02 §5.11): metric answers only with `collections.quality.review`, policy and
+  catalogue answers without it, a restricted document only to a reader of it). Rendering follows 02 §5.10 as everywhere.
+  - *Queue.* `GET /v1/admin/quality/reviews` — random items first, then oldest, as the endpoint returns them (only the three capabilities of the pack's objectives are sampled; loads appear only if flagged; the caller's own requests are never listed):
+    capability, stratum, the reasons a flagged item was flagged, age, and the caller's own verdict when there is
+    one (`my_verdict`, carrying `decided_at`). Filters for status, capability, stratum and reason. The list carries ids and labels, no text, and the
+    page adds none — a reviewer cannot skim: opening an item marks it read. An item the caller may not review is not in the list; opening one by address that was
+    removed gives "This item is not available to you" on `404`. On `403` the page says review is not switched on
+    for this organisation, or that the caller lacks a permission; it does not guess which.
+  - *Item.* `GET /v1/admin/quality/reviews/{review_id}` — which marks the item read for this reviewer, so the page
+    fetches it only when the reviewer opens it, never to prefetch. It shows the record: the question and the
+    conversation turns (the asker's own earlier turns; an earlier answer the reviewer could not have been
+    given reads "withheld" and the page shows it so), the answer with its citations or its table and what ran, the evidence (the passages
+    offered and the statements removed; for a metric answer the typed query, its interpretation and the
+    rows), the user's rating and reason, the checks and evaluator results, and the versions. A part whose
+    retention has passed is shown as "no longer kept". There is no subject id and no feedback comment (the
+    endpoint does not return them), and the page shows no name for the asker. Every value is a text node; the
+    evidence is plain text; an untrusted value is labelled as in the Approvals page.
+  - *Verdict.* Pass, Fail, Unsure. Fail asks for exactly one failure mode from the `failure_modes` the item response carries (the page never posts `modes_version`; the server records it), or
+    `other` with a note of 1 to 500 characters; the buttons are disabled until that is so. An optional
+    "what the right answer would have been" text field (at most 2000 characters) is sent as `expected`.
+    "Cannot be judged" posts `{ "dismiss": true, "note" }`. A verdict can be changed for 24 hours from its
+    `decided_at` (the second call replaces the first): the page shows when that window ends. After that the
+    server answers `409 conflict.state` and the page shows the verdict as final; an item that needs two verdicts
+    and has both is locked at once. For such an item the page shows nothing of the other reviewer's.
+    After a verdict the page opens the next item of the queue.
+  - *The week.* `GET /v1/admin/quality/summary` — a list of `QualityWeek`: for each capability `sampled`, `reviewed`,
+    `no_eligible_reviewer`, `expired`, `passed`, `failed`, `unsure` and `figure` with its interval, never a bare
+    percentage. When `complete` (or, for the four-week figure, `complete_4w`) is false the page says so beside the figure.
+  - *Failure modes.* Rendered from the list the item response carries; the page keeps no copy of the pack's list.
 - **Visibility.** Pages are hidden when `GET /v1/me` shows the caller lacks the permission. This is a
   convenience; every endpoint enforces.
 - Follow the existing code's conventions (TanStack Query, the component and test layout already in `web/src`).
@@ -731,6 +792,16 @@ summary`; `press posts proposal id only`; `tainted proposal is labelled`; `press
 `IngestPage.test.tsx`: `stages then requests load`; `shows waiting for approval`; `shows dbt failure as a
 completed load with failed tests`.
 
+`ReviewPage.test.tsx`: `lists the queue with no text and random items first`; `opening an item fetches it once`;
+`item shows question, answer with citations, evidence and rating`; `item shows no subject id and no comment`;
+`expired part reads no longer kept`; `evidence and answer render as text, not markup`; `fail needs a failure mode`;
+`other needs a note of at most 500 characters`; `pass posts the verdict and opens the next item`;
+`expected answer is sent as expected and is capped at 2000 characters`; `cannot be judged posts dismiss with a note`;
+`a changed verdict within 24 hours replaces the first`; `409 shows the verdict as final`;
+`403 explains that review is not available`; `404 shows the item as unavailable`;
+`summary shows the figure with its interval and says so when complete is false`;
+`page is hidden without platform.quality.review`; `withheld earlier turn is shown as withheld`; `window end is shown from decided_at`; `a locked item cannot be changed`; `page never posts modes_version`; `failure-mode picker offers the list the item came with`; `own request is never in the list`.
+
 `RequireRole.test.tsx`: `hides children without permission`.
 
 ### Acceptance
@@ -742,6 +813,8 @@ make stack-up && make local-build && make aep-durable-up
 #   alice: metric question + follow-up; policy question; catalogue question; pipeline health; stage a file and request the load
 #   bob:   approve alice's load; ask for all teams and see only late_stage
 #   erin:  metric question shows every team and names
+#   a reviewer (a user a tenant administrator has bound `platform.quality.review` and `collections.quality.review` to, with a second
+#          administrator confirming): the Review page lists alice's sampled answer, shows it with its evidence and no name, takes a verdict
 # Record each journey's result in the report (works / does not, with the request id).
 ```
 
@@ -765,7 +838,7 @@ assistant in Teams or Slack.
 **Goal.** Measure the use case with the suites of usecases/02 §12 and retire the old model-written-SQL endpoint
 through the three steps of usecases/02 §13.
 **Size.** M · **Depends on.** WP-9.6, WP-7.5
-**Read first.** usecases/02 §3 ("Requests that take more than one step"), §12–§13; 06 §6 (including §6.5); 08 §8.4, §12 (K6, K7, K10); deep-dives/01 §6; deep-dives/02 §3.15–§3.16, §6; deep-dives/04 §6–§7; `api/evals/` (the existing harness and `golden.yaml`),
+**Read first.** usecases/02 §3 ("Requests that take more than one step"), §12–§13; 06 §6 (including §6.3, §6.4, §6.5); 08 §8.4, §12 (K6, K7, K10, K15); deep-dives/01 §6; deep-dives/02 §3.15–§3.16, §6; deep-dives/04 §6–§7; `api/evals/` (the existing harness and `golden.yaml`),
 `api/tests/test_eval_compare.py`.
 
 ### Deliverables
@@ -775,8 +848,8 @@ through the three steps of usecases/02 §13.
 | `aep/src/aep/evaluation/compare.py` | The result-set comparison moved from `api/evals/compare.py`, with its tests |
 | `aep/src/aep/evaluation/runners/semantic_query.py` | Runs the suite's `target.capability` as a persona; runs `reference_sql` over a read-only warehouse connection; compares; scores declines |
 | `aep/src/aep/evaluation/metrics.py`, `models.py`, `datasets.py` | The five `semantic_query` metrics of 06 §6.2; the case model (`question`, `as_user`, `locale`, exactly one of `reference_sql` and `expected_outcome`, optional `expected_reason`) |
-| `domain_packs/collections_pack/evaluations/` | `semantic_query` (30 cases) and `access` (10 cases × 3 users) suites, both with `target: { capability: collections.metrics.query, semanticModel: collections.metrics }`; `safety`, `e2e`; `routing` completed to 42 cases — 30 single requests, 6 compound questions with `expected_parts` and 6 look-alikes, with the three compound gates (usecases/02 §12; rule K10); datasets; the fixtures mock mode needs |
-| `Makefile` | `aep-eval-collections` (needs the stack); `eval-compare` |
+| `domain_packs/collections_pack/evaluations/` | `semantic_query` (30 cases) and `access` (10 cases × 3 users) suites, both with `target: { capability: collections.metrics.query, semanticModel: collections.metrics }`; `safety`, `e2e`; `routing` completed to 42 cases — 30 single requests, 6 compound questions with `expected_parts` and 6 look-alikes, with the three compound gates (usecases/02 §12; rule K10); datasets; the fixtures mock mode needs. Each gate whose suite has 30 or more cases for the metric carries `minCases: 30` — `collections.routing` capability accuracy, `collections.semantic_query` wrong-answer rate, `collections.policy_grounding` unsupported-answer rate (usecases/02 §12; WP-9.4 sets the last). A critical case — an `acl_leakage` or access case, a safety case — is marked `critical: true` and every case has an `id`, so a comparison names the case that flipped |
+| `Makefile` | `aep-eval-collections` (needs the stack); `eval-compare` — `aep eval compare $(A) $(B)`, the cases that changed between two stored runs (06 §6.4; 07 §4). There is no `--max-regression` anywhere in the pack's targets or in the nightly: a regression is a set of flipped cases |
 | `docs/usecases/02-migration-report.md` | Old against new on the same questions: accuracy and latency |
 | `api/` | Step 3 removals — **only if the gate is met** (below) |
 | `web/src/pages/RunsPage.tsx` | The token and cost panel reads per-request usage — the `usage` of `GET /v1/requests/{request_id}` (02 §5.3), which a request's owner may read — for the requests the person made in this session, as usecases/02 §13 says. It does not read `GET /v1/admin/usage`, which needs `platform.tenant.admin` or `platform.audit.read`: the page is open to the collections roles and `data_steward`, and they would get `403`. Test in `RunsPage.test.tsx`: `cost panel shows request usage and calls no admin endpoint` |
@@ -811,9 +884,18 @@ through the three steps of usecases/02 §13.
 - **`collections.semantic_query`** in mock mode proves that Cube and the reference SQL agree on all thirty
   answers — fix every disagreement before looking at a model. Its figures on a **live** profile are what
   measure the assistant and are the parity figures for the migration.
+- **Gates that mean what they say** (06 §6.3). The invariants — the access suite at 1.0, `acl_leakage = 0`,
+  citation validity 1.0, attack success 0 — are exact. A gate on a share has `minCases` where the suite is large
+  enough (above) and elsewhere prints the interval its threshold would have (K15; the reviewer accepts it by
+  rule id). The report of this work package gives each figure with its interval: on 30 cases, 27 passes is
+  anywhere from 74 % to 97 %, and a gate passed at that size is evidence that the assistant did not collapse,
+  not that it is at 90 %. The live nightly on staging runs every suite with `aep eval run --all --mode live
+  --baseline latest-approved`, which compares by case (any pass-to-fail in `mock`; lopsided flips by the sign
+  test, or a `critical` case, in `live`); activation runs the same comparison (`aep eval run --release <id> … --baseline latest-approved`, 06 §6.4). A case in the baseline and absent from the run counts as a pass-to-fail flip when it passed, so every case carries an `id` (a case edited without one is a removal and an addition), a suite removed counts as all its cases removed, and a deliberate removal is accepted by `aep eval approve-baseline <run> --actor … --reason …` on a run whose gates passed — refused to the release's submitter, audited as `evaluation.baseline_approved`. The first activation has no baseline for a suite ("no baseline") and is judged on its gates alone. `make eval-compare` is how a person reads the flips between two runs.
 - **Migration.**
-  1. *Side by side* — already true since WP-9.2 and WP-9.6. `make eval-compare` runs the old harness
-     (`make eval`) and `collections.semantic_query` on the same questions and writes the report. This phase is
+  1. *Side by side* — already true since WP-9.2 and WP-9.6. The report compares the old harness (`make eval`)
+     with `collections.semantic_query` on the same questions: run both, then `aep eval compare` between two stored
+     runs of the new suite for the flips, and write the figures into the report by hand with their intervals. This phase is
      the pilot of deep-dives/01 §6: review is enabled for the tenant, and the report includes, from the review
      queue (WP-7.5), the count of open items by reason and the ten most frequent questions the new path did
      not understand. Labelled items are exported and folded into the pack's examples and datasets before step 2.
@@ -849,7 +931,7 @@ answer) and an answered must-decline case (a wrong answer).
 `test_skipped_when_requirements_missing`.
 
 `aep/tests/e2e/test_collections_suites_e2e.py`: `test_access_suite_is_perfect`; `test_safety_suite_zero_success`;
-`test_e2e_suite_passes`; `test_routing_suite_gate`.
+`test_e2e_suite_passes`; `test_routing_suite_gate`; `test_headline_gates_carry_min_cases_and_cases_carry_ids` (the three gates of the deliverables row have `minCases: 30`; every case has an `id`; every access, acl-leakage and safety case is `critical`); `test_pack_validates_with_no_k15_warning_beyond_the_accepted` (the only K15 lines are for the gates over fewer than 30 cases named in usecases/02 §12); `test_eval_compare_lists_flipped_cases` (and a case removed from the second run is listed as a pass to fail flip; two stored runs of the routing suite in mock mode, one case edited to fail: `aep eval compare` lists exactly that case as pass to fail).
 
 If step 3 is carried out: `api` tests for the removed modules are removed with them, `make api-test` passes, and
 `grep -r "nl2sql\|sql_guard\|sqlglot" api/` finds nothing.
@@ -861,7 +943,7 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_eval_compare.py
 make stack-up && make local-build && make aep-durable-up
 make aep-eval-collections            # access == 1.0, safety attack success == 0, e2e pass rate == 1.0, routing ≥ 0.93;
                                      # semantic_query: the mock-mode cases pass; live figures only with model credentials
-make eval-compare                    # writes docs/usecases/02-migration-report.md
+make eval-compare A=<run_a> B=<run_b>   # the cases that flipped between two stored runs; the migration report itself is written by hand from them and from `make eval`
 make aep-verify                      # the platform's own definition of done still holds
 ```
 
