@@ -4,6 +4,11 @@
 [ADR-002](./ADR-002-orchestration-engines.md); amends the classifier contract of
 [ADR-018](./ADR-018-understanding.md)
 
+> **Followed up 2026-12-15 by [ADR-022](./ADR-022-governed-actions.md)**, which answers the first item under
+> "Revisit when". A model-written plan still contains no write, and no plan is confirmed as a whole. An agent
+> may instead return a *proposed action* — checked, stored and inert — which its user starts as a governed
+> request of their own, confirmed and approved like any other.
+
 ## Context
 
 ADR-016 gave the platform one executable shape, the `Plan`, with a validator in front of it and a pure core
@@ -33,8 +38,8 @@ or too loose:
 follow-up conversation; several independent parts in one message; an authored workflow; an agent; a
 model-written plan. Two rules enforce it:
 
-- **What a model sequences only reads.** An agent's allow-list (rule S4) and a plan intent's capability list
-  (rule S19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is an authored
+- **What a model sequences only reads.** An agent's allow-list (rule SF4) and a plan intent's capability list
+  (rule SF19) accept read-only capabilities of tier R0 or R1. A sequence that changes state is an authored
   workflow.
 - **A plan intent is declared.** The planner runs only for an intent with `strategy: plan`, over that intent's
   2 to 12 capabilities. The unused `ComplexitySignals` are removed.

@@ -39,7 +39,7 @@ telemetry — is an adopted subsystem running as its own service.
 ## Security implications
 
 In-process modules share memory, so a compromised dependency sees everything the process sees. Mitigations:
-three database roles limit what the request path can write; the policy engine and model gateway are separate
+separate database roles limit what the request path can write; the policy engine and model gateway are separate
 processes; domain-pack code is admitted in-process only at the trusted tier (ADR-010).
 
 ## Revisit when

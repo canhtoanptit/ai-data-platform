@@ -46,12 +46,22 @@ Created by the `db-init` job (cluster-level objects cannot live in a migration).
 | `aep_migrator` | LOGIN, owns all objects | Alembic only | DDL |
 | `aep_app` | LOGIN, **no** BYPASSRLS | Runtime request path in `aep-api` and `aep-worker` | DML on `runtime`, `knowledge`; SELECT on `control`; INSERT+SELECT on `audit` |
 | `aep_control` | LOGIN, **no** BYPASSRLS | Control-plane modules (`registry`, `admin`) | DML on `control`; INSERT+SELECT on `audit`; SELECT on `runtime` |
-| `aep_ops` | LOGIN, **BYPASSRLS** | Worker maintenance jobs only (retention sweeps, usage rollups, cross-tenant evaluation) | DML on `runtime`, `knowledge`; SELECT on `control`, `audit` |
-| `aep_auditor` | LOGIN | Human auditors, SIEM export | SELECT on `audit`, `runtime.policy_decisions`, `runtime.approval_*` |
+| `aep_ops` | LOGIN, **BYPASSRLS** | Worker maintenance jobs only (retention sweeps, usage rollups, cross-tenant evaluation) — and only for statements that must span tenants; a job that works tenant by tenant opens a tenant session for each | DML on `runtime`, `knowledge`; SELECT on `control`, `audit` |
+| `aep_purge` | LOGIN, **no** BYPASSRLS | `aep tenants purge` only, from a one-off job (04 §5.2). Every tenant-scoped table has a policy for it (§2.1) that lets it reach the rows of the tenant its session is set to — and only while that tenant is `offboarding`, past its grace period, and carries a purge authorisation the control plane wrote. Holding this role's credential is therefore not enough to delete anything | SELECT and DELETE on the row-secured tables of `TENANT_DATA_MAP` that a purge deletes, `audit.audit_events` among them: the only role that can delete an audit row. SELECT on its own session's row of `control.tenants`. No INSERT, no UPDATE, nothing on a table without a row policy |
+| `aep_auditor` | LOGIN | The audit export to a SIEM. It reads every tenant's audit records, so it is an operator's role: a tenant's own auditor uses the audit API, never this | SELECT on `audit`, `runtime.policy_decisions`, `runtime.approval_*`, `runtime.proposed_actions`, `runtime.guard_findings` (§12) |
 
 Why three application roles: a bug or SQL injection on the request path (`aep_app`) cannot alter the registry, role bindings or policy bundles, because that role has no write privilege on `control`. This is the database half of "the LLM may recommend; only deterministic platform code may authorize".
 
-Connection settings (see 02-contracts §19): `AEP_DB_RUNTIME_URL`, `AEP_DB_CONTROL_URL`, `AEP_DB_OPS_URL`, `AEP_DB_MIGRATIONS_URL`.
+`aep_ops`, `aep_auditor` and `aep_migrator` cross tenants. They exist for jobs; the conditions under which a
+person uses one are in 04 §5.3. No request, tool, agent or pack code can obtain any of them: the application
+holds their connection strings only in the worker's job runner and the migration job. `aep_purge` does not
+cross tenants, and its connection string is held by no running service at all: outside `dev` and `test` it
+is supplied to the one-off job that runs an authorised purge, and to nothing else.
+
+Why a role of its own for the purge: someone must be able to delete a departed tenant's audit rows and
+control records, and it should not be the worker's standing maintenance role, which runs every night.
+
+Connection settings (see 02-contracts §19): `AEP_DB_RUNTIME_URL`, `AEP_DB_CONTROL_URL`, `AEP_DB_OPS_URL`, `AEP_DB_MIGRATIONS_URL`, `AEP_DB_PURGE_URL`.
 
 ---
 
@@ -63,7 +73,7 @@ Connection settings (see 02-contracts §19): `AEP_DB_RUNTIME_URL`, `AEP_DB_CONTR
 | Enumerations | `text` + `CHECK` constraint. Never a Postgres `ENUM` type (painful to migrate). |
 | Timestamps | `timestamptz`, UTC, default `now()`. The application sets `updated_at` explicitly; there are no triggers. |
 | JSON | `jsonb`. Every `jsonb` column's shape is defined in 02-contracts and validated by a Pydantic model before insert. |
-| Tenant key | Every tenant-scoped table has `tenant_id text not null` as a real column (never only inherited through a foreign key), an index starting with `tenant_id`, and RLS enabled **and forced**. |
+| Tenant key | Every tenant-scoped table has `tenant_id text not null` as a real column (never only inherited through a foreign key), an index starting with `tenant_id`, RLS enabled **and forced**, and an entry in `TENANT_DATA_MAP` (02 §21.6) saying what a tenant's purge does with it. `aep isolation audit` reads the catalogue and fails when any of the four is missing (04 §5.4). |
 | Deletes | Hard delete for retention. Soft delete (`deleted_at`) only where noted. |
 | Money | `numeric(14,6)` in USD. Never `float`. |
 | Size limits | A `jsonb` payload larger than 1 MiB is stored by reference (`content_uri`) and the column holds a stub. Enforced in the application. |
@@ -80,7 +90,55 @@ create policy tenant_isolation on <t>
     for all to aep_app, aep_control
     using      (tenant_id = current_setting('app.tenant_id', true))
     with check (tenant_id = current_setting('app.tenant_id', true));
+
+-- The purge role: the same tenant, and only when that tenant may be purged.
+create policy tenant_purge on <t>
+    for all to aep_purge
+    using (tenant_id = current_setting('app.tenant_id', true) and control.purge_allowed(tenant_id));
 ```
+
+```sql
+-- Defined once, in migration 0001. Runs with its caller's rights — never SECURITY DEFINER —
+-- and the purge role can read only the tenant row of its own session (§3).
+create function control.purge_allowed(t text) returns boolean language sql stable as $$
+    select exists (
+        select 1 from control.tenants
+        where tenant_id = t
+          and status = 'offboarding'
+          and purge_after <= now()
+          and (purge_authorised ->> 'at')::timestamptz > now() - interval '7 days')
+$$;
+```
+
+Those two policies per table, and no other. PostgreSQL combines permissive policies with OR, so one more
+policy that is true for everyone would undo these without removing them; the isolation audit therefore
+fails any policy on a tenant-scoped table whose `using` — and `with check`, where it has one — does not
+compare `tenant_id` with the tenant setting. The exceptions are a short list in code (`POLICY_EXCEPTIONS`),
+each with its reason: `tenant_admin` on `control.tenants` (§3) — the control plane administers the list of
+tenants itself; and `auditor_read`, `for select to aep_auditor using (true)`, on `audit.audit_events` and on
+the runtime tables that role is granted (§12) — the operator's export reads every tenant's records, which
+is why that role is governed as it is (04 §5.3).
+
+The second policy is what makes the purge role safe to exist. A session can set any tenant it likes; what
+it cannot do is make `purge_allowed` true. That takes a tenant row that says `offboarding`, a grace period
+that has passed, and an authorisation written on the row when a second operator confirmed the purge — all
+three written by the control plane, none writable by this role.
+
+Migrations do not write these policies by hand. `rls(table, *, auditor_read=False)` in
+`aep/migrations/_helpers.py` emits both — and, with `auditor_read=True`, the export role's read policy for a
+table §12 grants it. On a table of `control` the first policy still says `for all`: the request-path role's
+grants there are read-only (§12), so the policy gives it nothing more than `select`.
+
+**The platform's own rows.** Some records belong to no tenant — a rejected token, a registry transition, a
+model call made to build a shared index — and are stored under the reserved tenant `_platform`, by the same
+row policy as anything else. Two sessions can write them, and no request can choose either:
+`control_session("_platform")`, for a control-plane change, whose audit event commits with the change; and
+`platform_session()`, on the request-path role, for what the runtime records on its own account
+(`auth.denied`, a system model call). `tenant_session` refuses `_platform`, so a tenant id that came out of
+a token can never select it. An event written to a tenant's trail *and* under `_platform` is two rows in
+two transactions: the tenant's first, with the change it describes; the platform's copy once that has
+committed (`AuditEmitter.emit_platform`). If the second write fails it is logged and counted, and the
+tenant's own trail is complete without it.
 
 `current_setting('app.tenant_id', true)` returns `NULL` when unset, so a session that forgot to set the tenant sees **zero rows** and cannot insert — the failure mode is closed, not open.
 
@@ -94,22 +152,33 @@ Transaction-local scope is deliberate: it is safe with pooled connections (inclu
 
 RLS is the **second** line of defence. The first is that every repository method takes `tenant_id` as an explicit argument and puts it in the `WHERE` clause. Both are required; neither is trusted alone (spec §14).
 
+Four rules keep the second line whole. They are properties of the database, so the isolation audit checks them there:
+
+1. **No role switching inside a session, and nothing to switch to.** The application never issues `SET ROLE` or `SET SESSION AUTHORIZATION`, and `aep_app`, `aep_control` and `aep_purge` are members of no other role — a membership in `aep_ops` would be a bypass one `SET ROLE` away. Row policies here differ by role, and two fixed PostgreSQL defects (2023, 2024) applied the wrong policy when a query planned under one role ran under another.
+2. **No function that runs with its owner's rights.** Nothing in the platform's schemas is `SECURITY DEFINER`.
+3. **A view over a tenant-scoped table is created `with (security_invoker = true)`**, so it applies the caller's policies and not its owner's. The views of §4.1 read a global table and need nothing.
+4. **PostgreSQL 16.5 or later.** Migration 0001 asserts `server_version_num >= 160005`.
+
+What row security does not cover, and what stands in for it: `TRUNCATE` (no application role is granted it); uniqueness and foreign-key checks, which can reveal that a value exists (every primary key is an opaque id, and no unique constraint spans tenants on a value a caller chooses); and the bypass role (§1.2).
+
 ### 2.2 Migration files
 
 | Revision | File | Content (section of this document) | Work package |
 |---|---|---|---|
-| 0001 | `0001_base.py` | Schemas, §3 tenants + role bindings, §9 audit | WP-0.3 |
+| 0001 | `0001_base.py` | Schemas, §3 tenants, role bindings, service clients, subject locks, administrative changes, subject records; §9 audit | WP-0.3 |
 | 0002 | `0002_registry.py` | §4 packs, registry, tenant bindings, model profiles, policy bundles | WP-1.3 |
 | 0003 | `0003_runtime_core.py` | §5 conversations, messages, requests, model calls | WP-2.1 |
-| 0004 | `0004_policy_decisions.py` | §6 `runtime.policy_decisions` | WP-3.1 |
+| 0004 | `0004_policy_decisions.py` | §6 `runtime.policy_decisions`, with the stored input | WP-3.1 |
 | 0005 | `0005_tool_executions.py` | §6 `runtime.tool_executions`, §7 `runtime.task_outputs` | WP-3.2 |
 | 0006 | `0006_orchestration.py` | §7 plans, workflow runs, task runs, agent runs; §11 `runtime.outbox` | WP-4.2 |
-| 0007 | `0007_approvals.py` | §8 approvals | WP-5.1 |
-| 0008 | `0008_knowledge.py` | §10 knowledge | WP-6.1 |
+| 0007 | `0007_approvals.py` | §8 approvals, approval views, notifications, proposed actions | WP-5.1 |
+| 0008 | `0008_knowledge.py` | §10 knowledge; §11 `runtime.guard_findings` | WP-6.1 |
 | 0009 | `0009_preferences.py` | §11 `runtime.user_preferences` | WP-6.3 |
-| 0010 | `0010_evals.py` | §11 `evals.evaluation_runs` | WP-7.2 |
+| 0010 | `0010_evals.py` | §11 `evals.evaluation_runs`, `evals.evaluation_cases` | WP-7.2 |
 | 0011 | `0011_usage.py` | §11 `runtime.usage_daily` | WP-7.3 |
 | 0012 | `0012_understanding.py` | §11 `runtime.request_feedback`, `runtime.understanding_reviews`, `runtime.understanding_review_state` | WP-7.5 |
+| 0013 | `0013_quality.py` | §11 `runtime.answer_reviews`, `runtime.answer_review_verdicts`, `runtime.quality_review_state` | WP-7.9 |
+| 0014 | `0014_evaluators.py` | §11 `runtime.evaluator_results`, `evals.judge_validations` | WP-7.10 |
 
 The revision chain is linear and follows this numbering. Work packages that carry a migration therefore merge
 in this order; one developed in parallel rebases its revision onto the latest before merging.
@@ -133,22 +202,40 @@ create schema if not exists evals;
 -- One row per tenant. tenant_id equals the Keycloak organization alias, which
 -- Keycloak does not allow to change after creation; display_name may change.
 -- '_platform' is the one id allowed to start with an underscore (see below).
+-- A row is never deleted: a purged tenant stays as a tombstone so that its id
+-- is never given to anyone else (04 §5.2).
 create table control.tenants (
     tenant_id       text primary key
                     check (tenant_id = '_platform' or tenant_id ~ '^[a-z0-9][a-z0-9_-]{1,62}$'),
     idp_org_id      text unique,                       -- Keycloak organization UUID, informational
     display_name    text        not null,
-    status          text        not null default 'active'
-                    check (status in ('active', 'suspended', 'offboarding')),
-    data_residency  text        not null default 'any', -- 'any' | 'eu' | 'us' | 'apac' ...
+    status          text        not null default 'provisioning'
+                    check (status in ('provisioning', 'active', 'suspended', 'offboarding', 'purged')),
+    status_reason   text        not null default '',
+    status_changed_by text,
+    status_changed_at timestamptz not null default now(),
+    purge_after     timestamptz,                       -- set on entering 'offboarding'
+    purge_authorised jsonb,                            -- {change_id, requested_by, confirmed_by, at}: written when a
+                                                       -- second operator confirms the purge (02 §21.6)
+    provisioning    jsonb       not null default '[]', -- the checklist: [{step, ok, detail}] (02 §21.6)
+    data_residency  text        not null default 'any', -- 'any' or the region of the cell it lives in (04 §5.1)
     settings        jsonb       not null default '{}',  -- TenantSettings, 02-contracts §3.4
+    settings_version int        not null default 1,     -- If-Match for a settings change (02 §21.3)
+    bindings_version int        not null default 1,     -- base_version for a binding change (02 §21.2)
+    system          boolean     not null default false, -- '_platform', the evaluation and canary tenants
+    -- Two people, in the database too: whoever holds the control plane's credential cannot
+    -- write an authorisation that one person asked for and confirmed.
+    constraint purge_two_people check (
+        purge_authorised is null
+        or purge_authorised ->> 'requested_by' <> purge_authorised ->> 'confirmed_by'),
     created_at      timestamptz not null default now(),
     updated_at      timestamptz not null default now()
 );
 
 -- The reserved pseudo-tenant for platform-level audit events (registry approvals,
--- kill switch). The tenant resolver rejects it, so no user can ever resolve to it.
-insert into control.tenants (tenant_id, display_name) values ('_platform', 'Platform');
+-- kill switch, tenant life). The tenant resolver rejects it, so no user can ever resolve to it.
+insert into control.tenants (tenant_id, display_name, status, system)
+    values ('_platform', 'Platform', 'active', true);
 
 alter table control.tenants enable row level security;
 alter table control.tenants force  row level security;
@@ -159,23 +246,114 @@ create policy tenant_self on control.tenants
 -- The control-plane role administers all tenants.
 create policy tenant_admin on control.tenants
     for all to aep_control using (true) with check (true);
+-- The purge role reads the one row of its own session, to learn whether it may delete (§2.1).
+create policy tenant_purge_read on control.tenants
+    for select to aep_purge
+    using (tenant_id = current_setting('app.tenant_id', true));
 
--- Maps an identity-provider role or group onto a platform permission, per tenant.
--- principal is 'role:<name>' or 'group:<path>'. permission may end in '.*'.
+-- Maps a principal of the tenant onto a platform permission.
+-- principal is 'role:<name>', 'group:<path within the organization>' or
+-- 'service:<client id>'. permission may end in '.*'.
+-- A row seeded by a pack cannot be deleted by a tenant, only suppressed: it then
+-- grants nothing and stays suppressed when the pack is upgraded (02 §21.2).
 create table control.role_bindings (
     tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
-    principal   text not null check (principal ~ '^(role|group):.+'),
+    principal   text not null check (principal ~ '^(role|group|service):.+'),
     permission  text not null,
     source      text not null default 'pack' check (source in ('pack', 'tenant_admin', 'platform')),
     pack_id     text,
+    status      text not null default 'active' check (status in ('active', 'suppressed')),
+    changed_by  text not null default 'system:pack',
+    changed_at  timestamptz not null default now(),
     created_at  timestamptz not null default now(),
-    primary key (tenant_id, principal, permission)
+    primary key (tenant_id, principal, permission),
+    check (status = 'active' or source in ('pack', 'platform'))   -- a tenant's own row is removed, not suppressed
 );
 create index role_bindings_lookup on control.role_bindings (tenant_id, principal);
 -- RLS pattern §2.1, plus: aep_app may only SELECT.
+
+-- Machine callers. A service token is accepted only for a client registered here,
+-- and only for the one tenant it is registered to (04 §3.8). Looked up before a
+-- tenant is known, so the table is global: no row policy, SELECT only for aep_app.
+create table control.service_clients (
+    client_id   text primary key check (client_id ~ '^[a-z0-9][a-z0-9_-]{1,62}$'),
+    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    purpose     text not null,
+    status      text not null default 'active' check (status in ('active', 'disabled')),
+    changed_by  text not null,
+    changed_at  timestamptz not null default now(),
+    created_at  timestamptz not null default now()
+);
+create index service_clients_tenant on control.service_clients (tenant_id);
+
+-- An account stopped inside the platform. Checked on every request and before
+-- every durable task; needs nothing from the identity provider (04 §3.7).
+create table control.subject_locks (
+    lock_id     text primary key,                        -- slk_<ulid>
+    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    subject_id  text not null,
+    reason      text not null,
+    source      text not null check (source in ('admin', 'operator', 'identity_provider')),
+    locked_by   text not null,
+    locked_at   timestamptz not null default now(),
+    lifted_by   text,
+    lifted_at   timestamptz,
+    lift_reason text,
+    check (lifted_by is null or lifted_by <> locked_by)   -- the locker is not the unlocker
+);
+create unique index subject_locks_active on control.subject_locks (tenant_id, subject_id)
+    where lifted_at is null;
+-- RLS pattern §2.1; aep_app may only SELECT.
+
+-- A change to who may do what, or to a security setting, held until a second
+-- person confirms it (02 §21.3).
+create table control.admin_changes (
+    change_id    text primary key,                       -- chg_<ulid>
+    tenant_id    text not null references control.tenants (tenant_id) on delete cascade,
+    kind         text not null check (kind in ('role_bindings', 'settings', 'pack_enable', 'tenant_purge')),
+    change       jsonb not null,                         -- the change as requested
+    summary      jsonb not null,                         -- what a confirmer is shown, computed by the platform
+    payload_hash text not null,
+    base_version int  not null,
+    status       text not null default 'pending'
+                 check (status in ('pending', 'applied', 'rejected', 'cancelled', 'expired', 'superseded')),
+    requested_by text not null,
+    requested_at timestamptz not null default now(),
+    expires_at   timestamptz not null,
+    decided_by   text,
+    decided_at   timestamptz,
+    comment      text not null default '',
+    check (decided_by is null or decided_by <> requested_by or status = 'cancelled')
+);
+create index admin_changes_pending on control.admin_changes (tenant_id, requested_at)
+    where status = 'pending';
+-- RLS pattern §2.1; aep_app may only SELECT.
+
+-- What the platform has seen of each caller: enough to narrow running work when
+-- roles change and to answer "who holds this" (02 §21.4). Not a directory.
+create table runtime.subjects (
+    tenant_id     text not null,
+    subject_id    text not null,
+    subject_type  text not null check (subject_type in ('user', 'service')),
+    username      text,                                  -- removed with the row by a subject erasure
+    roles         text[] not null default '{}',          -- of the most recent token
+    groups        text[] not null default '{}',
+    attributes    jsonb  not null default '{}',
+    first_seen_at timestamptz not null default now(),
+    last_seen_at  timestamptz not null default now(),    -- when those roles were last observed
+    primary key (tenant_id, subject_id)
+);
+create index subjects_roles on runtime.subjects using gin (roles);
+-- RLS pattern §2.1.
 ```
 
-`control.role_bindings` gets the §2.1 policy for `aep_control` (all) and a `for select` policy for `aep_app`.
+`control.role_bindings`, `control.subject_locks` and `control.admin_changes` get the §2.1 policy for
+`aep_control` (all) and a `for select` policy for `aep_app`. `runtime.subjects` gets the full §2.1 policy:
+it is written from the request path. `control.service_clients` has no row policy and is on the isolation
+audit's list of exceptions (`RLS_EXEMPT`) with this reason.
+
+The two `check` constraints on who decided are the database's copy of a rule the application enforces first:
+the person who locked does not unlock, and the person who asked does not confirm.
 
 ---
 
@@ -219,7 +397,8 @@ create table control.domain_pack_releases (
 create table control.registry_item_versions (
     kind            text not null
                     check (kind in ('capability','tool','agent','workflow','intent','entity_type',
-                                    'knowledge_source','semantic_model','evaluation_suite','mcp_server')),
+                                    'knowledge_source','semantic_model','evaluation_suite','evaluator',
+                                    'mcp_server')),
     item_id         text not null,
     version         text not null,                         -- semver
     release_id      text not null references control.domain_pack_releases (release_id),
@@ -247,6 +426,8 @@ create index registry_by_pack    on control.registry_item_versions (pack_id, kin
 create table control.registry_transitions (
     transition_id text primary key,                        -- rtr_<ulid>
     release_id    text not null references control.domain_pack_releases (release_id),
+    item_kind     text,                                    -- set, with item_id, when one item was stopped or
+    item_id       text,                                    -- released on its own (the emergency stop, 04 §6.3)
     from_status   text not null,
     to_status     text not null,
     actor         text not null,
@@ -305,6 +486,8 @@ create table control.model_profiles (
     allowed_residencies     text[] not null default '{any}',
     default_params  jsonb not null default '{}',           -- temperature, max_tokens, timeout_s
     fallback_profile text references control.model_profiles (name),
+    provider_model  text,                                  -- the provider's id of the exact model the gateway is pinned to (02 §15)
+    retires_on      date,                                  -- the provider's published retirement date; null when none is known
     version         int  not null default 1,
     status          text not null default 'active' check (status in ('active', 'disabled')),
     updated_at      timestamptz not null default now()
@@ -351,6 +534,7 @@ create table runtime.conversations (
     title           text not null default '',
     summary         text not null default '',              -- rolling summary of older turns
     summary_through text,                                  -- message_id the summary covers up to
+    summary_taint   jsonb not null default '{}',           -- Taint, on once the summary absorbs a tainted turn (02 §20.7)
     pending_clarification jsonb,                           -- PendingClarification or null
     status          text not null default 'open' check (status in ('open', 'closed')),
     created_at      timestamptz not null default now(),
@@ -368,7 +552,8 @@ create table runtime.messages (
     role            text not null check (role in ('user', 'assistant', 'system', 'tool')),
     content         text not null,                         -- already redacted per policy
     content_meta    jsonb not null default '{}',           -- citations, data refs, redaction report,
-                                                           -- interpretation (02 §5.2)
+                                                           -- interpretation (02 §5.2); `taint` on an assistant
+                                                           -- message a tainted request produced (02 §20.7)
     token_count     int,
     created_at      timestamptz not null default now()
 );
@@ -380,10 +565,17 @@ create table runtime.requests (
     subject_id      text not null,
     conversation_id text references runtime.conversations (conversation_id) on delete set null,
     channel         text not null,
+    origin          text not null default 'text'           -- who chose the values: 02-contracts §3.3
+                    check (origin in ('text', 'invoke', 'proposal', 'service')),
+    confirm_requested boolean not null default false,      -- body `options.confirm`
+    initial_taint   jsonb not null default '{}',           -- Taint the request started with: a proposal's, or the
+                                                           -- conversation's when routing acts on wording a model wrote.
+                                                           -- Written with `routing`, before anything runs (05 §2.3)
     idempotency_key text,
     input_text      text not null,                         -- redacted
     input_meta      jsonb not null default '{}',           -- attachments, structured invocation, locale
     locale          text not null default 'en',
+    timezone        text not null default 'UTC',           -- IANA name; a worker resuming the request needs it
     status          text not null default 'received'
                     check (status in ('received','running','waiting_input','waiting_approval',
                                       'completed','failed','refused','cancelled','expired')),
@@ -396,6 +588,10 @@ create table runtime.requests (
     workflow_id     text,
     usage           jsonb not null default '{}',           -- UsageSummary
     created_at      timestamptz not null default now(),
+    run_deadline_at timestamptz,                           -- for a request served in the API process: when its run must
+                                                           -- have ended (start + its max_runtime_seconds). Null for one
+                                                           -- handed to the durable engine. Read by the janitor and by the
+                                                           -- per-subject cap (05 §2.2 step 9, §14)
     completed_at    timestamptz
 );
 -- Request-level idempotency: the same caller repeating the same key gets the same request.
@@ -403,6 +599,8 @@ create unique index requests_idempotency
     on runtime.requests (tenant_id, subject_id, idempotency_key) where idempotency_key is not null;
 create index requests_owner on runtime.requests (tenant_id, subject_id, created_at desc);
 create index requests_status on runtime.requests (tenant_id, status) where status in ('running','waiting_input','waiting_approval');
+-- A request's later siblings in its conversation: the "nothing since" test of a typed confirmation, 02 §13.4.
+create index requests_conversation on runtime.requests (tenant_id, conversation_id, created_at);
 
 create table runtime.model_calls (
     model_call_id   text primary key,                      -- mdl_<ulid>
@@ -411,7 +609,7 @@ create table runtime.model_calls (
     workflow_id     text,
     task_id         text,
     agent_run_id    text,
-    purpose         text not null check (purpose in ('intent','plan','agent','respond','summarize','embed','rerank','guard','eval')),
+    purpose         text not null check (purpose in ('intent','plan','agent','respond','summarize','embed','rerank','guard','eval','query')),
     profile         text not null,
     provider_model  text,                                  -- what the gateway actually used
     prompt_id       text,
@@ -423,6 +621,9 @@ create table runtime.model_calls (
     latency_ms      int not null,
     status          text not null check (status in ('ok', 'error')),
     error_code      text,
+    content_ref     text,                                  -- object key of the captured exchange; set only under
+                                                           -- content_capture: reference (02 §15); nulled when the object is deleted
+    content_expires_at timestamptz,
     created_at      timestamptz not null default now()
 );
 create index model_calls_tenant_time on runtime.model_calls (tenant_id, created_at desc);
@@ -449,6 +650,8 @@ create table runtime.policy_decisions (
     obligations     jsonb not null default '{}',
     policy_revision text not null,
     input_hash      text not null,                         -- sha256(canonical(PDP input)), hex
+    input           jsonb,                                 -- the input itself, for replay (02 §21.8); set to
+                                                           -- null after AEP_POLICY_INPUT_RETENTION_DAYS
     opa_decision_id text,                                  -- OPA's own id when decision logging is on
     latency_ms      int not null,
     created_at      timestamptz not null default now()
@@ -470,7 +673,8 @@ create table runtime.tool_executions (
     idempotency_key text not null,
     attempt         int  not null default 1,
     status          text not null
-                    check (status in ('running','succeeded','failed','timeout','denied','deduplicated','cancelled')),
+                    check (status in ('running','succeeded','failed','timeout','denied','deduplicated','cancelled',
+                                      'unknown')),         -- unknown: sent, not answered — 02-contracts §11.7
     args_hash       text not null,
     args_redacted   jsonb not null default '{}',
     result_ref      text,                                  -- out_<ulid> in runtime.task_outputs
@@ -480,8 +684,15 @@ create table runtime.tool_executions (
     duration_ms     int,
     started_at      timestamptz not null default now(),
     finished_at     timestamptz,
+    resolution      text check (resolution in ('replayed','reconciled_done','reconciled_absent',
+                                               'manual_done','manual_not_done')),
+    resolved_by     text,                                  -- subject_id, for a manual resolution
+    resolved_at     timestamptz,
+    resolution_note text,
     unique (tenant_id, idempotency_key, attempt)
 );
+-- The rows a person may have to settle; also what the open-outcomes gauge counts.
+create index tool_executions_unknown on runtime.tool_executions (tenant_id, started_at) where status = 'unknown';
 -- Fast path for the idempotency check: has this logical action already succeeded?
 create unique index tool_executions_succeeded_once
     on runtime.tool_executions (tenant_id, idempotency_key) where status = 'succeeded';
@@ -493,6 +704,11 @@ create index tool_executions_tool_time on runtime.tool_executions (tenant_id, to
 ```
 
 The partial unique index `tool_executions_succeeded_once` is what makes duplicate-action protection a database guarantee rather than an application convention: two workers racing to record success for the same logical action cannot both commit.
+
+An `unknown` row is the only one whose status changes after `finished_at`, when its outcome is settled
+(02 §11.7): to `succeeded` (`reconciled_done`, `manual_done`) or `failed` (`reconciled_absent`,
+`manual_not_done`); and to `timeout` with `resolution = 'replayed'` when a later attempt with the same key got
+a definite answer — that attempt has its own row, so at most one row per key is ever `succeeded`.
 
 Both tables: §2.1 RLS pattern.
 
@@ -535,6 +751,7 @@ create table runtime.workflow_runs (
     parent_workflow_id text,
     depth           int  not null default 0,
     deadline_at     timestamptz not null,
+    cancel_requested_at timestamptz,                       -- set by the cancel endpoint; the inline engine polls it (05 §6.3)
     authz_expires_at timestamptz not null,                 -- after this, tasks fail closed
     started_at      timestamptz,
     finished_at     timestamptz,
@@ -557,11 +774,14 @@ create table runtime.task_runs (
                                       'failed','retry_scheduled','cancelled','skipped')),
     attempt         int  not null default 0,
     depends_on      text[] not null default '{}',
-    input           jsonb not null default '{}',           -- resolved, redacted input
+    input           jsonb not null default '{}',           -- resolved, redacted input: for display, never read back as arguments
+    defaults_at     timestamptz,                           -- the instant $ctx.today and $ctx.now are taken from, set at the
+                                                           -- first preflight and reused by every later one (05 §7)
     output_ref      text,
     error           jsonb,
     approval_id     text,
     idempotency_key text,
+    reconcile_attempts int not null default 0,             -- look-ups made for an unanswered write, 02 §11.7
     started_at      timestamptz,
     finished_at     timestamptz,
     next_retry_at   timestamptz,
@@ -582,10 +802,22 @@ create table runtime.task_outputs (
     size_bytes      int  not null,
     classification  text not null default 'internal'
                     check (classification in ('public','internal','confidential','restricted')),
+    request_id      text,                                  -- the request the output was produced for; set by
+                                                           -- the invoker on every call, so an output of a
+                                                           -- request served directly (no run, no task) can
+                                                           -- be found. Indexed with tenant_id
+    evidence        jsonb,                                 -- what an executor returned beside its output and
+                                                           -- no caller is given: a retrieval answer's trace
+                                                           -- (02-contracts §14.3). Read only by the request record
     tainted         boolean not null default false,        -- derived from untrusted content
+    contained       boolean not null default false,        -- a bounded output of a step that read untrusted
+                                                           -- content, or the output of a step that was
+                                                           -- given one: untainted inside, tainted for an
+                                                           -- external step that binds it (02 §20.7)
     created_at      timestamptz not null default now(),
     expires_at      timestamptz not null,
-    check (content is not null or content_uri is not null)
+    check (content is not null or content_uri is not null),
+    check (not (tainted and contained))
 );
 create index task_outputs_expiry on runtime.task_outputs (expires_at);
 
@@ -617,33 +849,61 @@ All five tables: §2.1 RLS pattern.
 
 ## 8. Approvals (`0007`)
 
+One `approval_requests` row is the authorization record of one side-effecting step (02 §13.2): it carries the
+requester's confirmation, the approval of others, or both.
+
 ```sql
 create table runtime.approval_requests (
     approval_id     text primary key,                      -- apr_<ulid>
     tenant_id       text not null,
     request_id      text not null,
+    conversation_id text,                                  -- for the one-per-conversation rule, 02 §13.4
     workflow_id     text not null,
     task_id         text not null,
     capability_id   text not null,
     capability_version text not null,
+    origin          text not null check (origin in ('text', 'invoke', 'proposal', 'service')),
     action_summary  text not null,                         -- one human-readable sentence
     justification   text not null default '',
     payload         jsonb not null,                        -- the exact arguments, display-redacted
     payload_hash    text not null,                         -- 02-contracts §13.1
     consequences    jsonb not null default '[]',           -- material consequences shown to the approver
+    evidence        jsonb not null default '[]',           -- [{label, value, untrusted}], 02 §13.5
+    acknowledgements jsonb not null default '[]',          -- statements an approver must tick
+    reversible      boolean not null default true,
+    undo_title      text,                                  -- title of the step's compensation capability
+    later_steps     jsonb not null default '[]',
+    taint_sources   jsonb not null default '[]',
     requested_by    text not null,                         -- subject_id
     acting_agent    text,
-    policy_rule     text not null,                         -- reason code that demanded approval
+    policy_rule     text not null,                         -- why it was asked: the approval obligation's `rule`
+                                                           -- (`risk.approval_required` | `taint.requires_approval`), or
+                                                           -- `confirmation.required` for a record that needs confirmation only
+    route           int,                                   -- 1-based position in approval.routes; null = none declared
     approver_principals text[] not null,                   -- e.g. {role:approver}
-    min_approvals   int  not null default 1 check (min_approvals between 1 and 3),
+    min_approvals   int  not null default 1 check (min_approvals between 0 and 3),
+    step_up         boolean not null default false,        -- a decision needs a recent sign-in
+    confirmation_required boolean not null default false,
+    confirmed_at    timestamptz,
+    confirmed_via   text check (confirmed_via in ('api', 'reply')),
+    confirmation_evidence jsonb not null default '{}',     -- auth_time, acr, ip hash, user agent
+    approval_lifetime_seconds int not null,                -- starts when the record becomes pending
+    pending_at      timestamptz,
+    escalation      jsonb,                                 -- {after_seconds, principals} or null
+    escalated_at    timestamptz,
+    reminded_at     timestamptz,
     status          text not null default 'pending'
-                    check (status in ('pending','approved','rejected','expired','cancelled')),
-    expires_at      timestamptz not null,
+                    check (status in ('awaiting_confirmation','pending','approved','rejected','expired','cancelled')),
+    expires_at      timestamptz not null,                  -- when the current stage lapses
     created_at      timestamptz not null default now(),
-    decided_at      timestamptz
+    decided_at      timestamptz,
+    check (min_approvals > 0 or confirmation_required)     -- a record always asks somebody
 );
-create index approvals_pending on runtime.approval_requests (tenant_id, status, expires_at) where status = 'pending';
+create index approvals_open on runtime.approval_requests (tenant_id, status, expires_at)
+    where status in ('awaiting_confirmation', 'pending');
 create index approvals_workflow on runtime.approval_requests (tenant_id, workflow_id, task_id);
+create index approvals_conversation on runtime.approval_requests (tenant_id, conversation_id, requested_by)
+    where status = 'awaiting_confirmation';
 
 create table runtime.approval_decisions (
     approval_decision_id text primary key,                 -- apd_<ulid>
@@ -653,13 +913,67 @@ create table runtime.approval_decisions (
     decision        text not null check (decision in ('approve', 'reject')),
     comment         text not null default '',
     payload_hash    text not null,                         -- the hash the approver was shown
+    acknowledged    int[] not null default '{}',           -- positions of the acknowledgements ticked
+    review_ms       bigint not null default 0,             -- first read of the record to this decision; 0 = never read
     evidence        jsonb not null default '{}',           -- auth_time, acr, ip hash, user agent
     created_at      timestamptz not null default now(),
     unique (approval_id, approver_id)                      -- one decision per approver
 );
+
+-- First read of a record by each eligible approver (02 §13.5).
+create table runtime.approval_views (
+    approval_id     text not null references runtime.approval_requests (approval_id) on delete cascade,
+    tenant_id       text not null,
+    viewer_id       text not null,
+    first_viewed_at timestamptz not null default now(),
+    primary key (approval_id, viewer_id)
+);
+
+-- Outbox of messages to people (02 §13.6): about an approval, a held change, a document held by screening,
+-- or the daily digest of answers to review. Inserted in the transaction of the change that caused them.
+create table runtime.notifications (
+    notification_id text primary key,                      -- ntf_<ulid>
+    tenant_id       text not null,
+    approval_id     text references runtime.approval_requests (approval_id) on delete cascade,
+                                                           -- set for the approval kinds, null for the others
+    ref             text,                                  -- the id the link ends in: approval id, change id, source
+                                                           -- id; null for a digest
+    kind            text not null check (kind in ('approval.requested','approval.reminder','approval.escalated',
+                                                  'approval.decided','approval.expired',
+                                                  'change.waiting','screening.waiting','review.digest')),
+    body            jsonb not null,                        -- the Notification; never a payload or arguments
+    status          text not null default 'pending' check (status in ('pending','sent','failed','skipped')),
+    attempts        int  not null default 0,
+    next_attempt_at timestamptz not null default now(),
+    created_at      timestamptz not null default now(),
+    sent_at         timestamptz,
+    check (kind not like 'approval.%' or approval_id is not null)
+);
+create index notifications_due on runtime.notifications (next_attempt_at) where status = 'pending';
+
+-- Actions an agent proposed and its user may start (02 §13.7).
+create table runtime.proposed_actions (
+    proposal_id     text primary key,                      -- pa_<ulid>
+    tenant_id       text not null,
+    request_id      text not null,                         -- the request whose answer carried it
+    agent_run_id    text not null,
+    subject_id      text not null,                         -- only this user may start it
+    capability_id   text not null,
+    capability_version text not null,
+    arguments       jsonb not null,
+    arguments_hash  text not null,                         -- sha256 of the canonical arguments
+    summary         text not null,                         -- rendered when stored
+    tainted         boolean not null default false,
+    taint_sources   jsonb not null default '[]',
+    status          text not null default 'offered' check (status in ('offered', 'used', 'expired')),
+    used_request_id text,
+    expires_at      timestamptz not null,
+    created_at      timestamptz not null default now()
+);
+create index proposed_actions_owner on runtime.proposed_actions (tenant_id, subject_id, created_at desc);
 ```
 
-Both tables: §2.1 RLS pattern. `payload` and `payload_hash` on `approval_requests` are immutable after insert — the repository exposes no update method for them, and a `BEFORE UPDATE` trigger is **not** used; the guarantee is the absent method plus a test (`test_approval_payload_is_immutable`).
+All five tables: §2.1 RLS pattern. `payload` and `payload_hash` on `approval_requests` are immutable after insert — the repository exposes no update method for them, and a `BEFORE UPDATE` trigger is **not** used; the guarantee is the absent method plus a test (`test_approval_payload_is_immutable`). `arguments` and `arguments_hash` on `proposed_actions` are immutable in the same way for as long as the proposal can be started, and the request that starts one recomputes the hash before using it; the only later change is the retention sweep blanking the arguments of a row that can no longer be used (§13).
 
 ---
 
@@ -694,7 +1008,7 @@ create index audit_events_type on audit.audit_events (tenant_id, event_type, occ
 create index audit_events_request on audit.audit_events (tenant_id, request_id);
 ```
 
-RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy.
+RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy (`auditor_read`, a listed exception of §2.1). `aep_purge` gets the purge policy of §2.1 as two — `tenant_purge_select` and `tenant_purge_delete`, one command each, the same expression: it reads a departing tenant's trail for the final export and deletes it afterwards, and can do neither for a tenant that may not be purged.
 
 ### 9.1 Hash chain
 
@@ -752,7 +1066,12 @@ create table knowledge.documents (
     source_updated_at timestamptz,                         -- last change in the source system, shown in citations
     metadata        jsonb not null default '{}',
     status          text not null default 'active' check (status in ('active', 'quarantined', 'deleted')),
-    status_reason   text,                                  -- for quarantined: 'broad_acl', 'no_text', 'parse_failed'
+    status_reason   text,                                  -- for quarantined: 'broad_acl', 'no_text', 'parse_failed',
+                                                           -- 'hidden_text', 'manual'
+    screening_decision text check (screening_decision in ('release', 'quarantine')),   -- a source owner's, 02 §14.6
+    screening_by    text,
+    screening_at    timestamptz,
+    screening_reason text,
     last_seen_at    timestamptz not null default now(),    -- last upsert or ACL update; drives the sync sweep
     created_at      timestamptz not null default now(),
     updated_at      timestamptz not null default now(),
@@ -779,6 +1098,8 @@ create table knowledge.chunks (
     classification  text not null,
     index_version   int  not null default 1,
     suspected_injection boolean not null default false,
+    screening_released boolean not null default false,     -- a source owner read it and released it (02 §14.6);
+                                                           -- new chunks of a changed document start false
     created_at      timestamptz not null default now(),
     unique (document_id, ordinal, index_version)
 );
@@ -847,7 +1168,7 @@ Notes for implementers:
 
 ---
 
-## 11. Memory, events, usage, evaluation, feedback (`0006`, `0009`–`0012`)
+## 11. Memory, events, usage, evaluation, feedback, guard findings (`0006`, `0008`–`0012`)
 
 ```sql
 -- Explicit, user-visible preferences only. Nothing is written here implicitly.
@@ -903,7 +1224,14 @@ create table evals.evaluation_runs (
     metrics         jsonb not null,                        -- {metric: value}
     gates           jsonb not null,                        -- [{metric, op, threshold, actual, passed}]
     passed          boolean not null,
-    baseline_run_id text references evals.evaluation_runs (run_id),
+    baseline_run_id text references evals.evaluation_runs (run_id),   -- the run this one was compared with
+    baseline_approved_at timestamptz,                      -- set when a person approves the run through the interface
+    baseline_approved_by text,                             -- or by `aep eval approve-baseline`: from then on this
+    baseline_counts jsonb,                                 -- run is what `--baseline latest-approved` selects for
+                                                           -- its suite and mode. by: `sub:<subject id>` through the
+                                                           -- interface (02 §6), `cli:<name>` by the command; counts:
+                                                           -- {"removed": n, "turned_to_fail": n} against the
+                                                           -- baseline it replaced
     case_count      int not null,
     report_uri      text,
     started_at      timestamptz not null,
@@ -911,6 +1239,47 @@ create table evals.evaluation_runs (
 );
 create index evaluation_runs_suite on evals.evaluation_runs (suite_id, finished_at desc);
 create index evaluation_runs_release on evals.evaluation_runs (release_id) where release_id is not null;
+create index evaluation_runs_baseline on evals.evaluation_runs (suite_id, mode, baseline_approved_at desc)
+    where baseline_approved_at is not null;
+
+-- One row per case and trial of a run (06 §6.3). It is what a baseline comparison is made from.
+-- No input or output text: a case is named by its id in the dataset.
+create table evals.evaluation_cases (
+    run_id      text not null references evals.evaluation_runs (run_id) on delete cascade,
+    case_id     text not null,                             -- the dataset line's `id`, else the first 12 hex digits
+                                                           -- of the sha256 of its canonical JSON
+    trial       smallint not null default 1,
+    passed      boolean not null,
+    outcome     text,                                      -- by suite type: 'ok', 'declined', 'wrong_result', 'not_retrieved', …
+    critical    boolean not null default false,
+    details     jsonb not null default '{}',               -- per-case metric values and attribution; never content
+    primary key (run_id, case_id, trial)
+);
+
+-- A judge measured against an expert's labels (06 §6.8). The key a judge is valid for is its version, its
+-- prompt version and the provider model that served it.
+create table evals.judge_validations (
+    validation_id     text primary key,                    -- jv_<ulid>
+    evaluator_id      text not null,
+    evaluator_version text not null,
+    prompt_id         text not null,
+    prompt_version    text not null,
+    profile           text not null,
+    provider_model    text not null,
+    mode              text not null check (mode in ('mock', 'live')),   -- a mock row validates only in dev and test
+    n_pass            int  not null,                       -- held-out cases the expert passed
+    n_fail            int  not null,
+    tpr               numeric(5,4),                        -- share of the expert's passes the judge passed
+    tnr               numeric(5,4),                        -- share of the expert's fails the judge failed
+    min_tpr           numeric(5,4) not null,
+    min_tnr           numeric(5,4) not null,
+    passed            boolean not null,                    -- false also when there were fewer than 30 of either label
+    dataset_hash      text not null,
+    git_sha           text not null,
+    created_at        timestamptz not null default now()
+);
+create index judge_validations_latest on evals.judge_validations
+    (evaluator_id, evaluator_version, prompt_version, provider_model, created_at desc);
 ```
 
 ```sql
@@ -960,16 +1329,123 @@ create table runtime.understanding_review_state (
     tenant_id         text primary key,
     collected_through timestamptz not null
 );
+
+-- What the guards found (02-contracts §20.6). Created by migration 0008 so ingestion can write to it.
+-- No content is stored unless the tenant has enabled review; then a short redacted excerpt.
+create table runtime.guard_findings (
+    finding_id   text primary key,                         -- gf_<ulid>
+    tenant_id    text not null,
+    stage        text not null check (stage in ('input', 'ingest', 'tool_output', 'output')),
+    guard        text not null,                            -- 'sanitize','secrets','injection','markup','values'
+    label        text not null,                            -- 'hidden_text','injection','unscreened','link',
+                                                           -- 'image','html','ungrounded_value','secret',
+                                                           -- 'payment_card'
+    action       text not null check (action in ('flag', 'redact', 'block', 'quarantine', 'withhold')),
+    mode         text not null default 'enforce' check (mode in ('observe', 'enforce')),
+    score        numeric(4,3),                             -- detectors only
+    detector     text,                                     -- 'heuristic', or the external detector's name@version
+    source       text not null,                            -- 'user','model','template','tool:<id>','knowledge:<id>'
+    request_id   text,                                     -- null at ingestion
+    document_id  text,                                     -- set at ingestion
+    subject_id   text,                                     -- whose request it was; null at ingestion
+    excerpt      text,                                     -- <= 300 characters, redacted; null unless review is enabled
+    verdict      text check (verdict in ('correct', 'false_positive')),
+    verdict_by   text,
+    verdict_at   timestamptz,
+    verdict_note text,
+    created_at   timestamptz not null default now()
+);
+create index guard_findings_recent on runtime.guard_findings (tenant_id, created_at desc);
+create index guard_findings_source on runtime.guard_findings (tenant_id, source, created_at desc);
+
+-- Answers chosen for an expert's review (02-contracts §5.11). One row per request and capability — a
+-- compound or planned request has a capability per top-level task. No text is stored: the reviewer reads
+-- the request record, which expires with the rows it is assembled from.
+create table runtime.answer_reviews (
+    review_id         text primary key,                    -- arv_<ulid>
+    tenant_id         text not null,
+    request_id        text not null references runtime.requests (request_id) on delete cascade,
+    capability_id     text not null,
+    pack_id           text not null,
+    stratum           text not null check (stratum in ('random', 'flagged')),
+    reasons           text[] not null default '{}',        -- feedback_down, evaluator_failed, statements_removed,
+                                                           -- write_rejected, reasked
+    required_permissions text[] not null default '{}',     -- of every capability the request ran, at the
+                                                           -- versions it ran
+    used_tools        boolean not null default false,      -- the request executed a tool: review then needs
+                                                           -- the pack's quality.reviewPermission
+    reviews_needed    smallint not null default 1 check (reviews_needed in (1, 2)),
+    status            text not null default 'open' check (status in ('open', 'reviewed', 'dismissed', 'expired')),
+    dismiss_reason    text,                                -- 'over_cap', or 'reviewer'
+    iso_week          text not null,                       -- of the request's creation, UTC: '2027-W03'
+    created_at        timestamptz not null default now(),
+    expires_at        timestamptz not null,
+    unique (tenant_id, request_id, capability_id)
+);
+create index answer_reviews_queue on runtime.answer_reviews (tenant_id, status, stratum, created_at);
+create index answer_reviews_week on runtime.answer_reviews (tenant_id, capability_id, iso_week);
+
+-- One row per reviewer per item, created at the reviewer's first read.
+create table runtime.answer_review_verdicts (
+    review_id       text not null references runtime.answer_reviews (review_id) on delete cascade,
+    tenant_id       text not null,
+    reviewer_id     text not null,
+    first_read_at   timestamptz not null,
+    verdict         text check (verdict in ('pass', 'fail', 'unsure')),    -- null until given
+    failure_mode    text,                                  -- an id from the pack's quality.failureModes, or 'other'
+    modes_version   text,                                  -- the pack version whose list the mode came from
+    note            text check (char_length(note) <= 500), -- the reviewer's words; redacted before insert
+    expected        text check (char_length(expected) <= 2000),   -- what the right answer would have been; redacted
+    decided_at      timestamptz,
+    revealed_at     timestamptz,                           -- set when the reviewer asked to see why the item was chosen
+                                                           -- (?reveal=true); from then the verdict is final, no replacement
+    primary key (review_id, reviewer_id),
+    check (verdict is distinct from 'fail' or failure_mode is not null),
+    check (failure_mode is distinct from 'other' or note is not null)
+);
+
+-- The sampler's memory: this week's rate per capability and how far it has read.
+create table runtime.quality_review_state (
+    tenant_id         text not null,
+    capability_id     text not null,
+    rate              real not null check (rate >= 0 and rate <= 1),
+    rate_set_at       timestamptz not null,
+    target_used       int  not null,                       -- the review_target_per_week the rate was computed
+                                                           -- with; a different setting recomputes at once
+    collected_through timestamptz not null,
+    primary key (tenant_id, capability_id)
+);
+
+-- What a judge said about a live request (06 §6.8). No explanation text is kept.
+create table runtime.evaluator_results (
+    result_id         text primary key,                    -- evl_<ulid>
+    tenant_id         text not null,
+    request_id        text not null references runtime.requests (request_id) on delete cascade,
+    evaluator_id      text not null,
+    evaluator_version text not null,
+    prompt_version    text not null,
+    provider_model    text,
+    result            text not null check (result in ('pass', 'fail', 'unknown')),
+    validated         boolean not null,                    -- whether the judge was validated when it ran
+    cost_usd          numeric(14,6),
+    created_at        timestamptz not null default now(),
+    unique (tenant_id, request_id, evaluator_id)
+);
+create index evaluator_results_recent on runtime.evaluator_results (tenant_id, evaluator_id, created_at desc);
 ```
 
 `user_preferences`, `outbox`, `usage_daily`, `request_feedback`, `understanding_reviews`,
-`understanding_review_state`: §2.1 RLS pattern. `evals.evaluation_runs` is platform-level, no RLS; evaluation suite *definitions* live in `control.registry_item_versions` with `kind = 'evaluation_suite'`.
+`understanding_review_state`, `guard_findings`, `answer_reviews`, `answer_review_verdicts`,
+`quality_review_state`, `evaluator_results`: §2.1 RLS pattern. `evals.evaluation_runs`, `evals.evaluation_cases` and `evals.judge_validations` are platform-level, no RLS; evaluation suite *definitions* live in `control.registry_item_versions` with `kind = 'evaluation_suite'`.
 
 ---
 
 ## 12. Grants
 
-Run at the end of every migration (idempotent):
+Run at the end of every migration, by one call: `apply_grants()` in `aep/migrations/_helpers.py`. It is
+idempotent, and it works at any revision: a statement that names a table is skipped while that table does
+not exist (`to_regclass('<schema>.<table>') is null`), so the first migration does not fail on a table the
+seventh creates. The statements:
 
 ```sql
 grant usage on schema control, runtime, knowledge, audit, evals
@@ -993,11 +1469,27 @@ grant select, insert on all tables in schema evals to aep_ops;
 
 -- auditors
 grant select on audit.audit_events, runtime.policy_decisions,
-                runtime.approval_requests, runtime.approval_decisions to aep_auditor;
+                runtime.approval_requests, runtime.approval_decisions, runtime.approval_views,
+                runtime.proposed_actions, runtime.guard_findings to aep_auditor;
 
--- Nobody but the migrator may change audit history.
-revoke update, delete, truncate on audit.audit_events from aep_app, aep_control, aep_ops, aep_auditor;
+-- a tenant's purge (04 §5.2). Granted table by table from TENANT_DATA_MAP — every entry that is not marked
+-- 'keep' and is not in RLS_EXEMPT — and never "on all tables": the registry's global tables have no tenant,
+-- and a table without a row policy has nothing to hold this role to one tenant.
+grant usage on schema control, runtime, knowledge, audit to aep_purge;
+grant select, delete on <each such table> to aep_purge;
+grant select on control.tenants to aep_purge;            -- its own session's row only (policy tenant_purge_read)
+grant execute on function control.purge_allowed(text) to aep_purge;
+
+-- Nobody rewrites audit history. Only the purge role deletes it — for a tenant being
+-- removed, after its final export has been verified — and row security holds it to that tenant.
+revoke update, truncate on audit.audit_events from aep_app, aep_control, aep_ops, aep_auditor, aep_purge;
+revoke delete on audit.audit_events from aep_app, aep_control, aep_ops, aep_auditor;
 ```
+
+`aep.storage.tenant_data.purge_grants() -> list[str]` produces the purge role's grant statements from the
+map; `apply_grants()` executes those whose table exists, so a new tenant-scoped table is purgeable from the
+migration that creates it, and a test compares the role's actual privileges with the map (WP-0.3). The same
+holds for the export role: its grant on a table arrives with the migration that creates the table.
 
 ---
 
@@ -1012,17 +1504,29 @@ Enforced by the worker's daily `retention_sweep` job (role `aep_ops`), configura
 | `runtime.task_outputs` | 30 days | Delete where `expires_at < now()` and delete the object at `content_uri` |
 | `runtime.tool_executions.args_redacted` | 90 days | Set to `'{}'` |
 | `runtime.model_calls` | 400 days | Delete |
-| `runtime.policy_decisions` | 400 days | Delete |
-| `runtime.approval_*` | 7 years | Never swept automatically |
-| `audit.audit_events` | 7 years | Never swept by the platform; export to WORM storage, then archive by partition |
+| `runtime.policy_decisions` | 400 days; the stored `input` 30 days (`AEP_POLICY_INPUT_RETENTION_DAYS`) | Delete; `input` is set to null first. It holds a subject id, roles, attributes and declared policy arguments — never content |
+| `runtime.subjects` | 400 days after `last_seen_at` | Delete. A subject erasure deletes the row at once |
+| `control.subject_locks` | Kept while active; 7 years once lifted | Never swept automatically: a lock is a control record. Deleted by the tenant's purge |
+| `control.admin_changes` | 7 years | Never swept automatically; a job only marks `pending` rows past `expires_at` as `expired`. Deleted by the tenant's purge |
+| `runtime.approval_*` | 7 years | Never swept automatically. Exported, then deleted, by the tenant's purge |
+| `runtime.notifications` | 90 days | Delete |
+| `runtime.proposed_actions` | 90 days | Set `arguments` to `'{}'` and `summary` to `''`; keep the row. The sweep also marks `offered` rows past `expires_at` as `expired` |
+| `audit.audit_events` | 7 years | Never swept by the platform; export to WORM storage, then archive by partition. A tenant's purge deletes its live rows after the final export verifies; the exported copy is kept for the period the contract states |
 | `knowledge.documents`, `knowledge.chunks` | Until the source deletes the document | Deletion propagates within one ingestion cycle, or at the `sync` call that closes a pushed pass (02 §14.6) |
 | `knowledge.pending_documents` and their stored objects | Until parsed | Row and object deleted on success; a `failed` row is deleted after 7 days |
 | `knowledge.calibrations` | Until replaced | Overwritten by the next `aep knowledge calibrate --apply` for the same key |
 | `runtime.user_preferences` | Until the user deletes them | `DELETE /v1/me/preferences` |
+| `runtime.guard_findings` | 90 days (`AEP_GUARD_FINDING_RETENTION_DAYS`) | Delete. A subject erasure nulls `excerpt` and `subject_id` on that subject's rows at once |
 | `runtime.request_feedback` | 90 days | Null out `comment` (user text); keep the rating and reason for metrics |
 | `runtime.understanding_reviews` | 180 days after `last_seen_at` | Delete. Holds no message text; an item whose sample request has expired shows no text. |
+| `runtime.answer_reviews`, `runtime.answer_review_verdicts` | 400 days; `note` and `expected` 180 days | Null out the reviewer's `note` and `expected` first; then delete. An item holds no request text. The sweep also marks `open` items past `expires_at` as `expired` |
+| `runtime.evaluator_results` | 400 days | Delete |
+| Captured model exchanges (`model_calls.content_ref`) | `retention.captured_content_days`, 14 by default, at most 30 | Delete the object, null `content_ref` and `content_expires_at`. A subject erasure deletes that subject's captured exchanges at once |
+| `runtime.quality_review_state` | Until the tenant is removed | — |
 
-User deletion request (`DELETE /v1/conversations/{id}` or a full subject erasure): conversations, messages, preferences and the subject's feedback rows are deleted immediately, and review items whose sample request belonged to the subject lose their sample (the text can no longer be shown); audit events keep the pseudonymous `subject_id` and are not erased (legal-obligation basis), which is why audit `details` must never contain message content.
+A tenant's removal is a different procedure from retention, and overrides the periods above for that tenant: 04 §5.2 and 02 §21.6 — export, a grace period, two operators, a purge of every table in `TENANT_DATA_MAP` as the role `aep_purge`, and a report of what the platform could not delete.
+
+User deletion request (`DELETE /v1/conversations/{id}` or a full subject erasure): conversations, messages, preferences, the subject record and the subject's feedback rows are deleted immediately, stored policy inputs of the subject are set to null, and review items whose sample request belonged to the subject lose their sample (the text can no longer be shown). A full subject erasure also sets `input_text` and `result` to null on the subject's requests, deletes their task outputs and captured exchanges, marks that subject's open answer-review items `expired` — nobody is offered them again — and sets `note` and `expected` to null on the verdicts already given on that subject's items, since a reviewer's words may repeat the asker's; audit events keep the pseudonymous `subject_id` and are not erased (legal-obligation basis), which is why audit `details` must never contain message content.
 
 Production hardening, out of scope for the first release: monthly range partitioning of `audit.audit_events`, `runtime.messages`, `runtime.tool_executions` and `runtime.model_calls` so retention becomes `DROP PARTITION`.
 
@@ -1033,6 +1537,10 @@ Production hardening, out of scope for the first release: monthly range partitio
 ```mermaid
 erDiagram
     TENANTS ||--o{ ROLE_BINDINGS : grants
+    TENANTS ||--o{ SERVICE_CLIENTS : registers
+    TENANTS ||--o{ SUBJECT_LOCKS : stops
+    TENANTS ||--o{ ADMIN_CHANGES : holds
+    TENANTS ||--o{ SUBJECTS : has_seen
     TENANTS ||--o{ TENANT_PACKS : enables
     DOMAIN_PACKS ||--o{ DOMAIN_PACK_RELEASES : has
     DOMAIN_PACK_RELEASES ||--o{ REGISTRY_ITEM_VERSIONS : contains
@@ -1045,6 +1553,8 @@ erDiagram
     TASK_RUNS ||--o{ TOOL_EXECUTIONS : invokes
     TASK_RUNS ||--o| APPROVAL_REQUESTS : may_wait_on
     APPROVAL_REQUESTS ||--o{ APPROVAL_DECISIONS : receives
+    APPROVAL_REQUESTS ||--o{ NOTIFICATIONS : announces
+    REQUESTS ||--o{ PROPOSED_ACTIONS : offers
     TOOL_EXECUTIONS }o--|| POLICY_DECISIONS : authorized_by
     TASK_RUNS ||--o| TASK_OUTPUTS : yields
     REQUESTS ||--o{ MODEL_CALLS : costs
@@ -1057,7 +1567,7 @@ Mapping to the minimum entity list in the specification (§14):
 | Spec entity | Here |
 |---|---|
 | `tenants` | `control.tenants` |
-| `users`, `groups`, `roles` | Owned by Keycloak. The platform stores only `subject_id` references and `control.role_bindings`. |
+| `users`, `groups`, `roles` | Owned by Keycloak. The platform stores `subject_id` references, `control.role_bindings`, a record of the subjects it has seen with their roles (`runtime.subjects`), locks (`control.subject_locks`) and the registration of machine callers (`control.service_clients`). |
 | `agent_identities` | `control.agent_identities` |
 | `capabilities` / `capability_versions`, `agents` / `agent_versions`, `tools` / `tool_versions` | `control.registry_item_versions` (one polymorphic table) + the views in §4.1 |
 | `domain_packs`, `domain_pack_releases` | same names |

@@ -19,27 +19,29 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 **Goal.** Replace the placeholder policy with the baseline rules, call OPA through one fail-closed client, record
 every decision, and let packs add rules that can only tighten.
-**Size.** L · **Use the stronger model.** · **Depends on.** WP-2.1
-**Read first.** 02 §12; 04 §4 (all of it), §5; 03 §6 (`policy_decisions`), §4 (`policy_bundles`);
+**Size.** L · **Use the stronger model.** · **Depends on.** WP-2.1, WP-1.5
+**Read first.** 02 §12, §21.1; 04 §4.1–§4.7, §5; 03 §6 (`policy_decisions`), §4 (`policy_bundles`);
 [ADR-006](../decisions/ADR-006-policy-engine.md).
 
 ### Deliverables
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0004_policy_decisions.py` | `runtime.policy_decisions` (03 §6) |
+| `aep/migrations/versions/0004_policy_decisions.py` | `runtime.policy_decisions` (03 §6). Use `rls("runtime.policy_decisions", auditor_read=True)` — `rls` takes the schema-qualified name — (03 §12 grants it to the export role), add the table to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
 | `aep/policies/platform/authz.rego` | The baseline of 04 §4.3, replacing the deny-all placeholder |
 | `aep/policies/platform/authz_test.rego` | One test per rule and per reason code (list below) |
-| `aep/src/aep/policies/models.py` | `PolicyInput` and its parts (`PolicySubject`, `PolicyAction`, `PolicyResource`, `PolicyContext`, `ApprovalContext`, `ActingAgent`); `PolicyDecision`, `Obligations`, `RequireApproval` (02 §12.1, §12.4) |
+| `aep/src/aep/policies/models.py` | `PolicyInput` and its parts (`PolicySubject`, `PolicyAction`, `PolicyResource`, `PolicyContext`; `ActingAgent` is defined in `aep/common/types.py` — add it there in this work package — because `CapabilityCall` in `aep/common/capabilities.py` (WP-3.3) carries one, and `common` cannot import `policies`; `ApprovalContext` is imported from `aep.common.approvals`, below); `PolicyDecision`, `Obligations`, `RequireApproval`, `RequireConfirmation` (02 §12.1, §12.4) |
+| `aep/src/aep/common/approvals.py` | Add `ApprovalContext` (the file exists from WP-1.2, which created it with the route models) — defined once, in `common`, because the policy input, the tool gateway and (from WP-5.1) the approval service all use it |
 | `aep/src/aep/policies/ports.py` | `PolicyDecisionPoint` protocol |
 | `aep/src/aep/policies/opa.py` | `OpaPolicyDecisionPoint` |
 | `aep/src/aep/policies/static.py` | `StaticPolicyDecisionPoint` — the same rules in Python, for unit tests |
-| `aep/src/aep/policies/resources.py` | Builders: `capability_resource(view, enabled)`, `tool_resource(view)`, `knowledge_resource(view)`, `owned_resource(type, id, tenant_id, owner_id)`, `platform_resource(type)` |
+| `aep/src/aep/policies/resources.py` | Builders: `capability_resource(view, enabled)`, `tool_resource(view, capability)`, `knowledge_resource(view)`, `owned_resource(type, id, tenant_id, owner_id)`, `platform_resource(type)` |
 | `aep/src/aep/policies/service.py` | `PolicyService.authorize(...) -> PolicyDecision` and `.require(...)` |
 | `aep/src/aep/policies/bundle.py` | `build_bundle(platform_dir, pack_dirs, out_dir) -> BundleInfo`; `validate_pack_policy(path, pack_id) -> list[Issue]`; `OpaCli` |
 | `aep/src/aep/policies/revision.py` | `PolicyRevisionWatcher` — reads `data.aep.meta` every 30 s, records new revisions in `control.policy_bundles` |
-| `aep/src/aep/registry/rules/safety.py` | Implement rule S9 with `validate_pack_policy` |
-| `aep/src/aep/registry/lifecycle.py` | Activation precondition: pack policy hash present in the running bundle (04 §4.2) |
+| `aep/src/aep/registry/rules/safety.py` | Implement rule SF9 with `validate_pack_policy` |
+| `aep/src/aep/registry/lifecycle.py` | Activation precondition: pack policy hash present in the running bundle (04 §4.2). It applies to a release that ships a policy file — the sample pack does, from this work package on (below) |
+| `deploy/compose/aep.yml`, `aep/src/aep/devtools/seed.py` | The local seed enables packs from inside `aep-migrate`, and the precondition now needs the policy service: give `aep-migrate` `AEP_OPA_URL` and `depends_on: opa` (07 §2.3). Before enabling anything, `aep dev seed` waits up to 30 s until OPA answers `/health` **and** its bundle's `pack_policies` holds the hash of every autoloaded pack that ships a policy file (`make aep-up` builds the bundle first, so this is a wait for OPA to load it, not for a build); after that it fails, naming the pack and the hash it looked for |
 | `aep/src/aep/api/deps.py` | `require_permission` re-implemented on `PolicyService`; `get_ctx` stamps the real policy revision |
 | `aep/src/aep/api/routers/capabilities.py` | Discovery filters with `capability.invoke` decisions instead of the bare permission check |
 | `aep/src/aep/api/routers/health.py` | Readiness requires a loaded policy revision |
@@ -52,17 +54,33 @@ every decision, and let packs add rules that can only tighten.
 ### Specification notes
 
 - **Input building.** `PolicyService.authorize(action, resource, ctx, *, approval=None, acting_agent=None,
-  arguments_summary=None, execution_mode=None)` assembles the full input of 02 §12.1 — every key present, `null`
-  where not applicable — resolves `subject.permissions` (WP-1.3), and derives `context.data_residency` and
-  `tenant_settings` from the tenant row. Nothing else in the codebase builds a policy input.
+  arguments_summary=None, execution_mode=None, confirmation="none", compensation=False)` assembles the full
+  input of 02 §12.1 — every key present, `null` where not applicable — resolves `subject.permissions`
+  (WP-1.3), sets `subject.operator` from `is_operator(ctx.tenant_id, settings)`, and derives
+  `context.data_residency` from the tenant row and `tenant_settings` from `ctx.tenant_settings`; `subject.client_id` is the registered client id of a service subject (the part after `service:` in `principals()[0]`) and `null` for a person (02 §12.1). `context.origin`
+  and `context.confirm_requested` come from `ctx`; `resource.confirmation_mode` and `resource.approval_mode`
+  come from the capability view — for `tool_resource` from the capability that is calling the tool, so the
+  gateway decides on the same facts as the invoker (02 §12.1); `"auto"` and `"policy"` for a resource that is
+  neither. Nothing else in the codebase builds a policy input.
+  Until milestone 5 every caller passes the defaults, so a write asked for in a sentence already carries the
+  confirmation obligation and — with `NoApprovalsVerifier` in place — cannot run: fail closed, as for approval.
 - **Client.** `POST {AEP_OPA_URL}/v1/data/aep/authz/decision` with body `{"input": …}`, one shared
   `httpx.AsyncClient`, timeout `AEP_POLICY_TIMEOUT_MS`, no retry.
 - **Fail closed.** Each of these raises `PlatformError("policy.unavailable")` and never yields a decision:
   timeout; connection error; non-200 status; a body that is not JSON; a body without `result` (OPA answers
   `200 {}` when the rule is undefined); a `result` that does not validate as `PolicyDecision`.
 - **Recording.** Every decision inserts a `policy_decisions` row (`decision_id`, the SHA-256 of the canonical
-  input, latency). A denial, or an allow that carries an approval obligation, also emits audit
-  `policy.evaluated`. Plain allows are not audited — they are in the table.
+  input, **the input itself**, latency). A denial, or an allow that carries an approval or confirmation
+  obligation, also emits audit `policy.evaluated`. Plain allows are not audited — they are in the table. The
+  input is what makes a decision replayable against a candidate bundle (02 §21.8, WP-7.6); it holds nothing
+  beyond 02 §12.1, and is set to null after `AEP_POLICY_INPUT_RETENTION_DAYS` (the setting exists from WP-0.1; the job that
+  does it arrives with WP-7.6). With the setting at 0, store `null`.
+- **`authorize(..., dry_run=True)`** builds the same input and asks the same engine, stores no row and emits
+  no `policy.evaluated`. It exists for the explanation of WP-7.6 and is not reachable from any request path.
+- **`PolicyService.record_platform_denial(action, resource, ctx, reason)`** stores a decision the platform
+  made before asking the engine — `tenant.suspended`, `subject.locked`, `authz.expired` (02 §12.4) — with the
+  same row shape and the same audit event, so a denial looks the same wherever it was decided. Its callers
+  arrive with WP-5.2.
 - **`require`** = `authorize` then raise `policy.denied` when `allow` is false. The error's `details` carry the
   `decision_id` only; reason codes stay server-side.
 - **Static implementation.** A line-for-line Python rendering of the Rego rules. The container refuses to build
@@ -73,33 +91,90 @@ every decision, and let packs add rules that can only tighten.
   failure leaves the previous `build/` in place (write to a temporary directory and swap).
 - **`OpaCli`.** Runs the `opa` binary from `PATH`; when absent, falls back to
   `docker run --rm -v <dir>:/w openpolicyagent/opa:1.23.0-static …`; when neither works, raises a clear error.
-- **Pack policy validation (S9).** Parse with `opa parse --format json <file>` and walk the AST: the package path
+- **Pack policy validation (SF9).** Parse with `opa parse --format json <file>` and walk the AST: the package path
   must be `data.aep.packs.<pack_id>`; every rule head must be named `deny` or `require_approval`; no import
   under `data.aep.authz`; no call to `http.send`, `opa.runtime`, or any built-in beginning `net.` or `crypto.`.
 - **Platform endpoints.** `require_permission("platform.registry.submit")` becomes
-  `PolicyService.require("registry.submit", platform_resource("release"), ctx)` and so on, per 02 §12.3.
+  `PolicyService.require("registry.submit", platform_resource("release"), ctx)` and so on, per 02 §12.3 —
+  including the administration endpoints of WP-1.5: `tenant.admin`, `access.admin`, `subjects.read` (the
+  list of subjects), `subjects.lock` and `subjects.unlock` (resource: the subject, with the lock's setter
+  as `owner_id` for an unlock), `tenants.manage` (resource: the tenant acted on, so `tenant.mismatch`
+  applies unless the operator rule exempts it), and `admin_change.decide` / `admin_change.cancel` with the
+  change's requester as `owner_id` and the permission its kind needs as `resource.permission`.
+  `require_operator` becomes the same call: the engine's `scope.operator_only` now says what the dependency
+  said, and `service.not_permitted` what WP-1.5's service-subject refusal said. Keep the service-level
+  "not the requester", "not the locker" and "not yourself" checks of WP-1.5 — `change.self`,
+  `change.not_requester` and `lock.self` in the engine are the second line, not a replacement. The resource
+  tenant of every one of these is the tenant acted on (`acted_on_tenant`), never the caller's by default.
+- **The quality additions of 04 §4.3** (deep dive 08). `platform_permission` gains `"quality.review":
+  "platform.quality.review"` and `"request.inspect": "platform.requests.inspect"`, so `admin_actions` — which is
+  `object.keys(platform_permission)` plus the named extras — holds both, and the generic
+  `permission.missing` rule over `platform_permission` decides them like `guards.review`. `admin_actions` also gains the extra
+  action `quality.read`, which is **not** in the map, with its own deny rule: `permission.missing` unless the
+  caller holds `platform.quality.review` or `platform.audit.read` (WP-11.1 adds `platform.insights.read`, once that permission exists). It is not in `machine_admin_actions`, so a
+  service subject is refused all three (`service.not_permitted`). None of the three is in `operator_reach`:
+  another tenant's resource is `tenant.mismatch` for an operator too. The endpoints that call them (`quality.review`
+  and `quality.read` for `/v1/admin/quality/...`, `request.inspect` for `/v1/admin/requests/{id}/record`) are
+  written in WP-7.9; this work package makes the actions exist and tests them, and the static implementation
+  renders the same three.
 - **Owner checks.** Runtime endpoints written in WP-2.1 keep their repository-level ownership filter (that is
   what makes a foreign id a `404`); add the `request.read` / `conversation.read` policy call so an auditor with
   `platform.audit.read` can read another user's request **within their own tenant**.
 
 `authz_test.rego` — required test names: `test_allow_with_permission`, `test_wildcard_permission`,
-`test_deny_tenant_mismatch`, `test_deny_permission_missing`, `test_deny_platform_permission_missing`,
+`test_deny_tenant_mismatch`, `test_operator_reaches_other_tenant_for_tenants_manage_only`,
+`test_non_operator_never_reaches_other_tenant`, `test_deny_operator_action_outside_operator_tenant`,
+`test_operator_action_allowed_in_operator_tenant`, `test_deny_service_administration`,
+`test_service_may_submit_release_write_knowledge_read_audit_and_lock`,
+`test_service_of_the_operator_tenant_is_not_an_operator_on_a_tenant` (a service subject with
+`platform.tenants.manage` and `operator == true` locking a subject of another tenant → `tenant.mismatch`),
+`test_deny_change_self`, `test_cancel_is_the_requesters_only`,
+`test_change_decide_needs_the_changes_permission`, `test_operator_may_decide_a_tenants_change`,
+`test_deny_lock_self_and_unlock_by_the_locker`, `test_operator_may_unlock_in_any_tenant`,
+`test_access_read_open_to_access_admin_and_auditor`, `test_operator_cannot_read_or_attest_a_tenants_access_report`,
+`test_operator_may_list_a_tenants_subjects`, `test_usage_read_open_to_tenant_admin_and_auditor`,
+`test_platform_audit_events_are_an_operator_action`,
+`test_operator_reach_holds_no_action_that_reads_content` (for `request.read`, `conversation.read`,
+`knowledge.read` and `audit.read` on another tenant's resource, an operator with every permission is denied
+with `tenant.mismatch`),
+`test_deny_permission_missing`, `test_deny_platform_permission_missing`,
+`test_quality_review_needs_its_permission` (`quality.review` allowed with `platform.quality.review`, `permission.missing`
+without), `test_request_inspect_needs_its_permission` (the same for `request.inspect` and `platform.requests.inspect`;
+holding `platform.quality.review` or `platform.audit.read` does not open it), `test_quality_read_open_to_review_and_audit`
+(allowed with either `platform.quality.review` or `platform.audit.read` — WP-11.1 adds `platform.insights.read` and its case — and `permission.missing` with
+`platform.tenant.admin` alone), `test_quality_actions_are_admin_actions_a_service_may_not_take` (a service subject holding
+all three permissions is refused each with `service.not_permitted`), `test_quality_actions_do_not_reach_another_tenant`
+(an operator with every permission on another tenant's resource → `tenant.mismatch`),
 `test_deny_capability_disabled`, `test_deny_capability_not_active`, `test_deny_agent_not_allowlisted`,
 `test_deny_agent_side_effect`, `test_deny_r4`, `test_deny_restricted_without_clearance`, `test_deny_residency`,
 `test_deny_owner_mismatch_read`, `test_auditor_reads_other_owner`, `test_deny_owner_mismatch_write`,
 `test_deny_self_approval`, `test_r3_requires_approval`, `test_r2_requires_approval_only_with_setting`,
-`test_approval_mode_always`, `test_tainted_side_effect_requires_approval`,
-`test_tainted_external_communication_requires_approval`, `test_valid_approval_clears_obligation`,
+`test_approval_mode_always`, `test_approval_rule_is_risk_for_a_risk_approval` (`require_approval.rule` is
+`risk.approval_required`), `test_approval_rule_is_taint_only_when_taint_alone_asks` (`taint.requires_approval`
+only when `approval_by_taint` holds and `approval_by_risk` does not), `test_approval_read_by_requester_decider_and_auditor`,
+`test_approval_read_denied_to_anyone_else` (`owner.mismatch`), `test_tainted_side_effect_requires_approval`,
+`test_tainted_external_communication_requires_approval`, `test_agent_external_after_untrusted_denied`,
+`test_agent_external_before_untrusted_allowed`, `test_agent_internal_after_untrusted_allowed`,
+`test_non_agent_external_after_untrusted_needs_approval`, `test_valid_approval_clears_obligation`,
 `test_approval_hash_mismatch_is_invalid`, `test_approval_expired_is_invalid`,
 `test_requester_cannot_be_approver`, `test_dual_control_needs_two_approvers`,
-`test_workflow_capability_carries_no_obligation`, `test_pack_deny_adds_reason`,
+`test_workflow_capability_carries_no_obligation`, `test_confirmation_for_text_origin`,
+`test_confirmation_for_proposal_origin`, `test_proposal_origin_is_confirmed_even_with_mode_never`,
+`test_no_confirmation_for_invoke_origin`,
+`test_confirmation_mode_always`, `test_confirmation_mode_never`, `test_confirm_requested_forces_confirmation`,
+`test_confirm_requested_does_not_override_never`, `test_confirmation_given_clears_obligation`,
+`test_confirmation_inherited_clears_obligation`, `test_service_subject_is_not_asked_to_confirm`,
+`test_read_carries_no_confirmation`, `test_compensation_carries_neither_obligation`,
+`test_both_obligations_can_be_raised_together`, `test_pack_deny_adds_reason`,
 `test_pack_require_approval_sets_obligation`, `test_reasons_are_sorted`.
 
 ### Tests
 
 `aep/tests/unit/test_policy_input.py`: `test_every_key_present_with_nulls`;
 `test_arguments_summary_contains_only_declared_fields`; `test_input_hash_is_canonical_and_stable`;
-`test_actor_chain_is_copied_not_shared`.
+`test_actor_chain_is_copied_not_shared`; `test_subject_operator_only_for_operator_tenant`;
+`test_input_holds_no_message_text_or_arguments_beyond_summary` (a sentinel in the request text and in an
+undeclared argument appears nowhere in the input); `test_subject_client_id_is_the_client_for_a_machine_and_null_for_a_person`.
 
 `aep/tests/unit/test_static_pdp.py`: one case per reason code; `test_refused_outside_test_env`.
 
@@ -109,14 +184,18 @@ every decision, and let packs add rules that can only tighten.
 |---|---|
 | `test_allow_roundtrip` | Decision parsed; revision equals `meta.rego` |
 | `test_policy_fail_closed` | Parametrised over the six failure modes above → `policy.unavailable` each time |
-| `test_decision_is_stored_with_input_hash` | Row exists; hash reproducible from the logged input |
+| `test_decision_is_stored_with_input_hash` | Row exists; the stored `input` hashes to `input_hash` |
+| `test_input_not_stored_when_retention_is_zero` | |
+| `test_dry_run_stores_nothing` | No `policy_decisions` row, no `policy.evaluated` event |
+| `test_platform_denial_is_recorded_like_any_other` | `record_platform_denial` → a row with the reason and an audit event |
+| `test_service_identity_is_refused_administration_with_its_reason` | S72, through HTTP with the engine: `kb-sync-acme`, given bindings of the administrative permissions written straight into the database, calls the binding and settings endpoints → `403 policy.denied` whose stored decision has `service.not_permitted` (the kill switch and approval halves of S72 are asserted where those endpoints arrive: WP-7.4 and WP-5.1) |
 | `test_denial_is_audited_and_allow_is_not` | |
-| `test_static_and_opa_agree` | A table of ≥ 30 inputs gives identical `allow`, `reasons` and `require_approval.required` from both implementations |
+| `test_static_and_opa_agree` | A table of ≥ 40 inputs, among them one allow and one denial for each of `quality.review`, `quality.read` and `request.inspect`, gives identical `allow`, `reasons`, `require_approval.required` and `require_confirmation.required` from both implementations |
 | `test_revision_change_is_recorded` | Rebuild the bundle → new row in `control.policy_bundles`; `ctx.policy_revision` changes |
 | `test_activation_blocked_without_pack_policy_in_bundle` | |
 
-`aep/tests/security/test_pack_policy_cannot_allow.py` (S22): pack defining `allow` → S9; wrong package → S9;
-`http.send` → S9; import of `data.aep.authz` → S9; a valid pack with an empty `deny` changes no decision.
+`aep/tests/security/test_pack_policy_cannot_allow.py` (S22): pack defining `allow` → SF9; wrong package → SF9;
+`http.send` → SF9; import of `data.aep.authz` → SF9; a valid pack with an empty `deny` changes no decision.
 
 `aep/tests/security/test_policy_unavailable_http.py` (S21): with the decision point unreachable,
 `GET /v1/capabilities` → `503 policy.unavailable`; `GET /v1/health/ready` → `503` naming `policy`.
@@ -144,7 +223,10 @@ The tool gateway, approvals records, taint propagation (the rules exist; nothing
 - Never cache a decision. Approval state and time are inputs; only permission resolution is cached.
 - `data.aep.packs` does not exist until a pack ships a policy. The baseline's `some … in packs` handles an
   undefined reference; a test proves the bundle with zero pack policies still allows.
-- Do not put whole arguments in the input. Only `policyArguments` fields.
+- Do not put whole arguments in the input. Only `policyArguments` fields. The input is now stored for thirty
+  days: anything that should not be kept that long must not be in it.
+- `object.keys` returns a set in Rego v1; `admin_actions` is a set union. `opa check --strict` will reject an
+  unused helper — every set defined in 04 §4.3 is used by a rule.
 
 ---
 
@@ -160,36 +242,46 @@ egress control, rate limiting, idempotency and redaction.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Dev: `respx` (if not already present) |
-| `aep/migrations/versions/0005_tool_executions.py` | `runtime.tool_executions` with both partial unique indexes; `runtime.task_outputs` |
+| `aep/migrations/versions/0005_tool_executions.py` | `runtime.tool_executions` with both partial unique indexes; `runtime.task_outputs` exactly as 03 §7 has it, the `contained` column and its constraint included (WP-6.9 fills it and adds no migration) and the `request_id text` column (nullable) with an index on `(tenant_id, request_id)` — the invoker sets it on every output it stores for a request, WP-3.3 — and the `evidence jsonb` column (nullable: what an executor hands back beside its output, 05 §8; WP-3.3 defines `CapabilityResult.evidence` and stores it, WP-6.2 is the first to return one). Use `rls()` for each (neither is granted to the export role, so no `auditor_read`), add both to `TENANT_DATA_MAP`, and end with `apply_grants()` |
 | `aep/src/aep/common/redaction.py` | `redact(value, *, field_paths=(), patterns=GLOBAL_PATTERNS) -> RedactionResult` (04 §9.2) |
 | `aep/src/aep/common/secrets.py` | `SecretResolver` protocol; `EnvSecretResolver`, `FileSecretResolver`; `parse_secret_ref("secret://scope/name")` |
-| `aep/src/aep/common/ports.py` | `ApprovalVerifier` and `TransactionTokenIssuer` protocols, with `NoApprovalsVerifier` and `UnconfiguredTokenIssuer` |
-| `aep/src/aep/tools/models.py` | `ToolCall`, `ToolResult` (02 §11.3–§11.4) |
+| `aep/src/aep/common/ports.py` | `ApprovalVerifier` (`verify`, `confirmation_state` — 02 §13.3) and `TransactionTokenIssuer` protocols, with `NoApprovalsVerifier` and `UnconfiguredTokenIssuer` |
+| `aep/src/aep/common/approvals.py` | Add `VerifiedRecord` (the file and `ApprovalContext` exist from WP-3.1) |
+| `aep/src/aep/common/tools.py` | `ToolCall`, `ToolResult` (02 §11.3–§11.4). In `common`, because the `ApprovalVerifier` port in `aep.common.ports` names `ToolCall` and `common` may import nothing above it; `aep/src/aep/tools/models.py` re-exports both |
 | `aep/src/aep/tools/idempotency.py` | `derive_idempotency_key` (02 §11.5) |
 | `aep/src/aep/tools/gateway.py` | `ToolGateway.execute(call, ctx)` |
 | `aep/src/aep/tools/context.py` | `PlatformToolContext` — the concrete `ToolContext` |
 | `aep/src/aep/tools/adapters/base.py` | `ToolAdapter` protocol: `async def run(tool, arguments, tool_ctx) -> dict[str, JsonValue]` |
 | `aep/src/aep/tools/adapters/python.py` | Add `run` to the adapter from WP-1.4 |
 | `aep/src/aep/tools/adapters/http.py` | The declarative HTTP adapter |
-| `aep/src/aep/tools/egress.py` | `build_egress_client(allowed_hosts, *, deadline, max_bytes, proxy)` |
+| `aep/src/aep/tools/egress.py` | `build_egress_client(allowed_hosts, *, deadline, max_bytes, proxy, side_effect=False, follow_redirects=True)` |
 | `aep/src/aep/tools/ratelimit.py` | `ToolRateLimiter` (Valkey token bucket; fails open) |
-| `aep/src/aep/storage/repositories/tool_executions.py` | Insert `running` (with stale take-over), finish, find succeeded, count attempts |
+| `aep/src/aep/storage/repositories/tool_executions.py` | Insert `running` (with stale take-over), finish, find succeeded, count attempts, latest row for a key, settle the `unknown` rows of a key |
 | `aep/src/aep/storage/repositories/outputs.py` | `OutputStore.put(...) -> output_ref`, `.get(ref, tenant_id)`; payloads over 1 MiB go to `AEP_OBJECT_STORE_URL` |
-| `aep/tests/fixtures/testing_pack/` | A trusted test-only pack: `testing.echo`, `testing.flaky`, `testing.malformed`, `testing.slow`, `testing.write`, `testing.http_get` |
+| `aep/tests/fixtures/testing_pack/` | A trusted test-only pack: `testing.echo`, `testing.flaky`, `testing.malformed`, `testing.slow`, `testing.write`, `testing.write_slow`, `testing.http_get` |
 | `aep/tests/support/spies.py` | `ToolSpy` — records entries into test tools so "the tool was never called" is assertable |
 
 ### Specification notes
 
 - Implement the steps of 02 §11.4 **in order**, as thirteen clearly separated private methods, and follow the
   recording rules beneath that table exactly.
-- **Step 4** evaluates `tool.execute` with `tool_resource(tool)`, the actor chain extended by
-  `Actor(type="tool", …)`, the run's taint, and — when `call.approval_id` is set — the `ApprovalContext`
-  produced by the `ApprovalVerifier`.
-- **Step 5.** If the decision carries `require_approval.required`, the call is refused with
-  `approval.required`. Until WP-5.1 the container wires `NoApprovalsVerifier`, whose `load` raises
-  `approval.required` for any id — so a tool that needs approval **cannot run** in this build. That is the
-  intended, fail-closed behaviour; do not add a bypass for tests. Test tools that must run are tier R0–R2
-  without the approval setting.
+- **Steps 3–4** evaluate `tool.execute` with `tool_resource(tool, capability)`, the actor chain extended by
+  `Actor(type="tool", …)`, the run's taint, `compensation = call.compensation`, and what the
+  `ApprovalVerifier` reports: with `call.approval_id` set, `verify(...)` gives the `ApprovalContext` (or none,
+  for a confirmation-only record) and `confirmation = "given"`; without a record of its own,
+  `confirmation_state(call.workflow_id, call.task_id, ctx)` gives `"inherited"` or `"none"`. The gateway never
+  takes a confirmation state from its caller.
+- **Step 5.** If the decision carries `require_approval.required` **or** `require_confirmation.required`, the
+  call is refused with `approval.required`. Until WP-5.1 the container wires `NoApprovalsVerifier`, whose
+  `verify` raises `approval.required` for any id and whose `confirmation_state` is always `"none"` — so a
+  tool that needs approval, and a write whose request came from a sentence, **cannot run** in this build. That
+  is the intended, fail-closed behaviour; do not add a bypass for tests. Test tools that must run are tier
+  R0–R2 without the approval setting, called with a context whose `origin` is `"invoke"` —
+  `make_ctx(user, origin="invoke")` is the helper's default for exactly this reason, and a test of the
+  confirmation rule passes `origin="text"` explicitly.
+- **`ToolCall.compensation`** is passed to policy as `context.compensation`. Nothing in this work package sets
+  it to true; the engines do, for `undo_` tasks only (WP-5.3). `test_compensation_flag_reaches_policy_input`
+  asserts the pass-through and nothing more.
 - **Step 6.** A `succeeded` row for the key returns its stored output with `status = deduplicated`, inserts a
   `deduplicated` row and audits it.
 - **Step 7.** Before the rate limit, `current_budget().count_tool_call()` raises `budget.exhausted` past
@@ -206,6 +298,24 @@ egress control, rate limiting, idempotency and redaction.
   `ToolError` → its code; `TimeoutError` → `tool.timeout`; `httpx.TransportError` → `tool.upstream_unavailable`;
   `EgressDenied` → `tool.egress_denied`; anything else → `tool.upstream_error` with a fixed message and the
   exception **class name** in details.
+  **For a tool with `sideEffect: true` the outcome of an unanswered call is unknown, not failed** (02 §11.7):
+  `TimeoutError`, a `ToolError` with code `tool.timeout`, a raw `httpx.TransportError` and "anything else" all
+  become `tool.outcome_unknown`, the row ends `unknown` (not `timeout` or `failed`) and audit
+  `tool.outcome_unknown` is written in that transaction. `tool.upstream_unavailable` raised by the egress
+  client (nothing was sent), `EgressDenied` and every other `ToolError` keep their meaning. When any attempt
+  for a key gets a definite answer — success or a definite failure — the earlier `unknown` rows of that key
+  are set to `timeout` with `resolution = 'replayed'` in the same transaction. There are two orders, and
+  each is handled the same way (02 §11.4): whichever of the late answer and the replay finishes second closes
+  its own row as `timeout` with `resolution = 'replayed'`, never as a second `succeeded`, and returns the
+  winner's output. (a) The late answer belongs to a row already marked `unknown` and another row for the key is
+  `succeeded` → the late row finishes `timeout`/`replayed`
+  (`test_late_answer_after_replay_does_not_make_a_second_success`). (b) The replay — or a settlement, WP-5.6 —
+  finishes after the late answer made its own row `succeeded`: its update meets the partial unique index
+  `tool_executions_succeeded_once` (03 §6); translate that violation, do not let it propagate: close the
+  replay's row `timeout`/`replayed` and return the winner's output as `deduplicated`
+  (`test_replay_finishing_after_late_answer_returns_winners_output`). Retrying, looking the action up
+  and resolving by hand are not this work package (WP-5.6); here the gateway only tells the truth about what
+  it knows.
 - **Step 11.** Validate against the output schema. On failure the output is discarded — not stored, not logged.
 - **Step 12.** `OutputStore.put` with the tool's classification, `tainted = (outputTrust == "untrusted")`, and
   `expires_at` from tenant retention.
@@ -218,13 +328,19 @@ egress control, rate limiting, idempotency and redaction.
   substitution only (no string concatenation). Send `Idempotency-Key` when the tool declares support. Map the
   response: 2xx → apply `responseMapping` (RFC 6901 JSON pointers; with no mapping the body is the output);
   404 → `tool.entity_not_found`; 409 and 422 → `tool.business_rule`; 429 → `tool.rate_limited`; other 4xx →
-  `tool.upstream_error`; 5xx → `tool.upstream_unavailable`. Upstream body text never enters an error message.
+  `tool.upstream_error`; 5xx → `tool.upstream_unavailable` for a read-only tool and `tool.outcome_unknown`
+  for a side-effecting one. Upstream body text never enters an error message.
 - **Egress client.** A custom `httpx.AsyncBaseTransport` wrapping the real one. For every request, including
   each redirect hop (`follow_redirects=True`, at most 3): the host must be in `allowedHosts` (exact,
   case-insensitive); resolve it with `loop.getaddrinfo` and reject loopback, private, link-local, unique-local
   and unspecified addresses unless that host name is itself listed; connect to the **resolved address** so a
   second DNS answer cannot differ (set the `Host` header and SNI from the original name); stream the body and
   abort past `max_bytes`. With `AEP_EGRESS_PROXY_URL` set, send through the proxy after the same checks.
+  `follow_redirects=False` makes any 3xx an error (`tool.upstream_error`) — the notification webhook uses it
+  (WP-5.7). With `side_effect=True` the transport tracks whether the request was written: `httpx.ConnectError`,
+  `ConnectTimeout` and a name-resolution failure raise `ToolError("tool.upstream_unavailable")`; `ReadTimeout`,
+  `WriteTimeout`, `ReadError`, `RemoteProtocolError` and any failure after the first byte of the request was
+  sent raise `ToolError("tool.outcome_unknown")`. With the default `False` the client behaves as before.
 - **Rate limiter.** Key `cache.key(tenant_id, "toolrate", tool_id)`, capacity and refill from
   `rateLimit.perTenantPerMinute`, one Lua script.
 
@@ -236,12 +352,13 @@ egress control, rate limiting, idempotency and redaction.
 | `testing.flaky` | Fails with the code in `args.fail_code` for the first `args.fail_times` calls per idempotency key, then succeeds. `transient-only`. |
 | `testing.malformed` | Returns `{"unexpected": "LEAK-MARKER-7"}`, violating its output schema |
 | `testing.slow` | Sleeps `args.seconds` with `asyncio.sleep`; `timeoutSeconds: 1` |
-| `testing.write` | `sideEffect: true`, tier R2, `idempotent: true`; appends to a module-level list a test can inspect and reset |
+| `testing.write` | `sideEffect: true`, tier R2, `idempotent: true` with `idempotency: { supported: true }` (rule SF26 asks how); appends to a module-level list a test can inspect and reset |
+| `testing.write_slow` | `sideEffect: true`, tier R2, `idempotent: true` with `idempotency: { supported: true }`; appends to the same list, then sleeps `args.seconds`; `timeoutSeconds: 1` — a write that happens and is not answered |
 | `testing.http_get` | Declarative HTTP tool against a host the test supplies, with `responseMapping` |
 
 Each tool has a routable capability of the same name with `.run` appended (`testing.flaky.run`, …), a permission
 `testing.use` bound to `role:employee`, and schemas — so later work packages can reach them through
-`invoke` and through plans. The pack also carries the routing suite that rule S14 requires.
+`invoke` and through plans. The pack also carries the routing suite that rule SF14 requires.
 
 ### Tests
 
@@ -254,7 +371,10 @@ Each tool has a routable capability of the same name with `.run` appended (`test
 `aep/tests/unit/test_egress.py` (transport-level, no network): `test_allowed_host_passes`;
 `test_other_host_denied`; `test_redirect_to_other_host_denied`; `test_metadata_address_denied`
 (`169.254.169.254`); `test_private_address_denied_unless_listed`; `test_dns_rebinding_uses_first_resolution`;
-`test_response_over_cap_aborted` (S19).
+`test_response_over_cap_aborted` (S19); and, for a client built with `side_effect=True`:
+`test_write_connect_error_is_upstream_unavailable`; `test_write_read_timeout_is_outcome_unknown`;
+`test_write_connection_lost_after_send_is_outcome_unknown`; `test_write_5xx_is_outcome_unknown`;
+`test_write_4xx_is_a_definite_answer`; `test_read_failures_are_unchanged`.
 
 `aep/tests/unit/test_http_adapter.py` (`respx`): `test_path_values_are_encoded` (`"../admin"` stays one
 segment); `test_host_cannot_come_from_argument`; `test_response_mapping`; one case per status mapping;
@@ -266,13 +386,22 @@ segment); `test_host_cannot_come_from_argument`; `test_response_mapping`; one ca
 |---|---|
 | `test_happy_path_records_everything` | Row `succeeded`; output stored and referenced; audit `tool.executed` success |
 | `test_unregistered_tool` | `tool.not_registered`; no row |
+| `test_suspended_tool_is_unavailable_not_an_internal_error` | A tool whose registry status is `suspended` → `capability.unavailable` (02 §11.4 step 1); no row; `ToolSpy` empty |
 | `test_input_invalid` | `tool.input_invalid`; tool not entered |
 | `test_gateway_denies_before_execution` | Caller without the permission → `policy.denied`; `ToolSpy` empty; row `denied`; audit outcome `denied` |
 | `test_approval_required_cannot_run` | Tenant with `r2_requires_approval`, `testing.write` → `approval.required`; spy empty |
+| `test_text_origin_write_cannot_run_without_confirmation` | `testing.write` with `origin="text"` → `approval.required`; spy empty; the same call with `origin="invoke"` runs |
+| `test_never_mode_capability_runs_from_text` | A capability with `confirmation.mode: never` over `testing.write`, `origin="text"` → runs: the tool resource carries the capability's mode |
+| `test_compensation_flag_reaches_policy_input` | |
 | `test_duplicate_key_returns_deduplicated` | Second call does not enter the tool |
 | `test_concurrent_same_key_runs_once` | Two concurrent calls: one succeeds, one `conflict.state` or `deduplicated`; spy has one entry |
-| `test_stale_running_row_is_taken_over` | A `running` row older than timeout + 30 s is marked `timeout`; the new attempt runs |
+| `test_stale_running_row_is_taken_over` | A `running` row of a read-only tool older than timeout + 30 s is marked `timeout`; the new attempt runs |
 | `test_timeout` | `testing.slow` → `tool.timeout`; row `timeout` |
+| `test_write_timeout_is_unknown_not_failed` | `testing.write_slow` → `tool.outcome_unknown`; row `unknown`; audit `tool.outcome_unknown`; the list has one entry |
+| `test_write_unexpected_exception_is_unknown` | A side-effecting tool raising `RuntimeError` → row `unknown`; the same from a read-only tool → `tool.upstream_error`, row `failed` |
+| `test_stale_running_row_of_a_write_becomes_unknown` | A `running` row of `testing.write` older than timeout + 30 s is marked `unknown`; the new attempt runs |
+| `test_replay_finishing_after_late_answer_returns_winners_output` | The unknown row's late answer is completed first (`succeeded`); the replay then finishes → its row is `timeout` with `resolution = 'replayed'`, the result is `deduplicated` with the winner's output, exactly one `succeeded` row, no unique-violation reaches the caller |
+| `test_definite_answer_settles_earlier_unknown_rows` | After `test_write_timeout…`, a second call with the same key succeeds → the first row is `timeout` with `resolution = replayed`; exactly one `succeeded` row |
 | `test_malformed_output` | `tool.output_invalid`; row `failed`; `LEAK-MARKER-7` appears in no row, log line or audit detail (T11, S20) |
 | `test_unknown_exception_is_upstream_error_without_message` | |
 | `test_rate_limited` · `test_rate_limiter_fails_open` | |
@@ -319,34 +448,53 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 
 | File | Content |
 |---|---|
-| `aep/src/aep/common/ports.py` | Add `CapabilityCaller` protocol |
+| `aep/src/aep/common/capabilities.py` | `CapabilityCall`, `CapabilityResult` (with `evidence: dict | None = None`, 05 §8 — never part of the output), `PreflightPassed`, `PreflightNeedsApproval`, `PreflightFailed` and the alias `PreflightResult` (05 §7). In `common`, not in `orchestration`, because the `CapabilityCaller` port below names them and `agents` (a lower layer than `orchestration`) builds a `CapabilityCall` and reads a `CapabilityResult`; `orchestration/invoker.py` re-exports them |
+| `aep/src/aep/common/ports.py` | Add `CapabilityCaller` protocol (its signatures use the types of `common/capabilities.py`) |
 | `aep/src/aep/common/hashing.py` | Add `approval_payload_hash` (02 §13.1) |
 | `aep/src/aep/orchestration/retry.py` | `RetryPolicy`, `NAMED_POLICIES`, `should_retry(...)`, `delay_ms(...)` — pure (02 §10.5) |
-| `aep/src/aep/orchestration/invoker.py` | `CapabilityCall`, `PreflightPassed / PreflightNeedsApproval / PreflightFailed`, `ApprovalSpec`, `CapabilityResult`, `CapabilityInvoker` |
-| `aep/src/aep/orchestration/direct.py` | `DirectExecutor.run(decision, ctx) -> CapabilityResult` |
+| `aep/src/aep/common/approvals.py` | Add `ApprovalSpec` (the file exists from WP-3.1). It lives in `common` because the approval service, a lower layer than the invoker, consumes it |
+| `aep/src/aep/orchestration/invoker.py` | `CapabilityInvoker`, implementing the `CapabilityCaller` port; re-exports the call and result types of `common/capabilities.py` |
+| `aep/src/aep/orchestration/direct.py` | `DirectExecutor.run(decision, ctx, *, message: str | None) -> CapabilityResult` — `message` is the request's cleaned text, which the executor puts on the `CapabilityCall`; a `RoutingDecision` does not carry it |
+| `aep/src/aep/runtime/container.py`, `aep/src/aep/api/main.py` | `Container.background: asyncio.TaskGroup`, entered and left by the application's lifespan (the `client` fixture of WP-1.1 runs that lifespan, so HTTP tests have it). An inline run is started in it (`container.background.create_task(...)`) — the project's rule against a bare `asyncio.create_task` stands — and leaving it on shutdown is what waits for runs still going |
 | `aep/src/aep/orchestration/entity_resolver.py` | `CapabilityEntityResolver` — the real `EntityResolver` (02 §8.6); the container registers it in place of `NullEntityResolver` |
-| `aep/tests/fixtures/testing_pack/` | Add tool `testing.search` with capability `testing.search.run` (read-only, R1): returns `{ "items": [{ "id", "name" }] }` from a fixed list filtered by `q`; rows tagged `restricted` are returned only to a caller with role `hr_staff`. Add entity type `testing.person` (`lookup` on that capability). |
+| `aep/tests/fixtures/testing_pack/` | Add tool `testing.search` with capability `testing.search.run` (read-only, R1): returns `{ "items": [{ "id", "name" }] }` from a fixed list filtered by `q`; rows tagged `restricted` are returned only to a caller with role `hr_staff`. Add entity type `testing.person` (`lookup` on that capability). Add tool `testing.question` (Python; input `{ "question": string }`, output `{ "echo": string }`) with capability `testing.question.run`, `inputDefaults: { question: $ctx.message }`. |
 | `aep/src/aep/response/renderer.py` | `ResponseRenderer.render(capability, result, ctx) -> RequestOutput` for `template` and `passthrough` |
 | `aep/src/aep/runtime/service.py` | Wire the `Executor` and `Responder` ports; complete the result and usage |
 | `aep/src/aep/runtime/outcomes.py` | Maps an execution outcome to a request status and an HTTP response |
 | `aep/src/aep/guardrails/marking.py` | `new_boundary(rng)`, `mark_untrusted(text, boundary)`, `MARKING_INSTRUCTION` — the one way untrusted text is ever shown to a model |
-| `aep/tests/e2e/conftest.py` | `token(user)` from Keycloak (password grant, client `aep-dev-cli`); `ask(user, text, **kw)`; skips when the stack is down |
+| `aep/tests/e2e/conftest.py` | `token(user)` from Keycloak (password grant, client `aep-dev-cli`); `ask(user, text, **kw)`; `audit_events(tenant_id, event_type=None) -> list[dict]` — reads `audit.audit_events` of that tenant through `tenant_session` on the running stack's database (the audit-events endpoint arrives only in WP-7.4); skips when the stack is down |
 | `aep/tests/e2e/test_scenarios.py` | `test_t01_simple_read`, `test_t04_unsupported_domain`, `test_t06_unresolved_entity` |
-| `Makefile` | `aep-e2e` |
+| `Makefile` | `aep-e2e`; `aep-ask Q="…" USER=alice` was added with the first request endpoint (WP-2.1) and is used in the acceptance below |
 
 ### Specification notes
 
-- **`CapabilityCall`**: `capability_id`, optional `capability_version`, `arguments` (literals), `input_bindings`,
-  `scope_id`, `task_id`, optional `workflow_id`, `agent_run_id`, `acting_agent`.
-- **`preflight`** — the five steps of 05 §7. `ApprovalSpec` carries the capability id and version, the resolved
+- **`CapabilityCall`** (in `aep/common/capabilities.py`): `capability_id`, optional `capability_version`, `arguments` (literals), `input_bindings`,
+  `scope_id`, `task_id`, optional `workflow_id`, `agent_run_id`, `acting_agent`, and `message: str | None` — the
+  request's cleaned text (`requests.input_text`; for a task of a compound plan, its part's text — WP-4.5),
+  which whoever builds a call from a request sets, and from which the invoker resolves `$ctx.message`
+  (05 §4.1 step 3). `None` for a request without text: the default is then not applied, and a required
+  `question` that is not among the arguments fails validation as any missing argument does.
+- **`preflight`** — the five steps of 05 §7. Step 2 resolves `$ctx.locale`, `$ctx.timezone`, `$ctx.today`, `$ctx.now` and `$ctx.message` defaults at the
+  task's first preflight (in this work package a direct call has one preflight; WP-4.2 keeps the instant the
+  clock was read, `task_runs.defaults_at`, so that later preflights resolve the same values). `preflight`
+  takes that instant as an optional argument, `defaults_at: datetime | None`, and uses the clock when it is
+  `None`. `ApprovalSpec` carries the capability id and version, the resolved
   arguments, `approval_payload_hash(...)`, approver principals (the manifest's, else the decision's),
-  `min_approvals`, `expires_in_seconds`, the policy rule, and the taint sources. Rendering the human-readable
-  summary is WP-5.1's.
+  `min_approvals`, `expires_in_seconds`, `confirmation_required`, the policy rule, and the taint sources.
+  Rendering the human-readable summary, choosing a route and resolving evidence are WP-5.1's, which extends
+  the spec. `CapabilityCall` has `compensation: bool = False`, copied to the policy input and to the
+  `ToolCall`. The confirmation state in the policy input comes from the `ApprovalVerifier`, as at the gateway.
 - **`invoke`** dispatches on execution type. This work package implements `tool` (build a `ToolCall`; the
   capability's resolved arguments are passed to the tool unchanged — rule C4 guarantees they fit). `retrieval`
   and `agent` raise `capability.unavailable` until WP-6.2 and WP-4.4; `workflow` always does (05 §7).
 - After dispatch: validate the result against the **capability** output schema, and return
   `CapabilityResult(output, output_ref, tainted, usage)`.
+- **`task_outputs.request_id`.** The invoker sets it on every output it stores for a request — a direct call (`task_id` is `"direct"`, no run) and a call inside a run alike — so the request record (WP-7.9) finds a request's outputs without a run.
+- **Evidence.** An executor may return `evidence` beside its output (the knowledge answerer's trace, WP-6.2).
+  The invoker stores it in `task_outputs.evidence` on the same row as the output (the column is WP-3.2's) and
+  passes it to nobody: the `CapabilityResult` a caller receives has `evidence = None`, no model sees it, and
+  what `load output` gives a later step's bound argument is the output only. The request record (WP-7.9) is
+  its one reader.
 - **Idempotency key** for a direct call: `scope_id = request_id`, `task_id = "direct"`.
 - **`DirectExecutor`**: preflight → on `Passed`, invoke inside a retry loop:
   `should_retry(policy, error, attempt, side_effect=…, idempotent=…)` then `await sleeper.sleep(delay_ms(...))`
@@ -354,7 +502,9 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
   `workflow.durable_engine_unavailable` — a direct path cannot wait for a human; WP-5.3 turns this case into a
   governed workflow. On `Failed`, raise its error.
 - **Renderer.** `template`: `jinja2.sandbox.SandboxedEnvironment(autoescape=False, undefined=StrictUndefined)`
-  with no globals; template chosen by `ctx.locale` primary subtag, falling back to `en`; variables are the
+  with no globals — build it in one function, `template_environment()`, because WP-6.8 moves it to
+  `aep.common.templates`, adds a `finalize` that escapes every interpolated value for Markdown and a `url`
+  filter (05 §13), and gives approvals a plain-text variant of it; template chosen by `ctx.locale` primary subtag, falling back to `en`; variables are the
   validated output's top-level keys plus `locale` and `timezone`. `passthrough`: `data` only, empty text.
   `llm_summary` raises `capability.unavailable` until WP-4.3.
 - **Outcome mapping** (`runtime/outcomes.py`):
@@ -365,7 +515,19 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
   | Routing chose `clarify` | `waiting_input` | `200` |
   | Routing chose `refuse_or_escalate` | `refused` | `200` |
   | Execution raised a `PlatformError` | `failed`, `error` stored | The catalogue status, as Problem Details |
-  | `AEP_SYNC_TIMEOUT_S` exceeded | `failed`, `workflow.deadline_exceeded` | `504` |
+  | An inline run not finished after `AEP_SYNC_TIMEOUT_S` | stays `running`; the run continues in the API process | `202` (02 §5.1) |
+  | The run exceeds the request's `max_runtime_seconds` | `failed`, `workflow.deadline_exceeded` | none (the caller already has the `202`; `GET` shows `failed`) |
+
+  Waiting is not running (02 §5.1; 05 §2.2 step 9): the inline run is its own task, started in
+  `container.background`, under `asyncio.timeout(ctx.budget.max_runtime_seconds)`, and the handler waits for
+  it with `asyncio.wait_for(asyncio.shield(task), AEP_SYNC_TIMEOUT_S)`. **The task always persists the
+  result and emits `request.completed` itself**; the handler only waits, then reads the stored result (`200`)
+  or answers `202`. A caller who disconnects cancels nothing. When it starts the task the handler writes
+  `requests.run_deadline_at` (now + `max_runtime_seconds`); before that it counts the subject's requests that
+  are `running`, have `run_deadline_at` set and were created more than `AEP_SYNC_TIMEOUT_S` ago, and refuses
+  with `429 rate_limit.exceeded` at `AEP_INLINE_DETACHED_MAX_PER_SUBJECT` (05 §2.2 step 9). Nothing is
+  written when a call is answered, so a caller who left early is counted like any other. Tests: `test_slow_read_is_answered_202_and_completes` and
+  `test_run_past_max_runtime_fails_with_deadline_exceeded` (below).
 
   A failed request is still readable with `GET /v1/requests/{id}`, which returns `200` and the stored result.
 - Execution modes not yet available (`retrieval`, `single_agent`, `planned_multi_step`, `workflow`) end `failed`
@@ -409,9 +571,13 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 | `test_policy_denied_at_invoker` | S06: caller without permission → `PreflightFailed(policy.denied)`; `ToolSpy` empty |
 | `test_needs_approval_returns_spec_with_hash` | Hash equals `approval_payload_hash` of the resolved arguments |
 | `test_bound_output_is_resolved_and_taint_carried` | A tainted `task_outputs` row sets taint on the context used for policy |
+| `test_ctx_message_fills_the_question_default` | `testing.question.run` called with no arguments and `message = "what is our policy?"` → the tool received `question == "what is our policy?"`; the user's text, not any reworded goal |
 | `test_result_validated_against_capability_schema` | |
 | `test_actor_chain_has_platform_and_tool` | |
 | `test_unimplemented_execution_types_are_unavailable` | |
+| `test_output_carries_its_request_id` | An output stored by a direct request is found by `(tenant_id, request_id)`; so is one stored inside a run |
+| `test_evidence_is_stored_with_the_output` | An executor stub returning `evidence = {"passages": []}` → the `task_outputs` row has it in `evidence`; one returning none leaves the column null |
+| `test_evidence_is_not_returned_or_bound` | The `CapabilityResult` the caller receives has `evidence is None`; a later task bound to that output receives the output only, and a sentinel inside the evidence appears nowhere in its resolved arguments or in anything handed to a model double |
 
 `aep/tests/integration/test_entity_resolver.py`:
 
@@ -438,6 +604,11 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 | `test_invoke_unauthorised_capability_is_404` | S06 at the API; spy empty |
 | `test_failed_request_is_readable` | `GET` returns `200` with `status = failed` and the error |
 | `test_usage_reports_tool_calls` | |
+| `test_slow_read_is_answered_202_and_completes` | `RequestService` built with `sync_timeout_s = 0.2` (the setting's 5-second floor applies to the environment variable, not to the constructor argument) and `testing.slow` sleeping 0.5 s (inside its own 1-second tool timeout) → `202` with `status_url`; shortly after, `GET` shows `completed` with the output and `request.completed` is audited once |
+| `test_run_past_max_runtime_fails_with_deadline_exceeded` | A request budget of `max_runtime_seconds = 1` and an executor test double that awaits `asyncio.sleep(3600)` → the request ends `failed` with `workflow.deadline_exceeded`. With the wait shorter than the budget (`sync_timeout_s = 0.2`) the call was already answered `202` and no `504` is returned; with the wait longer than the budget the same failure is the call's own answer, `504` |
+| `test_result_is_persisted_once_when_the_wait_ends_as_the_run_does` | The run finishes in the same instant the wait runs out (a clock-driven double): exactly one result row, one `request.completed`, and `GET` shows `completed` |
+| `test_disconnect_does_not_cancel_the_run` | The client closes the connection while waiting → the run completes and its result is readable |
+| `test_fourth_detached_run_is_refused` | Three runs of one subject still going after their `202` → the next request is `429 rate_limit.exceeded`; another subject is served. The same with three runs whose callers disconnected before the wait ended: once the wait has passed they count too |
 
 `aep/tests/e2e/test_scenarios.py`: T01, T04, T06 exactly as usecases/01 §2. Each also asserts that a
 `trace_id` field is present (it is real from WP-7.1 on) and that `request.received` and `request.completed`

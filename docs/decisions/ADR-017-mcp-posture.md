@@ -57,6 +57,10 @@ The named risks in MCP's own guidance — confused deputy, token passthrough, se
 discovery, scope creep — are addressed by audience-bound credentials, the egress allow-list, and least-privilege
 registration. Descriptor pinning addresses description tampering, which the protocol leaves to the client.
 
+*Note, 2026-12-23.* [ADR-023](./ADR-023-untrusted-content.md) adds that an MCP tool on a server outside the
+enterprise is an *external* capability: an agent that has read untrusted content cannot call it, and in a
+workflow it needs approval after such a read.
+
 ## Revisit when
 
 - The enterprise-managed authorization extension and identity-provider support for it are both stable (it would

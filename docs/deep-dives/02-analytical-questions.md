@@ -247,7 +247,7 @@ never as a silent zero.
 | A hidden member behaves exactly like a non-existent one | No confirmation that a column exists |
 | Caches are per caller | The fast path must not be the leak either |
 
-Validation rule S16 rejects a semantic tool that does not authenticate as the caller. Security scenarios S30
+Validation rule SF16 rejects a semantic tool that does not authenticate as the caller. Security scenarios S30
 and S31 prove the rest (04 §9.7, §12).
 
 ### 3.12 Presenting the answer
@@ -324,7 +324,7 @@ Changes go through a pack release and its gates, as before.
 | Follow-ups | Conversation text | Conversation text plus what each earlier answer executed | 05 §8 |
 | Long tables to the model | Cut at 6 000 characters, possibly mid-row | Shortened by whole rows, with the number omitted | 05 §8 |
 | Declining | A boolean | A reason and suggested questions; collected for review as `not_answered` | usecases/02 §5; 06 §6.5 |
-| Caller identity | Convention | A validation rule: a semantic tool must use the caller's token | 08 §12 (S16) |
+| Caller identity | Convention | A validation rule: a semantic tool must use the caller's token | 08 §12 (SF16) |
 | Quality gate | Result accuracy ≥ 80 %, 16 questions | Result accuracy ≥ 90 %, wrong answers ≤ 5 %, declines ≥ 90 %, 30 questions | 06 §6.2; usecases/02 §12 |
 | Readiness | Not defined | Coverage rules K5–K7, `aep semantic check`, go-live criteria | 08 §12; §6 below |
 

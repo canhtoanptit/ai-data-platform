@@ -47,6 +47,14 @@ attribute-based rules, be testable, and let domain packs add rules without weake
 Separation of authority from the model is absolute: nothing a model emits reaches the decision except as the
 resource being asked about. Pack rules cannot allow by construction. Decision logs give an independent record.
 
+*Note, 2026-12-25.* [ADR-024](./ADR-024-identity-administration-isolation.md) keeps this engine and adds
+what surrounds a decision: administration on two planes (platform-wide actions only from the operator
+tenant), a ceiling and a second person on the grants that matter, the stored input of every decision for
+thirty days so that a changed bundle is replayed over real traffic before release, and a report of who can
+do what. It also records two facts about the engine that an operator must act on: bundle signatures are
+verified only when the sidecar is configured to verify them, and the signing format changed between recent
+releases.
+
 ## Revisit when
 
 - A knowledge source or business object needs relationship-based permissions with inheritance (add OpenFGA

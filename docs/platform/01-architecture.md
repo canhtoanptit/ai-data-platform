@@ -38,7 +38,8 @@ anything but `aep.sdk`.
 | `anz_banking/` (dbt) | Builds the marts | Unchanged. It is a *data product* owned by the collections domain. |
 | `cube/` | Example models against Snowflake | Becomes the **governed data-access path for agents**: runs locally against Postgres, verifies platform-issued tokens, enforces row- and column-level policy from the user's identity. |
 | `api/` (FastAPI) | Unauthenticated read layer + `/api/chat` | Becomes the **collections data API**, a domain service that platform tools call. Gains token verification. `/api/chat` is retired in favour of the platform (strangler pattern). |
-| `web/` (React) | Anonymous dashboard | Becomes the **portal channel**: sign-in through Keycloak, an assistant page backed by `POST /v1/requests`, an approvals inbox. |
+| `web/` (React) | Anonymous dashboard | Becomes the collections use case's **portal**: sign-in through Keycloak for its own pages — the Ingest page and its existing data pages. Asking, approving and reviewing are the console's, not the portal's. |
+| *(new)* `console/` | — | The **console**: the platform's own web application for every person's work around the assistant — asking, confirming, approving, reviewing, owning a use case, administering a tenant, auditing, operating. A channel over the public interface. |
 | `airflow/` | Runs `file_ingest` on upload | Unchanged role — data-pipeline orchestration. The platform triggers it through a registered tool inside a governed, approved workflow. |
 | `platform_ops.llm_calls` + token budget | One table, one global budget | Superseded by `runtime.model_calls`, per-tenant budgets in the model gateway, and traces. |
 | `slowapi` per-IP limit | Per-IP, in memory | Per-user and per-tenant limits keyed on the verified token, in Valkey. |
@@ -94,7 +95,8 @@ Additional principles this design adopts from current practice:
 ```mermaid
 flowchart TB
     subgraph EXP[Experience]
-      PORTAL[Portal - React]
+      CONSOLE[Console - React + backend for the front end]
+      PORTAL[Collections portal - React]
       APICLIENT[API clients]
       MCPCLIENT[MCP clients]
     end
@@ -197,6 +199,12 @@ flowchart TB
 | Database role | `aep_control` | `aep_app` |
 | Changes take effect | By bumping `control.registry_revision`; caches reload within 5 seconds | Per request |
 
+The control plane is administered on two levels (04 §4.7). The **operator** acts on what every tenant
+shares — pack releases, the kill switch, tenants themselves, machine callers — and only from the operator
+tenant. Each **tenant's administrators** act on that tenant's settings and on who may do what in it. An
+operator decides what a tenant can reach; a tenant can always reduce it. Neither reads a tenant's content by
+virtue of administering it (04 §5.3).
+
 A request records the `registry_revision` and `policy_revision` it started under. A plan pins the exact
 capability versions it was validated against. A version that is later **deprecated** still executes for plans
 that pinned it; a version that is **retired** or **suspended** fails the task with `capability.revoked`. Policy is
@@ -215,6 +223,12 @@ A modular monolith in one codebase, `aep/`, built into one image, run as two pro
 Internal module boundaries are enforced with import-linter layers, so a module can be split into a service
 later without untangling it first.
 
+The console is a third deployable, outside this codebase: `console/` has its own package, `aep_console`, its own
+image (`aep-console`) and its own dependencies, and it does not import `aep`. It is a channel over the public
+interface, like the portal, the chat adapters and the MCP server, and it is not in the request path of any
+other channel: when it is down, the API, every other channel, every job and every command go on working
+(07 §2).
+
 ---
 
 ## 4. Component catalogue
@@ -224,9 +238,10 @@ later without untangling it first.
 | Component | Build / adopt | Responsibility | State | Detail |
 |---|---|---|---|---|
 | Ingress / API gateway | Adopt (nginx locally; Envoy Gateway in production) | TLS, coarse rate limits, routing `/v1/*` → `aep-api`, `/api/*` → collections API | none | 07 §2 |
-| Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles, service accounts | own DB | 04 §2 |
-| Auth + request context | Build `aep.auth`, `aep.context` | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
-| Guards | Build `aep.guardrails` | Size limits, Unicode normalisation, injection heuristics, PII and secret detection, output link filtering | — | 04 §7 |
+| Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles granted through each organisation's own groups, service accounts | own DB | 04 §2 |
+| Console | Build `console/` (package `aep_console` and a React application); not part of `aep` | The platform's own web application: sign-in, a session that keeps the tokens on its server, and one page per kind of work, each a view of `/v1` endpoints called with the signed-in person's own token. It adds no authority and holds no database or service credential | sessions in the console's own Valkey instance (`console:` keys), not the platform's | 04 §9.9, 07 §2; [deep dive 09](../deep-dives/09-one-console.md) |
+| Auth + request context | Build `aep.auth`, `aep.runtime` (`context.py`) | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
+| Guards | Build `aep.guardrails`; an external detector is optional and adopted, never built | Rules at four boundaries — the user's message, a document at ingestion, a tool result, a result's text: invisible characters removed, secrets redacted, images and raw HTML removed, links and contact details kept only if the run was given them. Detectors as sensors with a watch-only mode. Taint, and what a tainted run may not do. Findings stored for review | `runtime.guard_findings` | 04 §7, 02 §20; [deep dive 06](../deep-dives/06-guardrails-and-untrusted-content.md) |
 | Intent + entities | Build `aep.intent` | Intents declared by description and examples; a cascade of pattern or exact example, similarity, then a small model choosing from a closed list; entity extraction and normalisation; values from systems of record resolved as the caller | — | 05 §3, §4.5; [deep dive 01](../deep-dives/01-understanding-requests.md) |
 | Router | Build `aep.routing` | Capability discovery, policy pre-check, deterministic execution-mode selection, clarification | — | 05 §4 |
 | Registry | Build `aep.registry` | Manifest validation, lifecycle, pack install, tenant bindings, in-memory snapshot | `control.*` | 08 |
@@ -247,8 +262,9 @@ later without untangling it first.
 | Semantic query service | Build `aep.semantic` + the `semantic` tool adapter | Turns a model's typed query into a governed one: members checked, values matched against the caller's own data, dates resolved, differences computed, verified queries offered and marked, what ran stated in words | none (per-caller caches in process) | 02 §11.6, 05 §9.1, 08 §8.6; [deep dive 02](../deep-dives/02-analytical-questions.md) |
 | Response generator | Build `aep.response` | Template rendering first, grounded model summary only when needed | — | 05 §13 |
 | Audit | Build `aep.observability.audit` | Append-only, hash-chained events | `audit.audit_events` | 03 §9 |
-| Telemetry | Adopt — **OpenTelemetry**, **Grafana LGTM**; optional **Langfuse** | Traces, metrics, logs; LLM-specific trace analysis and datasets | own stores | 06 |
-| Evaluation | Build `aep.evaluation` | Suites, runners, gates, baselines | `evals.*` | 06 §6 |
+| Telemetry | Adopt — **OpenTelemetry**, **Grafana LGTM**; optionally an engineering workbench — **Langfuse**, **Opik** or **MLflow** | Traces, metrics, logs; at the workbench, prompt and trace work in development and staging | own stores | 06 |
+| Evaluation | Build `aep.evaluation` | Suites, runners, gates with their uncertainty, baselines compared case by case, judges and their validation | `evals.*` | 06 §6 |
+| Quality in production | Build `aep.quality` | The request record; the expert's review of sampled and flagged answers; validated judges on live traffic; the quality figure, its objective and its evidence | `runtime.answer_reviews`, `runtime.evaluator_results` | 06 §6.7, §6.8, §8.4 |
 | Cache / limits | Adopt — **Valkey** | Rate limits, short-lived caches. Nothing correctness-critical. | volatile | 07 §2 |
 
 ---
@@ -275,7 +291,7 @@ not exist, use the newest patch of the same minor line and record the change in 
 | Cache | Valkey | 9.2.1 — `valkey/valkey:9.2.1-alpine3.24` | BSD-3 | GitHub releases, Docker Hub tags |
 | Telemetry SDK | OpenTelemetry Python | `opentelemetry-sdk` 1.46.1 with contrib 0.67b1 | Apache-2.0 | PyPI |
 | Telemetry backend (local) | Grafana `otel-lgtm` | 0.42.0 — `grafana/otel-lgtm:0.42.0` | AGPL-3.0 (components) | GitHub releases |
-| LLM engineering (optional) | Langfuse | 4.x — `docker.langfuse.com/langfuse/langfuse:4` | MIT (core) | GitHub releases |
+| Engineering workbench (optional; one of three, 06 §5.2) | Langfuse | 4.x — `docker.langfuse.com/langfuse/langfuse:4` | MIT (core) | GitHub releases |
 | Tool protocol | Model Context Protocol | Specification 2026-07-28; `mcp` Python SDK 2.3.0 | MIT | modelcontextprotocol.io, PyPI |
 | Data pipelines | Airflow, dbt | as in the repository today | Apache-2.0 | repository |
 | Secrets (production) | External Secrets Operator + OpenBao | OpenBao 2.7.3 | MPL-2.0 | GitHub releases |
@@ -297,7 +313,7 @@ accident is an expensive mistake to find late.
 | PostgreSQL full-text search | No BM25: `ts_rank_cd` ranks by proximity and frequency with no notion of how rare a term is. The BM25 extensions either need PostgreSQL 17 or later (`pg_textsearch`, PostgreSQL licence, and its statistics ignore row-level security) or are AGPL (ParadeDB). | The index and the query both use the built-in `english` configuration (stemming, stop-words), titles and headings are weighted, and the keyword branch contributes only a rank to the fusion. BM25 is a revisit item for the next PostgreSQL upgrade (ADR-020). |
 | Open-source enterprise assistants (Onyx, RAGFlow) — considered, not used | Onyx's Community Edition treats connector documents as public to every user; synchronising permissions from the source is a paid feature. RAGFlow documents no per-user document permissions. | Permission-aware retrieval is built on the platform's own identity, policy and audit; both projects remain useful references for parsing and chunking. |
 | Keycloak | Token-exchange delegation (the `act` claim) is a preview feature; resource indicators, client-id metadata documents and cross-domain identity assertion are experimental | The baseline does not depend on any preview or experimental Keycloak feature. Delegation is carried by platform-issued transaction tokens (02 §18). Keycloak token exchange is an optional connector mode for later (WP-10.4). |
-| Langfuse | Project-level role-based access, audit logs, retention policies | Langfuse is optional and is an engineering tool, not the system of record. Audit and retention are the platform's own. |
+| Langfuse | Project-level role-based access, audit logs, retention policies | The workbench is optional, is used in development and staging, and is not the system of record: review of production answers, audit and retention are the platform's own (06 §5.2, §6.7). Opik's self-hosted edition has no user management; MLflow has no built-in single sign-on and its workspaces are not an isolation boundary |
 
 ### 5.2 Supply chain
 
@@ -322,8 +338,8 @@ The twelve steps of the specification (§4.1), with the module that owns each.
 |---|---|---|---|
 | 1 | Ingress | `aep.api` | Size limit, content type, idempotency lookup |
 | 2 | Authenticate | `aep.auth` | Signature, issuer, audience, expiry, tenant resolution |
-| 3 | Normalise | `aep.context`, `aep.guardrails` | Unicode normalisation, locale and timezone resolution, input guards |
-| 4 | Build context | `aep.context`, `aep.memory` | Conversation window and pending clarification — only the caller's own |
+| 3 | Normalise | `aep.runtime`, `aep.guardrails` | Unicode normalisation, locale and timezone resolution, input guards |
+| 4 | Build context | `aep.runtime`, `aep.memory` | Conversation window and pending clarification — only the caller's own |
 | 5 | Understand | `aep.intent` | Rules, then model fallback; entities; whether the message holds several requests |
 | 6 | Discover capabilities | `aep.routing`, `aep.registry` | Tenant-enabled, active, policy pre-checked |
 | 7 | Select execution mode | `aep.routing` | Decision table (02 §8.4), applied to each part of a compound request (02 §8.7) |
@@ -411,8 +427,10 @@ sequenceDiagram
     A-->>U: 202 Accepted + status URL
     TP->>WK: preflight create_po
     WK->>O: capability.invoke?
-    O-->>WK: allow, require_approval
-    WK->>WK: create approval (payload hash)
+    O-->>WK: allow, require_confirmation, require_approval
+    WK->>WK: create the record (payload hash), awaiting the requester's confirmation
+    U->>A: POST /v1/approvals/{id}/confirmation {confirm, payload_hash}
+    A->>A: record pending — the approvers are told
     Note over TP,WK: workflow waits — hours or days, survives restarts
     AP->>A: POST /v1/approvals/{id}/decision {approve, payload_hash}
     A->>TP: update: approval decided
@@ -426,8 +444,9 @@ sequenceDiagram
     TP-->>A: completed (projection updated)
 ```
 
-If the arguments differ from what was approved, step 15's comparison fails with `approval.mismatch` and the
-order is not created.
+The request was a sentence, so the requester first confirms what the platform understood (steps 8–10,
+02 §13.4); a request submitted from a form goes straight to the approver. If the arguments differ from what
+was approved, step 17's comparison fails with `approval.mismatch` and the order is not created.
 
 ---
 
@@ -442,10 +461,10 @@ Compose profiles keep the default start fast and make every heavy subsystem opt-
 | Profile | Services | Start with |
 |---|---|---|
 | *(default)* | `postgres`, `api`, `web` — the existing stack | `make stack-up` |
-| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api` | `make aep-up` |
+| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `console-valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api`, `aep-console` | `make aep-up` |
 | `durable` | `temporal`, `aep-worker` | `make aep-durable-up` |
 | `pipeline` | `airflow` — existing | `make pipeline-up` |
-| `llmops` | Langfuse and its stores | `make llmops-up` |
+| `llmops` | The engineering workbench (Langfuse) and its stores | `make llmops-up` |
 
 The whole platform runs with **no paid credentials**: model profiles route to `mock-llm`, a small
 OpenAI-compatible stub in this repository that answers from scripted fixtures, and embeddings are a
@@ -461,6 +480,7 @@ flowchart LR
     subgraph NS1[namespace aep-system]
       API[aep-api ×N + OPA sidecar]
       WRK[aep-worker ×N + OPA sidecar]
+      CON[aep-console ×2]
     end
     subgraph NS2[namespace identity]
       KC[Keycloak via Operator ×2+]
@@ -480,10 +500,15 @@ flowchart LR
     subgraph MANAGED[Managed data services]
       PGM[(PostgreSQL HA + pgvector)]
       VKM[(Valkey)]
+      VKC[(Console Valkey)]
       OBJ[(Object storage)]
       SEC[(Secret store)]
     end
     WAF --> API
+    WAF --> CON
+    CON --> API
+    CON --> KC
+    CON --> VKC
     API --> KC
     API --> LL
     WRK --> LL
@@ -543,8 +568,18 @@ Applications (2025) is in 04-security-governance §10.
 | Arbitrary code execution or a general SQL tool | Specification rule 7 | Never as a general tool; a sandboxed analysis capability would be its own ADR |
 | Kafka or another event bus | Outbox + Postgres is enough until throughput or fan-out demands more | Thresholds in ADR-008 |
 | Relationship-based access control service | Array-overlap ACLs on chunks cover the first sources | When a source with deep permission inheritance is onboarded (ADR-007) |
-| Teams, Slack and mobile channels | The API is channel-independent; adapters are thin | After the portal channel is proven |
-| Multi-region active-active | Needs a data-residency decision per tenant first | Production hardening |
+| Teams and Slack channels | The API is channel-independent; adapters are thin | After the console is proven |
+| A mobile layout of the console | The console is built for a desktop browser first | When a use case needs it |
+| Translation of the console's own text | Every text is in one message file, in English | When a deployment needs another language |
+| Other consoles embedded in the console | A tool the platform does not control would sit inside a page that holds a session; they are linked, for those who hold the permission each link names (04 §9.9) | Not planned |
+| Editing examples, synonyms or verified queries live | They are pack content and travel by release, so that a change is reviewed and evaluated (ADR-018, ADR-019) | Not planned |
+| Deciding from a chat tool or an e-mail | A notice carries a title, a count and a link to the console; nothing is decided from a message | Not planned |
+| A dashboard builder | The console shows the figures the platform defines | Not planned |
+| Pages contributed by a pack | A pack contributes nothing to the console; its capabilities appear there from their manifests (08 §2). A use case's own application is a link | Not planned |
+| Refusing decisions from tokens issued to a browser-only client | The recent sign-in rule and the policy apply to every token; the console's tokens never reach a browser (04 §9.9) | With proof of possession for such clients (M10) |
+| Multi-region active-active | A region is a **cell**: one complete deployment, and a tenant lives in one (04 §5.1). Residency and stronger separation are met by adding a cell. Serving one tenant from two regions at once is not designed | Production hardening |
+| Delegated credentials for third-party systems | A tool reaches a third-party system with a credential of its own, stated and reviewed (04 §3.9). Letting that system decide on the *user* needs a vault of per-user tokens or the cross-application identity grant — a design of its own | With the first use case that needs it (ADR-024) |
+| Administration narrower than a tenant | An administrator of one pack, a reviewer of one source | When a tenant is large enough to need it: a scope on a binding (ADR-024) |
 | Long-term agent memory | Memory poisoning risk outweighs the benefit before there is a governed use case | With an explicit capability and user consent |
 
 Risks the implementers should keep in view:
