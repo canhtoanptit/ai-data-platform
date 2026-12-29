@@ -567,13 +567,19 @@ rate 1, 02 §5.11), and restores both afterwards. `bob` holds
 - Note the time. **As** `alice`, ask a policy question answered by `kb.policies.search` (the T02 question); it is
   served directly, so its capability comes from the routing decision. Run the job `quality_review_collect --since
   <that time>` with `AEP_REVIEW_COLLECT_LAG_SECONDS=0` for that run — the request is seconds old, and the
-  collector otherwise leaves a request alone for five minutes. The test asserts on the item of `alice`'s request id — capability `kb.policies.search`, stratum
+  collector otherwise leaves a request alone for five minutes. The test asserts on the row of `alice`'s request id in `runtime.answer_reviews` — capability `kb.policies.search`, stratum
   `random`, `used_tools` false — and claims nothing about other items, so it can be re-run on a used stack.
 - **As** `bob`, list the queue: that one item, and no text in the list. `bob` is offered it because he is not the
   asker, holds `platform.quality.review` and `kb.general.read`, and may read `annual-leave.md`; no tool ran, so
   the pack's review permission is not asked. Open it: the record shows the question, the answer with its
-  citations, the evidence (the passages offered, which were cited) and no subject id.
-- **As** `bob`, give the verdict `fail` with failure mode `unsupported_statement` and a note.
+  citations, the evidence (the passages offered, which were cited) and no subject id; the item's `stratum` and
+  `reasons` are `null` and the record's `signals` are `{ "withheld": true }`, because `bob` has not judged it
+  and, once he has, until his verdict is final (02 §5.11; scenario S88).
+- **As** `bob`, give the verdict `fail` with failure mode `unsupported_statement` and a note. The response, and the
+  list and item read afterwards, still withhold the stratum, the reasons and the signals: they are withheld until
+  `bob`'s verdict is final (24 hours, or the item has the verdicts it needs, or he asks). Then `bob` calls
+  `GET /v1/admin/quality/reviews/{review_id}?reveal=true`, which returns stratum `random`, the reasons and the
+  signals, and a replacement of his verdict is from then `409`.
 - **Expect** the summary for the week (a `QualityWeek` for `kb.policies.search`) shows, as differences from the summary taken before `alice` asked, `sampled` 1, `reviewed` 1, `passed` 0, `failed` 1, and the week's own `figure` of 0
   with its interval (not a bare zero). The test reads that week's `figure` only: the week of the test is not
   closed, so `figure_4w` and `objective_state` are not read. `aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out <dir> --actor e2e --reason "T25"` writes a candidate line for the item in each suite file that targets `kb.policies.search`. Audit

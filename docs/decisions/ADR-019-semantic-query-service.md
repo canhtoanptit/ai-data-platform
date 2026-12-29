@@ -93,5 +93,5 @@ a small curated model, vocabulary, values grounded in data, verified queries, be
   interchange format once it is stable).
 - A dimension is too large or too slow to search live (a synchronised value index).
 - Review shows a class of legitimate questions the grammar cannot express and modelling cannot reasonably add.
-- A console exists (governed live editing of synonyms and verified queries, as leading products offer).
+- A console exists (governed live editing of synonyms and verified queries, as leading products offer). A console exists since [ADR-026](./ADR-026-one-console.md); live editing remains rejected there (deep dive 09 §3.16).
 - A pack needs measures that are sensitive at small counts (minimum group size).

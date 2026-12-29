@@ -34,18 +34,20 @@ All host ports are overridable with the variable shown. Existing services are un
 |---|---|---|---|---|
 | `postgres` | `pgvector/pgvector:0.8.7-pg16` (**changed** from `postgres:16`) | default | 5432 `POSTGRES_PORT` | Warehouse + platform databases |
 | `api` | built `./api` | default | 8000 `API_PORT` | Collections data API |
-| `web` | built `./web` | default | 3000 `WEB_PORT` | Portal |
+| `web` | built `./web` | default | 3000 `WEB_PORT` | The collections portal: its own pages (Ingest, data) |
 | `airflow` | built `./airflow` | `pipeline` | 8081 `AIRFLOW_PORT` | Data pipelines |
 | `db-init` | `pgvector/pgvector:0.8.7-pg16` | `aep` | — | One-shot: databases, roles, extension |
 | `keycloak` | `quay.io/keycloak/keycloak:26.8.2` | `aep` | 8180 `KEYCLOAK_PORT` | Identity |
 | `opa` | `openpolicyagent/opa:1.23.0-static` | `aep` | 8181 `OPA_PORT` | Policy decisions |
 | `valkey` | `valkey/valkey:9.2.1-alpine3.24` | `aep` | 6379 `VALKEY_PORT` | Rate limits, caches |
+| `console-valkey` | `valkey/valkey:9.2.1-alpine3.24` | `aep` | — (no published port) | The console's own session store: no persistence, shared with nothing (04 §9.9) |
 | `mock-llm` | built `./aep` | `aep` | 8090 `MOCK_LLM_PORT` | Scripted model responses |
 | `litellm` | `ghcr.io/berriai/litellm:v1.112.2` | `aep` | 4001 `LITELLM_PORT` | Model gateway |
 | `cube` | `cubejs/cube:v1.8.37` | `aep` | 4000 `CUBE_PORT` | Semantic layer |
 | `otel-lgtm` | `grafana/otel-lgtm:0.42.0` | `aep` | 3001 Grafana, 4317, 4318 | Traces, metrics, logs |
 | `aep-migrate` | built `./aep` | `aep` | — | One-shot: `alembic upgrade head` |
 | `aep-api` | built `./aep` | `aep` | 8100 `AEP_PORT` (the host port Compose publishes — a Compose variable, not a platform setting; inside the container the API listens on `AEP_HTTP_PORT`) | The platform API |
+| `aep-console` | built `./console` | `aep` | 3100 `CONSOLE_PORT` | The console: where people ask, approve, review, own a use case, administer a tenant, audit and operate (04 §9.9). Not in the request path of anything else |
 | `temporal` | `temporalio/temporal` (CLI 1.10.1) | `durable` | 7233, 8233 (UI) | Durable execution |
 | `aep-worker` | built `./aep` | `durable` | — | Workflows, activities, jobs |
 | Langfuse stack | `docker.langfuse.com/langfuse/langfuse:4` + stores | `llmops` | 3002 | Engineering workbench for development and staging (06 §5.2). Where Opik or MLflow is already run, point the collector at that and leave this profile off |
@@ -145,6 +147,16 @@ services:
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     ports:
       - "${VALKEY_PORT:-6379}:6379"
+    healthcheck:
+      test: ["CMD", "valkey-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  console-valkey:       # the console's own session store; no published port, no persistence
+    image: valkey/valkey:9.2.1-alpine3.24
+    profiles: ["aep"]
+    command: ["valkey-server", "--save", "", "--appendonly", "no"]
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
       interval: 5s
@@ -299,6 +311,36 @@ services:
       retries: 12
       start_period: 10s
 
+  aep-console:
+    build: ./console
+    profiles: ["aep"]
+    environment:
+      APP_ENV: dev
+      AEP_CONSOLE_PUBLIC_URL: http://localhost:${CONSOLE_PORT:-3100}
+      AEP_CONSOLE_API_URL: http://aep-api:8100
+      AEP_CONSOLE_OIDC_ISSUER: http://localhost:${KEYCLOAK_PORT:-8180}/realms/aep
+      AEP_CONSOLE_OIDC_BACKCHANNEL_URL: http://keycloak:8080/realms/aep
+      AEP_CONSOLE_OIDC_CLIENT_ID: aep-console
+      AEP_CONSOLE_OIDC_CLIENT_SECRET: ${AEP_CONSOLE_OIDC_CLIENT_SECRET:-aep-console-dev-secret}   # the value the development realm gives the client
+      AEP_CONSOLE_VALKEY_URL: redis://console-valkey:6379/0
+      AEP_CONSOLE_INTERNAL_PORT: 9100      # /healthz and /metrics; not published
+      AEP_CONSOLE_LINKS_FILE: /etc/aep-console/links.yaml
+      # AEP_CONSOLE_SESSION_KEY is generated at start in dev and test; required elsewhere (§2.5)
+    volumes:
+      - ./deploy/console/links.yaml:/etc/aep-console/links.yaml:ro
+    ports:
+      - "${CONSOLE_PORT:-3100}:3100"
+    depends_on:
+      keycloak: { condition: service_healthy }
+      console-valkey: { condition: service_healthy }
+      aep-api: { condition: service_healthy }
+    healthcheck:   # verify: needs python in the image
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:9100/healthz').read()"]
+      interval: 10s
+      timeout: 3s
+      retries: 12
+      start_period: 10s
+
   temporal:
     image: temporalio/temporal:1.10.1        # verify the tag pulls; the official sample uses :latest
     profiles: ["durable"]
@@ -375,6 +417,32 @@ does not resolve. Use a variable so the name is resolved per request instead:
 
 The Vite development server gets the equivalent proxy entry for `/v1` → `http://localhost:8100`.
 
+The console does not use this location: its own server forwards `/api/v1/…` to the platform (04 §9.9).
+
+### 2.5 The console's settings
+
+The console's server reads these. They are **not** platform settings and are not in 02 §19: `aep_console` does
+not import `aep` and has its own configuration.
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `AEP_CONSOLE_PUBLIC_URL` | `http://localhost:3100` | The address people open. Origin checks, redirect URIs and cookie rules derive from it |
+| `AEP_CONSOLE_API_URL` | `http://aep-api:8100` | Where `/api/v1/…` is forwarded |
+| `AEP_CONSOLE_OIDC_ISSUER` | `http://localhost:8180/realms/aep` | Expected `iss`; the browser is sent here |
+| `AEP_CONSOLE_OIDC_BACKCHANNEL_URL` | *(the issuer)*; in compose `http://keycloak:8080/realms/aep` | Where the server itself calls the token endpoint and reads keys |
+| `AEP_CONSOLE_OIDC_CLIENT_ID` | `aep-console` | |
+| `AEP_CONSOLE_OIDC_CLIENT_SECRET` | *(none; `aep-console-dev-secret` in compose, the value the development realm gives the client)* | Required |
+| `AEP_CONSOLE_VALKEY_URL` | `redis://console-valkey:6379/0` | The console's own session store, not the platform's Valkey |
+| `AEP_CONSOLE_SESSION_KEY` | *(none; generated at start in `dev` and `test`)* | 32 random bytes, base64. Encrypts the tokens in the session store (AES-256-GCM). Required outside `dev` and `test` |
+| `AEP_CONSOLE_SESSION_IDLE_S` | 1800 (300–43200) | A session ends after this long of a person's inactivity (a call the web application's timers make does not extend it, 04 §9.9) |
+| `AEP_CONSOLE_SESSION_MAX_S` | 28800 (900–86400) | A session ends this long after sign-in whatever its use |
+| `AEP_CONSOLE_INTERNAL_PORT` | 9100 | The port for `/healthz` and `/metrics`; not published. The health check and the scrape use it |
+| `AEP_CONSOLE_LINKS_FILE` | `/etc/aep-console/links.yaml` | The links to other consoles (`deploy/console/links.yaml`, 04 §9.9) |
+| `APP_ENV` | `dev` | As for the platform |
+
+The tenant setting `notifications.link_base` is the console's public address: the notices that send approvers,
+reviewers and administrators to a page end in a link under it (02 §13.6).
+
 ---
 
 ## 3. Configuration files
@@ -386,6 +454,7 @@ deploy/
   keycloak/aep-realm.json
   litellm/config.mock.yaml
   litellm/config.live.yaml
+  console/links.yaml                  # the console's links to other consoles (04 §9.9)
   otel/collector.yaml                 # used with the llmops profile (06 §5.2)
   grafana/dashboards/*.json
   k8s/                                # WP-10.2
@@ -562,7 +631,7 @@ client, which is why that is acceptable here.
 ### 3.4 `deploy/keycloak/aep-realm.json`
 
 Contains the realm, clients, client scopes with the mappers in 04 §2.1, realm roles, the two organizations
-(`acme`, `globex`) and the eight development users (04 §2.4). Keycloak imports only when the
+(`acme`, `globex`) and the nine development users (04 §2.4), the console's client `aep-console` beside `aep-portal` (04 §2.1) among the clients. Keycloak imports only when the
 realm does not already exist — after editing the file, drop the `keycloak` database (`make aep-reset-identity`)
 or the change is silently ignored.
 
@@ -588,6 +657,10 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 | `aep-down` | Stops and removes the `aep` and `durable` services; keeps volumes and the base stack |
 | `aep-reset-identity` | Drops and recreates the `keycloak` database, restarts Keycloak |
 | `aep-dev` | Runs `aep-api` on the host with reload against the Compose dependencies |
+| `console-dev` | Runs the console's server and the Vite development server on the host with reload, against the Compose dependencies (needs `aep-up`) |
+| `console-test` | The console's tests: `pytest` on `console/server`, Vitest on `console/web`, `lint-imports`, and the accessibility check with Playwright and `@axe-core/playwright` |
+| `console-types` | Generates `console/web/src/api/schema.d.ts` from the platform's OpenAPI document; never edited by hand |
+| `console-build` | Builds the web application and the `aep-console` image from `./console` |
 | `aep-lint` | `ruff check`, `ruff format --check`, `mypy`, `lint-imports` |
 | `aep-test` | Unit tests only — no services needed |
 | `aep-test-int` | Integration and security tests — needs `postgres`, `opa`, `valkey` |
@@ -628,7 +701,9 @@ Kubernetes, one cluster per environment, namespaces as in 01 §7.2.
 | Cube | API deployment + refresh worker + Cube Store | HPA on the API | `cubestore` cache driver; pre-aggregations for hot queries |
 | Temporal | Official Helm chart with PostgreSQL persistence, or Temporal Cloud | Per Temporal guidance | Server 1.30+ needs chart 0.73.1+ |
 | PostgreSQL | Managed service or CloudNativePG, HA, point-in-time recovery | Vertical first; read replica for reporting | `vector` extension required; separate instances for platform, Keycloak, LiteLLM, Temporal |
-| Valkey | Managed or operator, primary + replica | — | Losing it degrades rate limiting; nothing correctness-critical lives there |
+| `aep-console` | Deployment, 2 replicas; sessions in its own Valkey instance, so any replica serves any request | HPA on request rate | Stateless. Its network policy: in from the ingress, out to the API, the identity provider and its own Valkey instance only (WP-10.2). Readiness: `GET /healthz` on the internal port (`AEP_CONSOLE_INTERNAL_PORT`) |
+| Console Valkey | Its own instance, not the platform's | — | Losing it signs everyone out of the console and affects nothing else |
+| Valkey | Managed or operator, primary + replica | — | Losing it degrades rate limiting and caches; nothing correctness-critical lives there |
 | Collector | DaemonSet or gateway Deployment | — | Tail sampling here |
 | Ingress | Gateway API implementation (Envoy Gateway) + WAF | — | TLS, request size limits, coarse rate limits, routes `/v1/*` |
 
@@ -703,6 +778,9 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
 
 ### 6.3 Releasing
 
+- **Console**: its own image, `aep-console`, built from `./console`, signed and promoted by the same pipeline.
+  It has no database and no migration, and speaks to the platform only through `/v1`, so it can be released
+  before or after a platform release that does not change the interface it calls.
 - **Platform**: trunk-based; each merge builds a signed image; Argo CD promotes by pull request to the
   environment repository; database migrations run as a pre-sync job and are backward-compatible with the
   previous image (expand, then contract in a later release).
@@ -759,6 +837,13 @@ work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8, WP
 | The quality objective is at risk or missed | `aep_quality_objective_state` at 1 or 2; the review queue unread (`aep_quality_review_oldest_open_seconds`) | For the use case's owner, not the on-call engineer. First check the figure is real: `GET /v1/admin/quality/summary` — are the four weeks closed and complete, were there eligible reviewers (for answers that used a tool: does anyone hold the pack's review permission?), did the list of failure modes change? Then read the failures by mode and the cases behind the leading one. At state 2, only fixes for the leading modes are released for that capability until it recovers, and the release comment says so. An unread queue is fixed by a person: name a second reviewer, or lower `quality.review_target_per_week` to what can be read — a smaller sample that is read beats a larger one that is not |
 | Suspected poisoned content | A spike of findings from one source or tool; a user reports an answer that tells them to do something odd; a guard self-check failing | First contain, then look. `aep knowledge quarantine` the document — it stops being served at once — or kill-switch the tool. `aep guards report --tenant <id> --since 7d` shows which source and since when; `GET /v1/admin/guard-findings?source=…` lists the findings. Pull the audit events of requests that read the source in that window: for each, the result's warnings, any proposal offered and any approval raised show whether anything went further than an answer. Find how the text got into the source and close that; then release what was wrongly kept out. If the self-check is what failed, treat it as an outage of a control: a rule the design depends on is not running |
 
+**When the console is down.** Nothing else stops: the console is not in the request path of the API, of any other
+channel, of any job or of any command. People who must decide meanwhile use the interface directly with their
+own token (an approver's `POST /v1/approvals/{id}/decision`, an administrator's calls under `/v1/admin`), and the
+break-glass commands of 04 §5.3 remain. What is lost is the screen, and the sessions held in the console's own Valkey if that
+is what failed: everyone signs in again. No runbook is needed beyond restarting the service and checking
+`/healthz`, the sign-in log (`aep_console_logins_total`) and the identity provider's reachability.
+
 ---
 
 ## 8. Capacity, backup and recovery
@@ -775,7 +860,7 @@ model to find platform limits and with real profiles to find provider limits.
 | Temporal persistence | As PostgreSQL | In-flight workflows resume after restore |
 | Keycloak database | As PostgreSQL | Sign-in unavailable during restore; issued tokens stay valid until expiry |
 | Knowledge index | Rebuildable from sources; backed up with PostgreSQL | Re-ingestion is the fallback |
-| Valkey | None | Rebuilt empty |
+| Valkey (the platform's, and the console's own) | None | Rebuilt empty |
 
 Backups hold every tenant's data, a purged tenant's included, until they age out: the backup retention
 period is therefore part of what a tenant is told at offboarding (04 §5.2) and belongs in the contract. A

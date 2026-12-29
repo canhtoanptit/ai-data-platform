@@ -1728,7 +1728,9 @@ WP-7.2 (how the evaluation harness creates its tenant and builds its own contain
   refusing.
 - **`aep guards report`** (06 §8.2 part 4) reads `guard_findings`, `approval_requests` (records whose
   `policy_rule` is `taint.requires_approval`), `audit_events` (`taint.contained`) and the detector metrics'
-  database mirror where there is one; otherwise it prints the PromQL to run. Counts only.
+  database mirror where there is one; otherwise it prints the PromQL to run. Counts only. The command
+  formats a model returned by one function, `build_guards_report(tenant_id, since) -> GuardsReport`, which
+  WP-11.1 also returns from `GET /v1/admin/reports/guards` (02 §6).
 - **Self-check.** Every 15 minutes: build a pipeline with source `selfcheck`; pass the six probes of
   06 §8.2; set `aep_guard_selfcheck_ok{guard}`. `FindingRecorder` drops findings whose source is
   `selfcheck` — no audit event, no row, no counter.

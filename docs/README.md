@@ -3,7 +3,7 @@
 This directory turns the brief in
 [`AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md`](../AGENTIC_ENTERPRISE_PLATFORM_IMPLEMENTATION_SPEC.md)
 into an implementable design for this repository: a domain-agnostic **platform** (`aep/`), **use cases** that sit
-on it as domain packs (`domain_packs/`), and a **plan** of sixty-four work packages written so that a coding
+on it as domain packs (`domain_packs/`), and a **plan** of seventy-two work packages written so that a coding
 agent can build each one in a single session.
 
 **Status: design complete; nothing here is implemented yet.** No existing file in the repository was changed to
@@ -18,7 +18,7 @@ produce these documents.
 | Deciding whether this is the right design | [01-architecture](./platform/01-architecture.md), then the [decision records](./decisions/README.md) |
 | About to hand work to coding agents | [implementation/00-plan](./implementation/00-plan.md) — the order, the rules, and the prompt to use |
 | A coding agent given a work package | [00-plan §3 and §4](./implementation/00-plan.md), your work package, and only the sections it lists under "Read first" |
-| Reviewing security | [04-security-governance](./platform/04-security-governance.md) — threat model, controls, and the scenario list S01–S85 |
+| Reviewing security | [04-security-governance](./platform/04-security-governance.md) — threat model, controls, and the scenario list S01–S90 |
 | Adding a business use case | [08-domain-pack-sdk](./platform/08-domain-pack-sdk.md), then [usecases/02](./usecases/02-collections-pack.md) as the worked example, and the deep dives for what the domain expert and the analytics engineer must deliver: [01 §5–§6](./deep-dives/01-understanding-requests.md) (understanding requests), [02 §5–§6](./deep-dives/02-analytical-questions.md) (questions about numbers), [03 §5–§6](./deep-dives/03-knowledge-answers.md) (answers from documents) |
 | Operating it | [07-deployment-operations](./platform/07-deployment-operations.md) and [06-observability-evaluation](./platform/06-observability-evaluation.md) |
 
@@ -49,7 +49,7 @@ produce these documents.
 
 ### Decisions — why
 
-[Twenty-five decision records](./decisions/README.md), each with context, decision, alternatives, consequences,
+[Twenty-six decision records](./decisions/README.md), each with context, decision, alternatives, consequences,
 security implications and the conditions under which to revisit it.
 
 ### Deep dives — is each step good enough?
@@ -68,9 +68,11 @@ best practice, who must be involved, and what changed in the design as a result.
 | [06 Guardrails and untrusted content](./deep-dives/06-guardrails-and-untrusted-content.md) | Text the platform did not write: where it enters, what a run that read it may still do, what reaches a screen, and how that is known to hold | The way out is computed from where a tool can connect, not declared; an agent that has read untrusted text sends nothing outside; taint is set by source trust and by what was actually returned, carried by conversations, and containable by a step with a closed output; every text of a result is checked — links must be ones the run was given; detectors are sensors with a watch-only mode; every pack is tested with a hostile model before release (ADR-023, WP-6.8 – 6.11) |
 | [07 Identity, policy and tenant isolation](./deep-dives/07-identity-policy-and-tenant-isolation.md) | Who a request is for, what they may do, who decides that, and what keeps tenants apart — the step every other step relies on | A role, a group and an attribute count only in the tenant whose organization granted them; machine callers are registered to one tenant; an account can be locked at once and a mover's running work loses the role they lost; platform-wide actions belong to an operator tenant, and a tenant's own administrators grant within a ceiling and, where it matters, with a second person; every decision's input is kept so a policy change is replayed before release; stronger separation and residency are a cell; a tenant is provisioned by a checked procedure and removed with a report; the separation is audited and attempted on the running system every day (ADR-024, WP-1.5, WP-7.6 – 7.8) |
 | [08 Knowing whether it is any good](./deep-dives/08-evaluation-and-observability.md) | After the answer: what is recorded, who reads it, what a gate can prove, what is promised in production, how a model change is handled | The use case's expert reviews a random sample of live answers inside the platform; failures have names; a judging model is validated before it decides anything; gates report their uncertainty and compare case by case; a quality objective per capability; content captured by reference; the outside store becomes an engineering workbench — Langfuse, Opik or MLflow (ADR-025, WP-7.9, WP-7.10) |
+| [09 One console](./deep-dives/09-one-console.md) | Where the people around the assistant do their work: asking, confirming, approving, reviewing, owning a use case, administering a tenant, auditing, operating | One console, the platform's own, over the public interface: it adds no authority and holds no database or service credential, and the browser never holds a token; what a person decides is an endpoint under their own sign-in; a recent sign-in is asked for before the form, from one table; one renderer for text the platform did not write, under a strict content security policy; other consoles are linked, never embedded; a reviewer judges before they are told what others concluded; the use case's owner can read the figures (ADR-026, M11) |
 
 Deep dive 08 is the first that is not a step of the request flow: it is about what happens to all the
-others once people use them.
+others once people use them. Deep dive 09 is about the people around the assistant: the one place where they
+work, and what that place may and may not hold.
 
 Every step of the request flow has now been reviewed this way — and then the set was read as a whole, by
 four independent readers: six requests followed from token to answer, every name checked against its one
@@ -95,6 +97,7 @@ earlier ones relied on; that reading found where they no longer agreed, and the 
 | [M8 Domain-pack enablement](./implementation/M8-domain-packs.md) | 8.1 – 8.3 | Signed packs; all twenty-five scenarios; MCP adapter |
 | [M9 Collections use case](./implementation/M9-collections-usecase.md) | 9.1 – 9.7 | Cube, API authorization, the pack, governed ingest, the portal |
 | [M10 Enterprise hardening](./implementation/M10-hardening.md) | 10.1 – 10.5 | Northbound MCP, Kubernetes, the engineering workbench, identity hardening, red team |
+| [M11 The console](./implementation/M11-console.md) | 11.1 – 11.8 | What a console needs from the interface; decisions under a sign-in and notices; the console's server and shell; Ask and Approvals; Review; Quality, Requests and Audit; tenant administration; the operator's pages. Numbered after M10; WP-11.1 to WP-11.5 are built before WP-9.6 |
 
 The specification's initial build scope is complete at M4 plus the two knowledge work packages; its definition
 of done is met at M8; M9 is the first business value.

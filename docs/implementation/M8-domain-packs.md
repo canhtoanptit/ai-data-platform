@@ -32,6 +32,7 @@ at review, and evaluation evidence required for activation.
 | `aep/src/aep/registry/signing.py` | `SignatureVerifier.verify(bundle, signature) -> SignerIdentity`; `parse_trusted_signers(setting)` |
 | `aep/src/aep/registry/installer.py` | `submit` from a bundle; dependency resolution; code-identity check for Python packs |
 | `aep/src/aep/registry/lifecycle.py` | Review records the granted trust tier; activation preconditions (08 §9) |
+| `aep/src/aep/evaluation/baselines.py` | `baselines_to_name(release_id) -> list[BaselineRef]` — the baselines the release's review must name (below): one `BaselineRef(run_id, suite, approved_by, approved_at, counts)` for each run approved as a baseline for one of the pack's suites since its last active release. It reads `evals.evaluation_runs` (WP-7.2 writes the `baseline_*` columns) and is the one function that answers the question: the check of `security_review → approved` calls it here, and WP-11.1 reuses it for the release page |
 | `aep/src/aep/api/routers/registry.py` | Multipart upload on `POST /v1/registry/releases` and `/validate` (bundle ≤ 50 MiB on these routes only) |
 | `aep/src/aep/evaluation/harness.py`, `cli.py` | `aep eval run --release <release_id>` — evaluates a candidate release |
 | `aep/src/aep/cli.py` | `aep pack build`, `aep pack verify`, `aep registry submit`, `aep registry transition` |
@@ -81,11 +82,11 @@ at review, and evaluation evidence required for activation.
 - **Baselines changed since the last release.** The same precondition has one more clause (08 §9): every
   run approved as a baseline for one of the pack's suites since the pack's last active release — the rows of
   `evals.evaluation_runs` whose `baseline_approved_at` is later than that release's activation (WP-7.2
-  writes the three `baseline_*` columns), read through the port the activation preconditions already use
+  writes the three `baseline_*` columns), listed by `baselines_to_name(release_id)` (above), which reads through the port the activation preconditions already use
   for the suites' runs — must be named by run id in the comment of `security_review →
   approved`, or the transition is `409` listing the run ids and, for each, who approved it and the numbers
   of cases removed and turned to fail (`baseline_approved_by`, `baseline_counts`). The reviewer is signed in and is not the submitter, which the command line of
-  `aep eval approve-baseline` cannot guarantee. Add `test_approval_needs_every_new_baseline_named`: a
+  `aep eval approve-baseline` cannot guarantee. WP-11.2 later adds one refusal to the same transition, `baseline.self_approval`, for a reviewer who approved a listed baseline themselves; this work package does not build it. Add `test_approval_needs_every_new_baseline_named`: a
   release whose pack had a baseline approved after its last active release is `409` until the comment
   names the run; a pack with none is unaffected.
 - **Evaluators at activation.** An `Evaluator` in the release does not block activation and does not need a
@@ -161,8 +162,8 @@ command.
 | `aep/tests/e2e/test_scenarios.py` | `test_t13_cross_tenant_ids`, `test_t15_new_pack_no_core_change`, `test_t16_two_requests_in_one_message`, `test_t17_question_and_write_in_one_message`, `test_t25_an_answer_is_reviewed`; every scenario test asserts a real trace id and the audit trail |
 | `domain_packs/sample_pack/evaluations/fixtures/llm/` | `classify-weather-and-leave`, `classify-weather-and-order` (usecases/01 §1.6) |
 | `aep/tests/e2e/packs.py` | Builds the T15 pack in a temporary directory |
-| `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name, org=None)` clients for all eight users (`heidi` needs `org`) |
-| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id (or a list of them), for T01–T25 and S01–S85 |
+| `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name, org=None)` clients for all nine users (`heidi` needs `org`) |
+| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id (or a list of them), for T01–T25 and S01–S85. S86–S90 belong to deep dive 09 and are entered later: S88–S90 by WP-11.2, S86 and S87 — tests of the console's own suites — by WP-11.3 |
 | `aep/tests/unit/test_scenario_index.py` | Every id in `SCENARIOS` resolves to an existing test |
 | `domain_packs/sample_pack/evaluations/` | Suites `sample.safety` and `sample.e2e` with datasets |
 | `domain_packs/sample_pack/pack.yaml` | Completes the `quality` block of usecases/01 §1.7. WP-4.4 wrote `owner`, `reviewPermission: sample.quality.review` (declared in `permissions`, `sensitive: true`, no default binding) and the objective for `sample.briefing.create`; WP-6.2 added the objective for `kb.policies.search`; this work package adds `failureModes` (`misunderstood`, `unsupported_statement`, `missed_content`, `should_have_declined`) and checks the whole block — both objectives 0.90 |

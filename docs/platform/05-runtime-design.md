@@ -104,6 +104,13 @@ Two directories sit outside the layers: `aep/src/aep/locales/` holds the text te
 through `response`, imported by nothing — and `aep/migrations/` (with its `_helpers.py`) is run by Alembic
 and imports only `aep.common`.
 
+`console/` sits beside `aep/` in the repository and is not part of the `aep` package. Its server is the
+package `aep_console` (`console/server/`, its own `pyproject.toml`) and its web application is
+`console/web/`. `aep_console` must not import `aep`: it reaches the platform only through `/v1` over HTTP,
+as any client does. An import-linter contract in `console/server/.importlinter` (a `forbidden` contract from
+`aep_console` to `aep`) enforces it in CI, and a test fails if `aep_console`'s dependencies name the platform
+package. Local development: `make console-dev` (07 §4).
+
 **Dependency injection.** One composition root, `aep.runtime.container.build_container(settings) -> Container`,
 constructs every adapter once. FastAPI dependencies and worker activities read from it. Tests build a container
 with fakes. No module-level singletons, no service locators.

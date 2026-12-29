@@ -78,5 +78,5 @@ chooses among declared jobs, and deterministic logic governs what happens next.
 
 - Request volume makes the classifier call a material cost or latency item (consider a trained classifier).
 - A tenant runs more than about a hundred intents (re-measure candidate retrieval).
-- A console exists (consider governed live curation).
+- A console exists (consider governed live curation). A console exists since [ADR-026](./ADR-026-one-console.md); live editing remains rejected there (deep dive 09 §3.16).
 - An entity list is too large or too slow to search live (consider a synchronised value index).

@@ -28,7 +28,7 @@ live checks and the quality figure.
 - A comparison of two evaluation runs is made case by case, with an interval beside every share and a sign
   test on the flips — `test_live_baseline_uses_the_sign_test_not_a_point_drop`; there is no `--max-regression`.
 - Answers are reviewed under the same rules as the person who asked, and no one reviews their own —
-  `tests/security/test_quality_access.py` (scenarios S81–S84).
+  `tests/security/test_quality_access.py` (scenarios S81–S84 and S88).
 - A suite cannot be made to pass by deleting its failing cases —
   `test_removing_a_case_from_the_dataset_fails_the_comparison_in_mock_mode` — and the sample pack's share gates
   carry `minCases` equal to their case counts.
@@ -243,6 +243,7 @@ gate releases.
 | `aep/src/aep/evaluation/metrics.py` | The metrics of 06 §6.2 as pure functions |
 | `aep/src/aep/evaluation/gates.py` | Gate evaluation with `minCases`; `compare(run_a, run_b) -> Comparison` — the flips between two stored runs, made from `evals.evaluation_cases`; the baseline rule built on it |
 | `aep/src/aep/evaluation/store.py` | Write the run row, one `evaluation_cases` row per case and trial, and the JSON report under `aep/evals/results/` |
+| `aep/src/aep/evaluation/baseline.py` | `approve_baseline(run_id, *, approved_by: str, reason: str, actor: ActorChain) -> BaselineResult` — the one function that marks a run as a baseline: its gates must have passed, it computes `baseline_counts` with `compare` against the baseline it replaces, sets the three `baseline_*` columns and audits `evaluation.baseline_approved`. The command calls it with `approved_by="cli:<name>"`; the endpoint of WP-11.2 is its second caller |
 | `aep/src/aep/cli.py` | `aep eval run`, `aep eval list`, `aep eval compare <run_a> <run_b>`, `aep eval approve-baseline <run_id> --actor <name> --reason "…"` (06 §6.4). `aep eval run` has no `--max-regression` flag |
 | `domain_packs/sample_pack/evaluations/` | Suites `sample.intent`, `sample.entity`, `sample.routing`, `sample.planner`, `sample.tool_args` with datasets. `sample.retrieval` and `sample.grounding` exist since WP-6.6; here they get runners, and their gates are confirmed |
 | `Makefile`, `.github/workflows/aep.yml` | `aep-eval`; the "Evaluation (mock)" stage |
@@ -348,7 +349,9 @@ gate releases.
     zero. The flag `--max-regression` no longer exists anywhere — in the CLI, the Makefile, the workflow file
     and any documentation this work package touches.
   `approve-baseline <run_id> --actor <name> --reason "…"` marks a run as the baseline for its suite and mode
-  — it sets `baseline_approved_at`, `baseline_approved_by` and `baseline_counts` on the run's row, and
+  — it sets `baseline_approved_at`, `baseline_approved_by` (written as `cli:<name>` by the command; the endpoint
+  of WP-11.2, `POST /v1/admin/evaluations/runs/{run_id}/baseline`, writes `sub:<subject id>` and is how a person
+  approves a baseline when the interface can be used) and `baseline_counts` on the run's row, and
   `--baseline latest-approved` selects, per suite and mode, the row with the newest `baseline_approved_at`; it takes **only a run whose own gates passed** (else a non-zero exit and nothing
   is marked) and **refuses when `--actor` is the recorded submitter of the release the run evaluated** (the run's
   `release_id` names it). That is a check on a name — the command line is not an identity (04 §5.3); the
@@ -517,7 +520,7 @@ once a tenant's budget is spent.
 | `aep/src/aep/models/tenant_budget.py` | `TenantBudget.check(tenant_id)` and `.status(tenant_id)` |
 | `aep/src/aep/worker/jobs/usage_rollup.py` | Hourly rollup of `model_calls` and `tool_executions` into `usage_daily` |
 | `aep/src/aep/worker/jobs/reconcile_spend.py` | Nightly comparison with the gateway's spend records, read **one day at a time** through its paged endpoint `/spend/logs/v2`. It lists tenants through `ops_session("reconcile_spend")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), then works per tenant |
-| `aep/src/aep/models/cost_report.py`, `aep/src/aep/cli.py` | `cost_report(tenant_id, since) -> CostReport`; `aep cost report --tenant <id> [--since 30d] [--format table\|json]` (06 §7) |
+| `aep/src/aep/models/cost_report.py`, `aep/src/aep/cli.py` | `cost_report(tenant_id, since) -> CostReport`; `aep cost report --tenant <id> [--since 30d] [--format table\|json]` (06 §7). The command only formats the `CostReport` that `cost_report` returns; WP-11.1 returns the same model from `GET /v1/admin/reports/cost` |
 | `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/usage?from=&to=&group_by=capability\|profile\|day` (policy action `usage.read`; the tenant is `acted_on_tenant` of WP-1.5, so an operator may name another tenant's totals with `?tenant_id=`); tenant provisioning and settings changes call the registrar |
 | `deploy/grafana/dashboards/models-and-cost.json` | Budget-burn panels |
 
@@ -702,7 +705,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
   budget. The lock that left a tenant with no administrator goes to `platform` (the operator who unlocks or the
   identity team that adds an administrator; 06 §8.5). Rules over a per-tenant or per-capability metric
   carry `tenant` and `capability`. No alert about the quality of answers pages anyone (06 §8.5): the
-  `usecase` rules are tickets, and a test asserts none is marked `severity: page`.
+  `usecase` rules are tickets, and a test asserts none is marked `severity: page`. Two more rules join the list later and are added by their own work packages: the release-waiting alert (WP-11.2) and the console's policy alert (WP-11.3).
 - **Runbooks.** One file each, same headings: *Trigger · Impact · Diagnose (exact commands) · Act · Verify ·
   Escalate · Afterwards*. Commands must be real — the `make`, `aep` and `curl` invocations that exist after this
   milestone. The policy-outage runbook states plainly that no bypass exists.
@@ -1026,7 +1029,9 @@ before it is released.
 - **A review.** `POST /v1/admin/access/reviews` takes the `since` the report was read with, rebuilds the
   report for it and checks that `report_sha256` is its hash — a reviewer signs what they saw, not what
   changed since — and writes `access.review_attested`. `409 conflict.state` when the hash does not match:
-  read it again (02 §21.8). The hash covers the report's content, not the time it was built.
+  read it again (02 §21.8). The hash covers the report's content, not the time it was built. `GET
+  /v1/admin/access/report` returns that hash as `report_sha256` beside the sections, so a channel quotes it
+  and never computes one.
 - **The explanation.** With `subject_id`: roles, groups and attributes from `runtime.subjects`; an unknown
   subject is `404`. With `roles`: as given. Build a `Principal` for the caller's tenant, resolve permissions,
   authorise `capability.invoke` with `dry_run=True`. `granted_by` lists the active bindings that supplied the
@@ -1434,7 +1439,7 @@ and turn the verdicts into a quality figure with its interval, a list of failure
 §16.2 (`quality.review_read`, `quality.review_labelled`, `quality.exported`, `request.record_read`), §17.3, §19
 (`AEP_REVIEW_COLLECT_LAG_SECONDS`); 03 §7 (`task_outputs.evidence`), §11 (`answer_reviews`,
 `answer_review_verdicts`, `quality_review_state`), §13 (retention and the erasure paragraph); 04 §9.6 (reviewing
-what users were told; reading what a model was shown), §12 (S81–S84); 05 §1 (module `quality`), §8 (evidence beside
+what users were told; reading what a model was shown), §12 (S81–S84 and S88); 05 §1 (module `quality`), §8 (evidence beside
 a result); 06 §2.4, §6.5 (the five implicit signals), §6.7, §8.4; 08 §3 (the `quality` block and
 `reviewPermission`), §12 (K16); 02 §14.2 (`readable_documents`, `chunks`), 05 §6.3 (a request served directly), §11 (the
 summary of older turns); [deep dive 08 §3.3–§3.5, §3.10](../deep-dives/08-evaluation-and-observability.md);
@@ -1444,9 +1449,9 @@ summary of older turns); [deep dive 08 §3.3–§3.5, §3.10](../deep-dives/08-e
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0013_quality.py` | `runtime.answer_reviews` (with `required_permissions text[]`, `used_tools boolean`, `unique (tenant_id, request_id, capability_id)`, the indexes `answer_reviews_queue` and `answer_reviews_week`), `runtime.answer_review_verdicts` (`expected text` of at most 2000 characters) and `runtime.quality_review_state` (with `target_used int`) exactly as 03 §11; `rls()` for each, `apply_grants()` at the end. |
+| `aep/migrations/versions/0013_quality.py` | `runtime.answer_reviews` (with `required_permissions text[]`, `used_tools boolean`, `unique (tenant_id, request_id, capability_id)`, the indexes `answer_reviews_queue` and `answer_reviews_week`), `runtime.answer_review_verdicts` (`expected text` of at most 2000 characters, and `revealed_at timestamptz`, null until the reviewer reveals why the item was in their queue) and `runtime.quality_review_state` (with `target_used int`) exactly as 03 §11; `rls()` for each, `apply_grants()` at the end. |
 | `aep/src/aep/storage/tenant_data.py` | The three tables added to `TENANT_DATA_MAP` in the same change (00-plan rule 4), each with its one-line `reason`, `on_purge = delete` for all three (the state table included: it is the sampler's memory and is deleted with the tenant), and placed so that `purge_order()` deletes `answer_review_verdicts` before `answer_reviews`, and `answer_reviews` before `runtime.requests` (the foreign key cascades, but the purge counts rows per table). Reasons: verdicts — "a reviewer's words on an item; no request text"; items — "ids, stratum, reasons and permissions; no request text"; state — "the sampler's rate and watermark". `test_every_tenant_table_is_isolated` (WP-0.3) keeps the map honest |
-| `aep/src/aep/quality/record.py` | `RequestRecord` and its parts exactly as 02 §5.11 (`RecordHeader`, `RecordInput`, `RecordStep`, `RecordEvidence`, `RecordSignals`, `ModelExchange`); `RecordAssembler.build(request_id, ctx, *, audience, include_content=False) -> RequestRecord`, `audience` being `inspector` (the endpoint of `platform.requests.inspect`: whole history, feedback comment, `content` on request) or `reviewer` (no `content`, no feedback comment, and the history rule below) |
+| `aep/src/aep/quality/record.py` | `RequestRecord` and its parts exactly as 02 §5.11 (`RecordHeader`, `RecordInput`, `RecordStep`, `RecordEvidence`, `RecordSignals`, `ModelExchange`); `RecordAssembler.build(request_id, ctx, *, audience, include_content=False, reveal_signals=False) -> RequestRecord`, `audience` being `inspector` (the endpoint of `platform.requests.inspect`: whole history, feedback comment, `content` on request, and always the signals) or `reviewer` (no `content`, no feedback comment, the history rule below, and `signals` equal to `{ "withheld": true }` unless `reveal_signals` is true — the review service passes true only for a reviewer whose verdict on the item is final; the argument has no effect for `inspector`) |
 | `aep/src/aep/common/ports.py` | `EvidenceSource` — `evidence(request_id, capability_id, reader, ctx) -> RecordEvidence` and `documents(request_id, ctx) -> DocumentSet`, where `DocumentSet(ids: set[str], complete: bool)` holds every document in the stored evidence of **any** output of the request — found through `runtime.task_outputs.request_id` (the column and its index are WP-3.2's; the invoker of WP-3.3 sets it on every call made for a request, direct or in a run) — what a capability's own answer used and whatever an agent retrieved inside its task. `complete` is false when a retrieval output of the request has no stored evidence, and test 3 then fails closed. `quality` may not import `knowledge` or `semantic` (layer 4), so the record reads evidence only through this port |
 | `aep/src/aep/knowledge/evidence.py` | Knowledge implementation. Finds the capability's output through `runtime.task_outputs.request_id` — a direct call (`task_id` `"direct"`) and a call inside a run alike — and reads its `evidence` — `{ "passages": [{chunk_id, document_id, cited}], "removed": [{statement, reason}] }` (02 §14.3) — which **WP-6.2 and WP-6.6 produce and the invoker stores (WP-3.2; the column is in migration 0005); this work package writes none of it and changes neither the answerer nor the invoker**. For each passage the reader's principals go to `KnowledgeProvider.readable_documents(tenant_id, principals, document_ids)` and `KnowledgeProvider.chunks(tenant_id, principals, chunk_ids)` (WP-6.1 provides both, under exactly the predicates of `search`; this work package creates neither): a passage of a document the reader may not read carries its `document_id` alone; one of a readable document whose chunk is gone — `chunks` does not return it — reads `{ "changed": true }`; otherwise the text and title as returned. `EvidenceSource.documents` is built from the same stored evidence. The `removed` entries (statement and reason) are returned as stored; `{ "expired": true }` when the task output is gone |
 | `aep/src/aep/semantic/evidence.py` | Semantic implementation. No evidence is stored for these: the record reads the typed query from `tool_executions.args_redacted` of the request's semantic tool call and, through `OutputStore.get(result_ref, tenant_id)` (WP-3.2), the interpretation and up to 200 result rows of the stored tool result. `{ "expired": true }` when the arguments were cleared or the result is gone |
@@ -1459,14 +1464,14 @@ summary of older turns); [deep dive 08 §3.3–§3.5, §3.10](../deep-dives/08-e
 | `aep/src/aep/quality/reviewer.py` | `Reviewer` (principals, permissions, `subject_id`) with `Reviewer.for_caller(principal)` and `Reviewer.for_subject(tenant_id, subject_id)`; the second is built from the subject's `runtime.subjects` row (roles, groups, attributes) with the binding resolution WP-1.5 provides — the one the access report uses. It is the only way `aep.quality` obtains a reviewer who is not the caller, and `eligible`, `eligible_reviewers`, the history test and the export all use it |
 | `aep/src/aep/quality/eligibility.py` | `eligible(reviewer: Reviewer, item, documents: DocumentSet) -> bool` (the four tests of 02 §5.11); `passes_2_to_4(reviewer, request_id) -> bool` (for the history rule); `eligible_reviewers(item) -> list[subject_id]` (for `no_eligible_reviewer`: the subjects of `runtime.subjects` holding `platform.quality.review`, each through `Reviewer.for_subject`) |
 | `aep/src/aep/quality/modes.py` | `failure_modes_for(pack_release) -> (list[FailureMode], modes_version)`: the pack's `quality.failureModes`, or the platform's starting list when it declares none (the list rule C14 reads, WP-1.2 — no second copy), and the pack version they come from (`platform` for the starting list) |
-| `aep/src/aep/quality/service.py` | `ReviewService.list(ctx, filters, cursor)`, `.open(ctx, review_id)`, `.verdict(ctx, review_id, body)`, `.dismiss(ctx, review_id, note)` |
+| `aep/src/aep/quality/service.py` | `ReviewService.list(ctx, filters, cursor)`, `.open(ctx, review_id)`, `.reveal(ctx, review_id)` (the `?reveal=true` read; `409 conflict.state` without a verdict), `.verdict(ctx, review_id, body)`, `.dismiss(ctx, review_id, note)` |
 | `aep/src/aep/quality/summary.py` | `summary(ctx, weeks, capability) -> list[QualityWeek]` (the model of 02 §5.11); `kappa(pairs) -> float \| None` |
-| `aep/src/aep/quality/export.py` | `export_reviews(tenant_id, pack_id, reviewer_id, since, out_dir, actor, reason) -> ExportReport` |
-| `aep/src/aep/api/routers/quality.py` | `GET /v1/admin/quality/reviews`, `GET /v1/admin/quality/reviews/{review_id}`, `POST /v1/admin/quality/reviews/{review_id}/verdict`, `GET /v1/admin/quality/summary`, `GET /v1/admin/requests/{request_id}/record` |
+| `aep/src/aep/quality/export.py` | `export_reviews(tenant_id, pack_id, reviewer_id, since, out_dir, actor, reason) -> ExportReport`. Its body is one function, `iter_export(tenant_id, pack_id, reviewer, since) -> Iterator[ExportLine]`, which writes nothing: the command writes its output as files and the endpoint `GET /v1/admin/quality/export` of WP-11.2 calls the same function with a filter, "items the caller has judged", so it streams only the caller's own verdicts' items |
+| `aep/src/aep/api/routers/quality.py` | `GET /v1/admin/quality/reviews`, `GET /v1/admin/quality/reviews/{review_id}` (with `?reveal=true`), `POST /v1/admin/quality/reviews/{review_id}/verdict`, `GET /v1/admin/quality/summary`, `GET /v1/admin/requests/{request_id}/record` |
 | `aep/src/aep/worker/jobs/quality_review_collect.py` | Job `quality_review_collect`, hourly. It lists tenants through `ops_session("quality_review_collect")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), then works per tenant in `tenant_session`s |
 | `aep/src/aep/cli.py` | `aep quality export --tenant <id> --pack <id> --reviewer <subject id> --out <dir> --actor <name> --reason "…" [--since 30d]`; `aep jobs run quality_review_collect [--since <time>]` — `--since` is the watermark for capabilities that have no `quality_review_state` row yet (default: one hour before now) |
 | `aep/src/aep/worker/jobs/retention.py`, `aep/src/aep/memory/erasure.py` | Extend `retention_sweep` (owner WP-6.3) as 03 §13 states for `answer_reviews` and `answer_review_verdicts`: null `note` and `expected` at 180 days, delete at 400; mark `open` items past `expires_at` as `expired`. Extend `erase_subject` (WP-6.3): null `input_text` and `result` on the subject's requests; delete their task outputs and captured exchanges (the objects, and `content_ref` / `content_expires_at`); mark the subject's open review items `expired`; null `note` and `expected` on the verdicts already given on that subject's items |
-| `aep/tests/security/test_quality_access.py` | Scenarios S81–S84 |
+| `aep/tests/security/test_quality_access.py` | Scenarios S81–S84 and S88 |
 
 The lag setting `AEP_REVIEW_COLLECT_LAG_SECONDS` (default 300, 02 §19) already exists — WP-7.5's collector reads it — and
 now bounds both collectors. This work package adds no settings row and no new setting.
@@ -1603,10 +1608,43 @@ now bounds both collectors. This work package adds no settings row and no new se
   An item with `used_tools = false` needs tests 1 to 3 only, whatever the pack declares. An item that fails any
   test is absent from the list and is `404 resource.not_found` by id — the same `404` as an item of another tenant
   or one that does not exist.
-- **The list.** Filters `status` (default `open`), `capability`, `stratum`, `reason`; `random` items first, then oldest
-  `created_at`; cursor pagination. Because ineligible rows are dropped after the query, a request reads at most ten
+- **A reviewer judges first** (02 §5.11, §6; [ADR-026](../decisions/ADR-026-one-console.md), which amends ADR-025). For a reviewer
+  whose verdict on an item is not **final**, the list and the item return `stratum: null` and
+  `reasons: null`, and the record returned with the item has `signals: { "withheld": true }`: the user's rating, the
+  implicit signals, the deterministic checks and the judges' results are opinions about the answer, and a reviewer
+  told that the judge failed it or the user disliked it is no longer an independent measurement (the figure and
+  each judge's agreement with experts are computed from these verdicts). Having no verdict is not final: no `answer_review_verdicts` row of theirs with a
+  `verdict` of `pass`, `fail` or `unsure` (the row that opening creates has none, and a dismissal is not a verdict).
+  A verdict is **final** when (a) 24 hours have passed since it was first given (`decided_at`), or (b) the item has all
+  the verdicts it needs (`reviews_needed`), or (c) the reviewer has revealed it. From then the same calls return
+  `stratum`, `reasons` and, in the record, `signals` for that reviewer, without being asked. **The response to the
+  verdict call does not carry them.** The service decides this from the caller's own verdict row on every read, never
+  from the item. So a verdict can be corrected (a wrong key) only while its author still knows nothing more than when
+  they judged. What the other reviewer concluded is still never returned (next bullets), and the inspector's record
+  (`GET …/requests/{request_id}/record`) is unchanged.
+- **Revealing.** `GET …/reviews/{review_id}?reveal=true` is allowed only to a reviewer who has a verdict on the
+  item (`verdict` of `pass`, `fail` or `unsure`); otherwise `409 conflict.state`. It returns the item as the list
+  shows it with `stratum` and `reasons`, and the record with `signals` in full (the service calls
+  `RecordAssembler.build(…, reveal_signals=True)`), sets `revealed_at = now` on that reviewer's verdict row if it is
+  null, and so ends their change window: a later replacement of the verdict is `409 conflict.state`. The service
+  function is `ReviewService.reveal(ctx, review_id)`. `reveal_signals` is true only when the
+  caller's verdict is final (above) — for a plain open as for a reveal.
+- **What cannot be withheld.** The record shows what happened to the request — statements a guard removed, a write
+  an approver rejected — because that is part of what the user was given. And a person who holds both
+  `platform.quality.review` and `platform.requests.inspect` can read the signals in the inspector's record: the two
+  should not be bound to the same people (04 §9.6).
+- **The list.** Filters `status` (default `open`) and `capability`; the former filters `stratum` and `reason` are
+  removed, since a reviewer could use them to read what the withholding hides (the summary still counts by stratum).
+  The order is a key fixed per item, ascending: `u = int(sha256(review_id)[:8], 16) / 2**32` for an item of the
+  random stratum and `3 * u` for a flagged one. All random items fall in the first third of the range, mixed with
+  about a third of the flagged ones, so a reviewer who works from the top completes the sample first and an
+  item's place says nothing certain about why it is there. Items
+  the system dismissed (`over_cap`) are not listed to reviewers under any filter (the summary still counts them).
+  The key is computed in the query from the stored stratum and `review_id`, shown or not; the index
+  `answer_reviews_queue` serves the `status` filter, not the order. Cursor pagination. Because ineligible rows are dropped after the query, a request reads at most ten
   pages' worth of rows and returns the next cursor even when the page is short. An item is `{ review_id, request_id,
-  capability_id, stratum, reasons, status, created_at, expires_at, my_verdict }` — ids and labels only, **never
+  capability_id, stratum, reasons, status, created_at, expires_at, my_verdict }` — `stratum` and `reasons` are `null`
+  until the caller's verdict is final — ids and labels only, **never
   text**: opening an item is what marks it read, so the list cannot be used to skim answers. `my_verdict` is
   `{ verdict, failure_mode, note, expected, decided_at }` of the caller's own verdict or `null`. Nothing in any
   response — list, item, summary, export — is another reviewer's verdict.
@@ -1621,10 +1659,10 @@ now bounds both collectors. This work package adds no settings row and no new se
   violation is `422 request.invalid`. The body never carries `modes_version`: the server stores the pack
   version in force with the verdict. `note` and `expected` are redacted (`aep.common.redaction`) before they are
   stored. A reviewer who has no row yet (they posted without opening the item) gets one with `first_read_at =
-  decided_at`, which counts as a verdict "within 10 seconds". **The response is the item as the list returns it,
-  with `my_verdict`.** One verdict per reviewer per item: a second call by the same reviewer replaces the first
+  decided_at`, which counts as a verdict "within 10 seconds". **The response is the item as the list now returns it for
+  this reviewer, with `my_verdict`; it does not carry `stratum`, `reasons` or `signals`.** One verdict per reviewer per item: a second call by the same reviewer replaces the first
   and keeps its `decided_at` when `now − decided_at` is under 24 hours, and is `409 conflict.state` after — **or as
-  soon as an item that needs two verdicts has both**, whatever the time. The item becomes `reviewed` when it has
+  soon as an item that needs two verdicts has both, or the reviewer has revealed (`revealed_at` set)**, whatever the time. The item becomes `reviewed` when it has
   `reviews_needed` verdicts. **The first verdict in time** — the earliest `decided_at` among the item's verdicts —
   is the item's verdict wherever one is needed (the figure, the failure counts, the export). Counts
   `aep_quality_verdicts_total`, `aep_quality_failures_total` (on `fail`, with the mode) and
@@ -1638,8 +1676,7 @@ now bounds both collectors. This work package adds no settings row and no new se
   exactly as the first; no response ever contains the other reviewer's verdict — `my_verdict` is the caller's own — so
   there is nothing to withhold and nothing to forget to withhold. An item with one verdict stays `open` and in the
   list of every eligible reviewer; the one who gave it sees their own `my_verdict` and may replace it for 24 hours.
-- **The summary.** `GET /v1/admin/quality/summary` — policy action `quality.read` (`platform.quality.review` or
-  `platform.audit.read`) — returns a list of `QualityWeek` (02 §5.11), one per capability and ISO week, newest first,
+- **The summary.** `GET /v1/admin/quality/summary` — policy action `quality.read` (`platform.quality.review`, `platform.audit.read` or, from WP-11.1, `platform.insights.read`) — returns a list of `QualityWeek` (02 §5.11), one per capability and ISO week, newest first,
   `?weeks=` (default 8, at most 52) and `?capability=`; it needs no opt-in and works with review off, so an auditor
   reads the history. Rows exist for every week in range of a capability that has an objective, and for the weeks
   in which any other capability has items. Fields, all counts and rates and no text:
@@ -1688,7 +1725,8 @@ now bounds both collectors. This work package adds no settings row and no new se
 - **Settings and permissions used.** `quality.review_enabled`, `quality.review_target_per_week` (0–500),
   `quality.double_review_share` (0–0.5), `retention.captured_content_days` (WP-1.1); `platform.quality.review`,
   `platform.requests.inspect` (WP-1.5, WP-3.1); the review endpoints apply no administrative step-up: they are
-  reads and a reviewer's own judgement.
+  reads and a reviewer's own judgement (the table of recent sign-ins in 02 §6 names the verdict call among the
+  exceptions to its first rule, and the reads are in none of its rows).
 - Nothing in this work package changes an answer, a route or a release.
 
 ### Tests
@@ -1818,13 +1856,22 @@ now bounds both collectors. This work package adds no settings row and no new se
 
 | Case | Asserts |
 |---|---|
-| `test_list_order_filters_and_cursor` | Random first then oldest; filters; cursor; no text or subject in any item |
+| `test_list_order_filters_and_cursor` | The filters `status` and `capability`; cursor; no text or subject in any item; the parameters `stratum` and `reason` are not defined and change nothing |
+| `test_stratum_reasons_and_signals_are_withheld_before_a_verdict` | An item with stratum `flagged`, reasons `feedback_down` and a failed judge result: the reviewer's list and item show `stratum: null`, `reasons: null` and `record.signals = { "withheld": true }`; opening the item (the row with `first_read_at` only) changes nothing |
+| `test_still_withheld_after_a_verdict` | After the verdict (one verdict, under 24 hours, item needing two) the list, the item and the verdict call's own response still show `stratum: null`, `reasons: null` and withheld `signals`; a dismissal reveals nothing |
+| `test_reveal_returns_them_and_ends_the_change_window` | `?reveal=true` after a verdict returns the stratum, the reasons and the signals and sets `revealed_at` on that reviewer's row; a replacement of the verdict is then `409 conflict.state` |
+| `test_reveal_without_a_verdict_is_409` | `?reveal=true` by a reviewer with no verdict (or only a dismissal or an opened row) → `409 conflict.state`; nothing is returned and no `revealed_at` is set |
+| `test_returned_without_asking_after_24_hours_and_when_both_verdicts_exist` | At 24 h 1 s the list and item carry the three; an item with two verdicts carries them for both reviewers at once |
+| `test_the_order_mixes_the_strata` | On fabricated `review_id`s every random item has key below 1 and every flagged item a key of `3 * u`, spread to 3; random and flagged items interleave in the first third; the list is ascending by key |
+| `test_over_cap_items_are_never_listed_to_reviewers` | An item dismissed with `over_cap` is absent from the list under every filter and `404` by id; the summary still counts it |
+| `test_a_replacement_after_reveal_is_409` | Within 24 hours, after `?reveal=true`, the second verdict call → `409 conflict.state`; before it, a replacement succeeds |
+| `test_the_inspectors_record_is_unaffected` | `GET …/requests/{request_id}/record` returns the signals in full to the holder of `platform.requests.inspect`, whether or not any reviewer has judged or revealed |
 | `test_list_never_returns_text_and_does_not_mark_read` | Sentinel text absent; no `answer_review_verdicts` row is created by a list |
 | `test_my_verdict_shape` | `null` before a verdict; afterwards `{ verdict, failure_mode, note, expected, decided_at }` |
 | `test_item_response_has_item_record_modes_and_modes_version` | The four members; modes are the pack's (id, title, description), or the platform's list when the pack declares none |
 | `test_opening_sets_first_read_once` | A second open keeps the first `first_read_at` |
 | `test_pass_fail_unsure_and_the_item_becomes_reviewed` | With `reviews_needed = 1`; with 2 the item stays open after one verdict |
-| `test_post_returns_the_item_with_my_verdict` | The response equals the list's item |
+| `test_post_returns_the_item_with_my_verdict` | The response equals the list's item as it reads after the verdict (`my_verdict` set; `stratum` and `reasons` `null`; no `signals`) |
 | `test_second_call_replaces_within_24_hours_and_conflicts_after` | `decided_at` unchanged by the replacement; at 24 h 1 s → `409 conflict.state` |
 | `test_no_replacement_once_a_two_verdict_item_has_both` | Both reviewers have given theirs: either one's second call within the hour is `409` |
 | `test_one_verdict_per_reviewer` | Two reviewers → two rows; the same reviewer → one |
@@ -1842,7 +1889,7 @@ now bounds both collectors. This work package adds no settings row and no new se
 |---|---|
 | `test_summary_fields_for_a_hand_built_history` | Every field of `QualityWeek` against hand-computed values over three weeks |
 | `test_closed_flag_follows_the_rule` | A week ended 8 days ago is closed with an open item; one ended 3 days ago with none open is closed; with one item holding one of two needed verdicts, not closed; a verdict given after closing still changes the counts |
-| `test_summary_needs_review_or_audit_permission` | Action `quality.read`: a holder of only `platform.audit.read` is allowed; a user with neither gets `403` |
+| `test_summary_needs_review_or_audit_permission` | Action `quality.read`: a holder of only `platform.audit.read` is allowed; a user with neither gets `403` (WP-11.1 adds `platform.insights.read` to the list and its own test) |
 | `test_summary_works_with_review_disabled` | History is returned |
 | `test_summary_is_tenant_scoped` | `dave`'s tenant sees none of `acme`'s weeks, and the reverse |
 | `test_no_eligible_reviewer_is_counted` | An open random item no holder of the permission may review |
@@ -1879,7 +1926,7 @@ now bounds both collectors. This work package adds no settings row and no new se
 
 `aep/tests/integration/test_tenant_data_map_quality.py`: `test_quality_tables_are_in_the_map_and_purged_in_order` (verdicts before items before requests; `quality_review_state` deleted).
 
-`aep/tests/security/test_quality_access.py` (S81–S84; each assertion also checks that no response carries a subject id):
+`aep/tests/security/test_quality_access.py` (S81–S84 and S88; each assertion also checks that no response carries a subject id):
 
 | Case | Asserts |
 |---|---|
@@ -1893,7 +1940,8 @@ now bounds both collectors. This work package adds no settings row and no new se
 | `test_s81_no_response_carries_a_subject_id` | A sentinel subject id and user name in none of the list, item, record, summary or export |
 | `test_s81_parts_past_retention_read_expired` | With the request's text nulled the record's `input` is `{ "expired": true }` |
 | `test_s81_an_earlier_reply_the_reviewer_could_not_be_offered_reads_withheld` | In a conversation whose earlier answer used a tool: for a reviewer without the pack's review permission the earlier assistant turn is `{ "withheld": true }`, the asker's own turns are shown |
-| `test_s82_second_reviewer_never_sees_the_first_verdict` | `reviews_needed = 2`: the list and item responses of reviewer 2, before and after giving a verdict, hold no verdict but their own |
+| `test_s82_second_reviewer_never_sees_the_first_verdict` | `reviews_needed = 2`: the list and item responses of reviewer 2, before and after giving a verdict, hold no verdict but their own — and what reviewer 2 is shown once their verdict is final (`stratum`, `reasons`, `signals`) carries nothing of the first verdict |
+| `test_s88_a_reviewer_judges_before_being_told` | A reviewer lists the queue and opens an item they have not judged: `stratum`, `reasons` and `signals` are withheld; after their verdict they are still withheld; `?reveal=true` returns them and a replacement of the verdict is then `409` |
 | `test_s82_the_figure_uses_the_first_verdict_and_the_summary_counts_the_pair` | The figure counts the earlier `decided_at`; with at least ten pairs seeded `reviewer_agreement` counts them |
 | `test_s83_record_with_content_without_inspect_permission_is_403` | A user without `platform.requests.inspect` asking `?include=content` gets `403` |
 | `test_s83_holder_in_a_tenant_at_metadata_only_gets_no_content` | The record, with no `content` member |
@@ -1926,7 +1974,7 @@ SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)                                            
 make aep-ask Q="What is our annual leave policy?" USER=alice
 AEP_REVIEW_COLLECT_LAG_SECONDS=0 uv run aep jobs run quality_review_collect --since "$SINCE"   # "quality_review_collect: ok"
 BOB=$(make -s aep-token USER=bob)
-curl -fsS localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $BOB" | python -m json.tool   # one "random" item
+curl -fsS localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $BOB" | python -m json.tool   # one item; stratum and reasons are null
 curl -fsS localhost:8100/v1/admin/quality/reviews/<review_id> -H "Authorization: Bearer $BOB" | python -m json.tool   # item, record, failure_modes
 curl -fsS -X POST localhost:8100/v1/admin/quality/reviews/<review_id>/verdict -H "Authorization: Bearer $BOB" \
   -H 'Content-Type: application/json' -d '{"verdict":"fail","failure_mode":"unsupported_statement","note":"acceptance"}'
@@ -1938,7 +1986,7 @@ uv run aep quality export --tenant acme --pack sample_pack --reviewer <bob's sub
 
 ### Out of scope
 
-Judges and the figure's objective state (WP-7.10); a portal page for reviewers (WP-9.6); a second look at
+Judges and the figure's objective state (WP-7.10); a page for reviewers (the console's Review page, WP-11.5); a second look at
 disagreements; assigning items to named reviewers; automatic action on a verdict — nothing a reviewer does changes
 an answer, a route or a release; exporting to an external labelling tool; writing the evidence (WP-6.2, WP-6.6).
 
@@ -1952,6 +2000,7 @@ an answer, a route or a release; exporting to an external labelling tool; writin
   the leak: test the by-id route for every rule. The history rule is the same test applied to an earlier turn.
 - The record is assembled from rows that already expire. Do not store a rendered copy "for the reviewer's
   convenience", and do not add text columns to `answer_reviews`.
+- Showing a reviewer why an item was drawn, or what a judge or the user concluded, before their verdict makes the verdict a reaction to it. Withhold `stratum`, `reasons` and `signals` in every response until the caller's own verdict is final (24 hours, the verdicts it needs, or `?reveal=true`), never return them from the verdict call, and do not bring back a filter on them or an order that shows the stratum.
 - The list shows no text so that opening an item — which is audited and which marks it read — is the only way to
   read an answer. Adding a preview to the list defeats both.
 - A verdict's `note` and `expected` are the reviewer's words and can contain anything: redact them before they are
@@ -2157,7 +2206,8 @@ environment), §7; [deep dive 08 §3.6, §3.7, §3.9, §3.14](../deep-dives/08-e
   and its state week by week); whether the loop ran (sampled, reviewed, with no eligible reviewer, expired; the
   number of distinct reviewers; fast verdicts; cases added to suites in the period); what went wrong and what was
   done (objectives missed, kill switches, models served other than pinned). `--json` prints the structure; the
-  default is Markdown.
+  default is Markdown. The command only formats the model returned by one function, `build_evidence(tenant_id,
+  since) -> Evidence`, which WP-11.1 also returns from `GET /v1/admin/reports/quality-evidence`.
 - **The Quality dashboard** (06 §8, tenth). Panels, all over `aep_*` metrics: the four-week figure per capability
   with its interval against the objective (`aep_quality_figure` by `bound`, `aep_quality_objective_state`; the
   summary endpoint remains the figure of record); failures by mode (`aep_quality_failures_total`); open items and
@@ -2169,6 +2219,8 @@ environment), §7; [deep dive 08 §3.6, §3.7, §3.9, §3.14](../deep-dives/08-e
   (`aep_model_profile_retires_in_days`) and calls served by another model (`aep_model_served_mismatch_total`).
   Sampled, reviewed, with no eligible reviewer, expired, and agreement between reviewers are counts the
   summary holds and no metric carries: those panels say "see the summary endpoint" rather than invent a metric.
+  The dashboard is the operator's. The use case's owner reads the quality figure on the console's Quality page
+  (WP-11.6), which is built on the summary endpoint and not on Grafana.
 - Nothing in this work package changes an answer, a route or a release. A judge informs the queue and the figure; the
   expert's verdict stays the reference.
 
@@ -2335,7 +2387,7 @@ make aep-eval-judges                            # live; needs real model credent
 Judging inline to block an answer (the one inline judge, `quotes_and_judge`, is WP-6.6's); automatic tuning of a
 judge's prompt from labels; a judge that weighs several failures; an objective carried by a judge's corrected rate
 instead of the expert's sample (06 §8.4 leaves it for later); alert routing (WP-7.4 wrote the rules); splitting
-traffic between two versions of a profile; the portal page (WP-9.6).
+traffic between two versions of a profile; a page for the use case's owner (the console's Quality page, WP-11.6).
 
 ### Pitfalls
 

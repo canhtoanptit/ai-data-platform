@@ -929,19 +929,25 @@ create table runtime.approval_views (
     primary key (approval_id, viewer_id)
 );
 
--- Outbox of messages to people (02 §13.6). Inserted in the transaction of the change that caused them.
+-- Outbox of messages to people (02 §13.6): about an approval, a held change, a document held by screening,
+-- or the daily digest of answers to review. Inserted in the transaction of the change that caused them.
 create table runtime.notifications (
     notification_id text primary key,                      -- ntf_<ulid>
     tenant_id       text not null,
-    approval_id     text not null references runtime.approval_requests (approval_id) on delete cascade,
+    approval_id     text references runtime.approval_requests (approval_id) on delete cascade,
+                                                           -- set for the approval kinds, null for the others
+    ref             text,                                  -- the id the link ends in: approval id, change id, source
+                                                           -- id; null for a digest
     kind            text not null check (kind in ('approval.requested','approval.reminder','approval.escalated',
-                                                  'approval.decided','approval.expired')),
+                                                  'approval.decided','approval.expired',
+                                                  'change.waiting','screening.waiting','review.digest')),
     body            jsonb not null,                        -- the Notification; never a payload or arguments
     status          text not null default 'pending' check (status in ('pending','sent','failed','skipped')),
     attempts        int  not null default 0,
     next_attempt_at timestamptz not null default now(),
     created_at      timestamptz not null default now(),
-    sent_at         timestamptz
+    sent_at         timestamptz,
+    check (kind not like 'approval.%' or approval_id is not null)
 );
 create index notifications_due on runtime.notifications (next_attempt_at) where status = 'pending';
 
@@ -1219,9 +1225,11 @@ create table evals.evaluation_runs (
     gates           jsonb not null,                        -- [{metric, op, threshold, actual, passed}]
     passed          boolean not null,
     baseline_run_id text references evals.evaluation_runs (run_id),   -- the run this one was compared with
-    baseline_approved_at timestamptz,                      -- set by `aep eval approve-baseline`: from then on this
-    baseline_approved_by text,                             -- run is what `--baseline latest-approved` selects for
-    baseline_counts jsonb,                                 -- its suite and mode. by: the actor's name; counts:
+    baseline_approved_at timestamptz,                      -- set when a person approves the run through the interface
+    baseline_approved_by text,                             -- or by `aep eval approve-baseline`: from then on this
+    baseline_counts jsonb,                                 -- run is what `--baseline latest-approved` selects for
+                                                           -- its suite and mode. by: `sub:<subject id>` through the
+                                                           -- interface (02 §6), `cli:<name>` by the command; counts:
                                                            -- {"removed": n, "turned_to_fail": n} against the
                                                            -- baseline it replaced
     case_count      int not null,
@@ -1389,6 +1397,8 @@ create table runtime.answer_review_verdicts (
     note            text check (char_length(note) <= 500), -- the reviewer's words; redacted before insert
     expected        text check (char_length(expected) <= 2000),   -- what the right answer would have been; redacted
     decided_at      timestamptz,
+    revealed_at     timestamptz,                           -- set when the reviewer asked to see why the item was chosen
+                                                           -- (?reveal=true); from then the verdict is final, no replacement
     primary key (review_id, reviewer_id),
     check (verdict is distinct from 'fail' or failure_mode is not null),
     check (failure_mode is distinct from 'other' or note is not null)

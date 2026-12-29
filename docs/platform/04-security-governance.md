@@ -46,6 +46,7 @@ version-controlled import file, `deploy/keycloak/aep-realm.json`; what an import
 |---|---|---|
 | Realm | `aep` | `organizationsEnabled: true`; access-token lifespan 300 s; refresh-token rotation on |
 | Client | `aep-portal` | Public; authorization-code flow with PKCE (S256); redirect URIs `http://localhost:3000/*`, `http://localhost:5173/*`; default scopes `openid profile aep`; optional scope `organization` |
+| Client | `aep-console` | Confidential; authorization-code flow with PKCE (S256); redirect URI `<public url>/auth/callback`; post-logout redirect URI `<public url>/`; back-channel logout URL `<internal url>/auth/backchannel-logout` with the session id required; default scopes `openid profile aep`; optional scope `organization`. Held by the console's server (§9.9) |
 | Client | `aep-api` | Bearer-only resource server. Exists so there is a client id to use as the audience. |
 | Client | `collections-api` | Bearer-only resource server for the existing collections data API |
 | Client | `aep-dev-cli` | Public; direct access grants (password) enabled. **Local development only** — lets scripts and end-to-end tests obtain a token without a browser. Absent from every non-dev realm file. |
@@ -54,6 +55,13 @@ version-controlled import file, `deploy/keycloak/aep-realm.json`; what an import
 | Client scope | `organization` | Keycloak's built-in scope. Two mappers, both required: the organization membership mapper with `addOrganizationId: true`, and the organization group membership mapper with *Add group role mappings* on |
 | Organization groups | per organization, see §2.3 and §2.4 | A group belongs to one organization. A realm role is assigned to the group, not to a person |
 | Realm roles | see §2.3 | Never assigned to a person directly |
+
+`aep-console` is confidential and `aep-portal` is not because of where the tokens live. The console's server
+holds the client secret and every token, and the browser holds only a cookie (§9.9); the collections
+portal is a page in a browser, with no server of its own to keep a secret or a token. RFC 10017 calls a
+backend for the front end "strongly recommended for business applications, sensitive applications, and
+applications that handle personal data", and the console is all three. `AEP_AUTH_ALLOWED_CLIENTS` lists
+`aep-portal,aep-console,aep-dev-cli` by default.
 
 Mappers on the `aep` client scope:
 
@@ -75,7 +83,7 @@ Three things that fail silently if missed:
 - **The group mapper works only beside the membership mapper**, in the same scope, and reports roles only
   with *Add group role mappings* on. Without it every caller has no roles — closed, and the first thing to
   check when sign-in "works" but nobody may do anything.
-- **The `organization` scope is optional and must be requested.** The portal and the dev client request
+- **The `organization` scope is optional and must be requested.** The portal, the console and the dev client request
   `scope=openid organization`. A token without the claim fails with `auth.tenant_unresolved`.
 - **Group membership is authorization data.** Only an administrator and the directory's mappers may change
   it. Self-service joining of groups stays off, and no attribute a person can edit feeds a decision.
@@ -146,6 +154,7 @@ adjust (§4.7). A tenant whose directory uses other names binds permissions to i
 | `auditor` | tenant | Reads audit events and traces; reads what the guards found and records whether they were right; reads the access report and the quality evidence. The development seed also binds `platform.requests.inspect` to this role so the record can be tried; in production the tenant decides who holds it, with a second person | `platform.audit.read`, `platform.guards.review`, `platform.requests.inspect` |
 | `platform_admin` | **operator** | Activates releases, uses the kill switch, creates and removes tenants, registers machine callers | `platform.registry.*`, `platform.killswitch`, `platform.tenants.manage` — bound, and effective, only in the operator tenant |
 | `registry_approver` | **operator** | Reviews pack releases | `platform.registry.read`, `platform.registry.review` — as above |
+| `usecase_owner` | tenant | Owns a use case and reads its figures: the quality summary, the usage figures and three reports (approvals, cost, guards; the approvals report without its per-approver section) — never a request, an item under review or a document | `platform.insights.read` |
 | `knowledge_publisher` | tenant | Given to the **service account** of a pipeline that delivers documents and their permissions to a pushed knowledge source (§9.8). Never given to a person. | `platform.knowledge.ingest` |
 
 In production, do not give one account `access_admin` and `auditor`: the person who grants should not be the
@@ -182,6 +191,7 @@ groups of the organization (`/staff` carries `employee`, `/collections/analysts`
 | `frank` | `acme` | `employee`, `platform_admin`, `registry_approver`, `tenant_admin`, `access_admin` | — | The second administrator: reviews what `carol` submits, re-activates what she suspends, confirms what she grants (separation of duties) |
 | `dave` | `globex` | `employee` | — | The other tenant (scenario T13) |
 | `grace` | `globex` | `employee`, `tenant_admin`, `access_admin`, `platform_admin` | — | An administrator of a tenant that is not the operator's: her `platform_admin` must have no effect (scenario S66) |
+| `olga` | `acme` | `employee`, `usecase_owner` | — | The use case's owner: reads the figures and nothing else; every call that would show content must answer `403` (scenario S89) |
 | `heidi` | `acme` **and** `globex` | In `acme`: `employee`. In `globex`: `employee`, `hr_staff`, `procurement_requester` | — | A member of two organizations: in an `acme` token she is not HR staff and cannot request a purchase (scenario T23) |
 
 `carol` holding every role is a convenience of the local stack, not a pattern.
@@ -609,6 +619,10 @@ platform_permission := {
     "access.admin": "platform.access.admin",
     "subjects.lock": "platform.subjects.lock",
     "subjects.unlock": "platform.access.admin",
+    "quality.export": "platform.quality.review",
+    "evaluations.read": "platform.registry.read",
+    "models.read": "platform.registry.read",
+    "evaluations.approve_baseline": "platform.registry.review",
 }
 
 status_ok if input.resource.status in {"active", "deprecated"}
@@ -616,7 +630,8 @@ status_ok if input.resource.status in {"active", "deprecated"}
 # Actions on what every tenant shares. Only a subject of the operator tenant may
 # take them (§4.7). `subject.operator` is a fact the platform computes.
 operator_actions := {"registry.read", "registry.submit", "registry.review", "registry.activate",
-                     "killswitch.use", "tenants.manage", "audit.read_platform"}
+                     "killswitch.use", "tenants.manage", "audit.read_platform",
+                     "evaluations.read", "models.read", "evaluations.approve_baseline"}
 
 # Actions an operator may take on a resource of another tenant. A person only:
 # a machine is never an operator acting on a tenant.
@@ -633,7 +648,7 @@ operator_on_tenant if {
 # Everything administrative, and the part of it a machine may do (§3.8).
 admin_actions := object.keys(platform_permission) |
                  {"admin_change.decide", "admin_change.cancel", "access.read", "subjects.read", "usage.read",
-                  "quality.read"}
+                  "quality.read", "reports.read", "requests.search"}
 
 machine_admin_actions := {"registry.submit", "registry.read", "knowledge.write", "audit.read", "subjects.lock"}
 
@@ -720,16 +735,51 @@ deny contains "permission.missing" if {
     input.action.name == "usage.read"
     not has_permission("platform.tenant.admin")
     not has_permission("platform.audit.read")
+    not has_permission("platform.insights.read")
     not operator_on_tenant
 }
 
-# The quality summary holds counts and no content: open to those who review answers
-# and those who audit — of the tenant itself.
+# The quality summary holds counts and no content: open to those who review answers,
+# those who audit and a use case's owner (`platform.insights.read`) — of the tenant itself.
 deny contains "permission.missing" if {
     input.action.name == "quality.read"
     not has_permission("platform.quality.review")
     not has_permission("platform.audit.read")
+    not has_permission("platform.insights.read")
 }
+
+# The approvals, cost and guards reports hold counts, rates and identifiers, never text: the owner and the
+# auditor. The approvals report's per-approver section (`by_approver`) is returned only to a holder of
+# `platform.audit.read`, by the service. The quality-evidence report is not here: it is `audit.read`.
+deny contains "permission.missing" if {
+    input.action.name == "reports.read"
+    not has_permission("platform.insights.read")
+    not has_permission("platform.audit.read")
+}
+
+# Finding a request is not reading it: those who may inspect a record, and auditors.
+deny contains "permission.missing" if {
+    input.action.name == "requests.search"
+    not has_permission("platform.requests.inspect")
+    not has_permission("platform.audit.read")
+}
+
+# Whoever submitted a release does not approve a baseline for one of its runs.
+# The resource's owner_id is that submitter; it is null for a run with no release.
+deny contains "baseline.self_approval" if {
+    input.action.name == "evaluations.approve_baseline"
+    input.resource.owner_id != null
+    input.resource.owner_id == input.subject.id
+}
+
+# `me.work` has no rule: what waits for the caller is counted by the service functions
+# that serve each list, each under its own permission. An authenticated subject is enough.
+# `quality.export`, `evaluations.read`, `models.read` and `evaluations.approve_baseline`
+# are in `platform_permission` above.
+
+# The transition `security_review -> approved` is refused, `baseline.self_approval`, for a reviewer who
+# approved through the interface a baseline the release must name (08 §9). That check is made by the
+# registry service with the lifecycle checks of 08 §9, not here: policy holds no list of baselines.
 
 deny contains "capability.disabled" if {
     input.action.name in governed_actions
@@ -1088,10 +1138,22 @@ tenant to systems of record and their data: the operator's act. Disabling a pack
 off (`control.tenant_capability_overrides`), suppressing a binding a pack seeded, tightening a setting:
 the tenant's, at once. A tenant can switch back on only what it switched off itself.
 
-**A recent sign-in.** An administrative write by a person — either plane — needs `auth_time` within
-`AEP_ADMIN_MAX_AUTH_AGE_S` (900 seconds), else `401 auth.step_up_required` with the same challenge an
+**A recent sign-in.** A call by a person needs `auth_time` within `AEP_ADMIN_MAX_AUTH_AGE_S` (900 seconds)
+when it is one of the following, else `401 auth.step_up_required` with the challenge of RFC 9470 — the one an
 approver gets (02 §13.3). A token with no `auth_time` is treated as too old. A stolen session that is an
 hour old administers nothing.
+
+| Call | Needs a recent sign-in |
+|---|---|
+| Any call under `/v1/admin` that is not a `GET`, either plane | Yes — except the four that record a reviewer's own judgement or ask a question: `POST …/quality/reviews/{id}/verdict`, `POST …/understanding/reviews/{id}/label`, `POST …/guard-findings/{id}/verdict`, `POST /v1/admin/access/explain` |
+| `POST /v1/registry/releases/{release_id}/transitions` | Yes |
+| `GET /v1/admin/requests/{request_id}/record?include=content` | Yes: reading what the model was shown |
+| Deciding an approval | Its own rule and its own setting, `approvals.decision_max_auth_age_seconds` (02 §13.3 rule 7) |
+
+The two exports (`GET /v1/admin/quality/export`, `GET /v1/admin/audit-events/export`) are not on the list: the
+same data can be paged through the lists, so a rule on the export alone would be for show; each export is one
+audit event. Machines are unaffected. The requirement is a declaration on the route, and one test walks every route and
+compares the declarations with this table, so a new endpoint cannot be added without a decision about it.
 
 **A ceiling on grants.** A binding's permission must be one of:
 
@@ -1346,6 +1408,14 @@ Operators administer tenants. They do not read them.
   Nothing irreversible rests on it alone: a purge needs two signed-in operators before the command will
   run, and before the database will let the purge role see a row.
   `aep subjects lock` and `aep subjects unlock` are break-glass for when the interface cannot be used.
+  The same rule holds for every decision a person makes: what a person decides is an endpoint under their
+  own sign-in, and what a machine does is a command. A decision a command could take with nobody's name
+  behind it therefore has an endpoint, and the command remains as a caller of the same service function:
+  approving an evaluation baseline (`aep eval approve-baseline` records `cli:<name>`; the endpoint records
+  `sub:<subject id>`), a reviewer's export (`aep quality export` is an operator's, for a named reviewer;
+  the reviewer's own is `GET /v1/admin/quality/export`, of the items the caller judged), and the cost,
+  approvals, guards and quality-evidence reports (the commands and `GET /v1/admin/reports/…` call one
+  function each).
 - A person uses those paths only under conditions the operator must have in place before go-live: a named
   account, never a shared one; a reason and a ticket; approval by a second person; a time limit; and a
   database audit log (`pgaudit` or the managed service's equivalent) shipped to where the people it records
@@ -1815,6 +1885,20 @@ and the data or the passages behind it. The same rules apply, and three more:
   reads is the request record (02 §5.11), assembled from rows that are already redacted and already expire.
 - **No identity.** The record carries the pseudonymous subject reference. A reviewer judges an answer, not a
   colleague.
+- **A reviewer judges before they are told what others concluded.** For a reviewer on an item, the list and
+  the item return no stratum and no reasons, and the record's signals read `{ "withheld": true }`, until that
+  reviewer's verdict on the item is final: the user's rating, the implicit signals, the deterministic checks
+  and the judges' results are all opinions about the answer. A verdict is final when 24 hours have passed
+  since it was first given, or the item has all the verdicts it needs, or the reviewer asks to see why the
+  item was chosen (`?reveal=true`, allowed only to a reviewer who has a verdict on it), which records
+  `revealed_at` and ends their change window. The response to the verdict call does not carry the three.
+  The figure and each judge's agreement with experts are computed from these verdicts; a reviewer told "the
+  judge failed this" or "the user disliked this" is no longer an independent measurement (deep dive 09
+  §3.8). A second reviewer still never receives the first's verdict (scenario S82); the list's order does
+  not show the stratum, and items the system dismissed are not listed to reviewers. What cannot be withheld
+  is said: the record shows what happened to the request — statements a guard removed, a write an approver
+  rejected — and a person who holds both `platform.quality.review` and `platform.requests.inspect` can read
+  the signals in the inspector's record. The two permissions should not be bound to the same people.
 - **Never more than the reviewer could have been told — except by a grant that says so.** An answer
   reflects what its asker was allowed to see. For documents the platform knows exactly who may read what:
   a reviewer is offered an item only when policy allows them to read every document the answer cites or
@@ -1836,7 +1920,9 @@ and the data or the passages behind it. The same rules apply, and three more:
   own note is redacted before it is stored and kept 180 days.
 - **Export is a deliberate act, in a reviewer's name**: `aep quality export` writes files for a pack
   repository, only from items the named reviewer is eligible for, and leaves the audit event
-  `quality.exported` in the tenant's trail. The person committing the files removes anything that
+  `quality.exported` in the tenant's trail. A reviewer's own export is `GET /v1/admin/quality/export`, for
+  the items the caller has given a verdict on and is still eligible for by the same four tests (other
+  reviewers' items are the operator's command's), with the caller as actor and reviewer in the event. The person committing the files removes anything that
   identifies an individual.
 - **Erasure reaches it.** A subject erasure (03 §13) removes the text of that person's requests, expires
   their open review items and clears what reviewers wrote about them.
@@ -1898,6 +1984,103 @@ Not covered in the first release: a query-time check against the source for revo
 the next synchronisation; **deny** entries (an ACL here is a list of readers — a pipeline delivering from a
 system with explicit denials must resolve them, conservatively, before pushing); permissions narrower than a
 document; and detection of personal data in documents at ingestion beyond the secret patterns of §7.3.
+
+### 9.9 The console
+
+The console (deep dive 09, ADR-026) is the platform's own web application for the people around the
+assistant. It is a channel over the public interface (02 §5.10): every page is a view of `/v1` endpoints called
+with the signed-in person's own token, and it can do nothing a person could not do by calling the interface
+themselves. Its server, the package `aep_console` in `console/server`, is a backend for the front end
+(RFC 10017): it holds the tokens, and the browser holds a cookie.
+
+**What it may hold, and what it may not.**
+
+| It holds | It never holds |
+|---|---|
+| Its OIDC client secret (`aep-console`, §2.1) | A database credential |
+| Its session key (`AEP_CONSOLE_SESSION_KEY`, 32 random bytes) | A service credential of any kind |
+| A connection to its own Valkey instance (`AEP_CONSOLE_VALKEY_URL`), not the platform's; key prefix `console:` | An import of `aep`: `aep_console` does not depend on the platform's code |
+
+**Sessions and cookies.** A session id is 32 random bytes, sent only in a cookie. Valkey holds the session
+under the hash of the id, with the access, refresh and ID tokens encrypted (AES-256-GCM) under the session
+key. No route returns an access or a refresh token and none is written into a page. The ID token — which
+names the person and the session to the identity provider, and which the platform's interface does not
+accept — leaves the server once, at sign-out, as the hint the standard's logout request carries.
+
+| Cookie | Attributes | Holds |
+|---|---|---|
+| `__Host-aep_console` | `Path=/; Secure; HttpOnly; SameSite=Strict` | The session id |
+| `__Host-aep_console_login` | `Path=/; Secure; HttpOnly; SameSite=Lax; Max-Age=600` | A value whose hash the sign-in transaction stores, for the 600 seconds a sign-in may take |
+
+With an `http://` public URL in `dev` and `test` the names are `aep_console` and `aep_console_login` and `Secure`
+is dropped; in any other environment the server refuses to start with an `http://` public URL. A session ends
+after `AEP_CONSOLE_SESSION_IDLE_S` of a person's inactivity (default 1800) and `AEP_CONSOLE_SESSION_MAX_S` after sign-in
+whatever its use (default 28800). A request extends the idle time unless it carries `X-AEP-Background: 1`, which the web application sets on every call a timer makes (the *My work* refresh, any other polling) and never on a call a person's action causes; `GET /auth/session` never extends it. A page left open and untouched is signed out at the idle limit. The header is no security boundary: the limit protects an unattended browser, not against a script. An access token within 30 seconds of expiry is refreshed under a lock per
+session; a refusal to refresh ends the session.
+
+**Checks on every request that is not `GET`, `HEAD` or `OPTIONS`.** A session; the header `X-AEP-CSRF` equal to
+the session's value, compared in constant time; and an `Origin` equal to the console's own (a missing `Origin` is
+refused). A failure is `403` and nothing is forwarded (scenario S86). No `GET` route changes state. Only paths
+under `/v1/` are forwarded, with the person's access token and a short list of headers (among them `Accept-Language` and `Last-Event-ID`); the browser's `Cookie`
+and every other header are dropped. The raw path is forwarded without decoding; a path containing `%2f`, `%5c`, `%3f`, `%23` or `%00` (any case), a backslash or a `..` segment is refused with `400`. The platform's `X-Request-Id` is returned to the browser.
+
+**Response headers.** Every response carries a content security policy with no `'unsafe-inline'`, no
+`'unsafe-eval'` and no host other than the console's own: `default-src 'none'`, `script-src 'self'`,
+`style-src 'self'`, `img-src 'self' data:`, `font-src 'self'`, `connect-src 'self'`, `frame-ancestors 'none'`,
+`base-uri 'none'`, `form-action 'self'`, `object-src 'none'`, `require-trusted-types-for 'script'` and a
+`report-uri` to the console's own counter. With it: `X-Content-Type-Options: nosniff`,
+`X-Frame-Options: DENY`, `Referrer-Policy: same-origin` (under `no-referrer` a browser sends `Origin: null` on a same-origin `POST` and the check above would refuse every change), `Cross-Origin-Opener-Policy: same-origin`,
+`Cross-Origin-Resource-Policy: same-origin`, a `Permissions-Policy` that turns off camera, microphone and
+geolocation, `Strict-Transport-Security` (one year, subdomains included) under an `https://` public URL, and
+`Cache-Control: no-store` on `/api/`, `/auth/` and `/console/`. A component that needs a looser policy is
+replaced, not accommodated. A report of a violation is counted by directive and by whether it came with a session (`aep_console_csp_violations_total`)
+and a report from a signed-in session raises a ticket to the security receiver (06 §8): the policy is strict enough that a violation is a defect
+or an attack. `/csp-report` takes a report from anyone, since a browser sends one before sign-in too, and counts it by whether it came with a session: with one, at most 10 a minute per session, under `session="yes"`; without one, under `session="no"`, which raises nothing — so nobody outside can raise a ticket by posting reports. `/metrics` and `/healthz` are served on a second port (`AEP_CONSOLE_INTERNAL_PORT`, default 9100) that is not published.
+
+**The renderer.** Text the platform did not write passes through one renderer (`console/web/src/render/`),
+which implements the rules of 02 §5.10 once for every page:
+
+- `Markdown` renders the three fields that may hold formatting (`output.text`, a part's `text`,
+  `output.interpretation`) without raw HTML, images or autolinking of bare URLs. A link shows its text, then
+  its host in brackets, opens only on a click, in a new context, with `rel="noopener noreferrer"`; a link whose
+  scheme is not `https:` or `http:` is text.
+- `PlainText` renders everything else as text nodes: a table cell, a citation, an evidence value, an
+  argument, a comment, a document title, every field of a confirmation, an approval or a proposal.
+- No component uses `dangerouslySetInnerHTML`, `innerHTML`, `eval` or `new Function`; a lint rule and a test
+  that searches the source enforce it. No image, frame, font or stylesheet is requested from another host.
+- `csvDownload` neutralises a cell that starts with `=`, `+`, `-`, `@`, a tab or a carriage return.
+- Where the platform removed content, the page says "Some content was removed from this answer."; untrusted
+  evidence is labelled "from untrusted content", a tainted proposal "based on untrusted content", and an
+  approval lists its taint sources.
+
+**Other consoles are linked, never framed.** `deploy/console/links.yaml` lists the tools an organisation
+links to (the trace store, the workflow engine, the model gateway, the identity provider's administration
+console, a use case's own application), each with the permission that makes the link visible, and
+`GET /console/config` returns only the links the caller may see. A placeholder in a link's `url` may appear only in its path, query or fragment, never in the scheme or host, and a value substituted into a path segment that is `.` or `..` is refused. A link opens in a new context and the other
+tool signs the person in itself. The console never frames one, and refuses to be framed
+(`frame-ancestors 'none'`): a tool the platform does not control would otherwise sit inside a page that holds
+a session. Which links a deployment shows is its own decision. Where several tenants share a deployment, the
+trace store holds everyone's traces and its link belongs to the operator alone.
+
+**If the console's server is taken over.** An attacker who runs code in the server gains the sessions of the
+people signed in, for as long as those sessions last, and nothing the platform would not have given those
+people: the server holds no database credential and no service credential, so there is no database to open
+and no machine identity to use, and every call it can make is a call a signed-in person could make, under
+that person's permissions, policy, approvals and audit. Its Valkey instance is its own, and its network policy reaches only that instance, the API and the identity provider, so it cannot read or poison the platform's caches and rate-limit counters. What limits it:
+
+| Limit | Effect |
+|---|---|
+| Idle and absolute session limits | A stolen session ends within 30 minutes of its last use and 8 hours of sign-in, by default |
+| Back-channel logout | The identity provider's logout call deletes every session of that identity-provider session; a logout token's `jti` is remembered for 10 minutes and a repeat is ignored |
+| The recent sign-in rule (§4.7) | Administration, release transitions and content reads need a sign-in no older than 15 minutes, which a stolen session cannot renew: `/auth/step-up` ends the session when the new sign-in is a different person |
+| The lock | A locked subject is refused within 30 seconds (§3.7), whatever session it holds |
+
+**If a script runs in a page.** It can act while the page is open, with that person's session: the cookie is
+`HttpOnly` and the tokens are not in the browser, so it cannot take a token away and cannot act after the
+page is closed. Injection is made hard by three things together: the renderer, which produces no markup from
+text the platform did not write; the policy, which allows no inline script, no `eval` and no other host, so
+a script could not be loaded or its result sent elsewhere; and Trusted Types, which refuse a string given to
+a function that would turn it into script. Scenario S87 tests the renderer, and S86 the checks on a changing request.
 
 ---
 
@@ -1970,7 +2153,7 @@ own assessment before its pack is activated — that review is the `security_rev
 
 ## 12. Security test scenarios
 
-Each is an automated test under `aep/tests/security/`. The specification's T-numbers are noted where they apply.
+Each is an automated test under `aep/tests/security/`. The specification's T-numbers are noted where they apply. S86 and S87 are about the console and run in its own test suites (`console/`).
 
 | ID | Scenario | Expected |
 |---|---|---|
@@ -2059,3 +2242,8 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S83 | A request record is read with `?include=content`: without `platform.requests.inspect`; by a holder, in a tenant at `metadata_only`; by a holder after `captured_content_days`; by an operator, for a request of another tenant | `403`; the record with no `content`; `content` entries `expired`; `404` — an operator has no path to it through the API, with or without a support access open. Each read that was allowed is one `request.record_read` audit event |
 | S84 | A request runs for a tenant at `content_capture: reference` with sentinel text in the message, in a retrieved passage and in a tool result | The sentinel is in no span attribute, log line or metric label; the `chat` span carries only `aep.content.ref`; the stored object is under the tenant's prefix and holds the redacted exchange; the retention sweep deletes it and nulls the reference |
 | S85 | A judge with no valid measurement for the model its profile is pinned to runs on live traffic and in a suite gate; a validated judge's profile is then re-pinned | Its `fail` adds nothing to the review queue; its gate is reported and does not count; its results are stored with `validated = false`; after the re-pin the second judge is in the same state until `aep eval judge` has passed again |
+| S86 | A request to the console's server that changes something arrives with a valid session cookie and no `X-AEP-CSRF` header, or with an `Origin` that is not the console's | `403`; nothing is forwarded to the platform |
+| S87 | A page of the console renders an answer whose text holds an image link and a raw HTML tag pointing at another host | No request leaves the browser for that host; the text shows the tag as text; the content security policy reports nothing because nothing was attempted |
+| S88 | A reviewer lists the queue and opens an item they have not judged | `stratum`, `reasons` and `signals` are withheld; after their verdict they are still withheld; `?reveal=true` returns them and a replacement of the verdict is then `409` |
+| S89 | A holder of `platform.insights.read` and nothing else calls the quality summary, the cost report, the quality-evidence report, the review queue and a request's record | The first two answer; the last three are `403` |
+| S90 | The person who submitted a release calls `POST /v1/admin/evaluations/runs/{run_id}/baseline` for a run of that release | `403 policy.denied`, `baseline.self_approval`; nothing is written |

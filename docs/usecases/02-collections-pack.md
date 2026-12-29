@@ -27,6 +27,7 @@ Platform references: [01-architecture](../platform/01-architecture.md),
 | Collections analyst | `alice` | `collections_analyst` (and, in the development realm, `data_steward` so she can request an ingest) | All teams' aggregates; no customer or agent names |
 | Team lead and data steward | `bob` | `collections_team_lead`, `data_steward`, `approver` | Rows of team `late_stage` only, unmasked; approves ingests |
 | Collections manager | `erin` | `collections_manager` | Everything; the restricted policy documents |
+| Use case owner (head of collections) | `olga` | `employee`, `usecase_owner` (`platform.insights.read`) | The console's Quality page: the figures, never an answer, a request or a document |
 | Other tenant | `dave` | — | Nothing — the pack is not enabled for `globex` |
 
 Roles reach these users through groups of the organization `acme`, and `team` is the caller's group under
@@ -69,7 +70,8 @@ the API changes.
 
 ```mermaid
 flowchart LR
-    U[Portal] -->|/v1/requests| AEP[AEP]
+    U[Portal] -->|/v1/requests: ingest| AEP[AEP]
+    K[Console] -->|/v1| AEP
     U -->|/api/metrics, /api/ingest/stage| CAPI[Collections API]
     subgraph PACK[collections_pack]
       AG[analyst agent]
@@ -153,7 +155,7 @@ and which follow-up chains recur; a chain that recurs is answered by widening a 
 workflow, in that order of preference.
 
 `collections.data.ingest` has no natural-language intent on purpose. It is invoked with
-`invoke: { capability_id, arguments }` from the portal's Ingest page after a file is staged — a button, not a
+`invoke: { capability_id, arguments }` from the portal's Ingest page (channel `portal`) after a file is staged — a button, not a
 sentence, starts a write. Its origin is therefore `invoke`, and the data steward is not asked to confirm what
 they have just chosen on a page that showed them the file, the table and the row count
 ([deep dive 05 §3.4](../deep-dives/05-governed-actions.md)); the approval by a second steward is the control.
@@ -235,6 +237,13 @@ addition, when the answer drew on a tool they hold the pack's `reviewPermission`
 The eligibility tests are made on the whole request (02 §5.11): a compound request with a metrics part and a
 policy part used a tool, so even its policy item needs `collections.quality.review`; a policy question asked
 alone does not.
+
+Three things follow for what a reviewer sees of this use case. Only the three capabilities with an objective are
+sampled. A load (`collections.data.ingest`) appears for review only when it has been flagged. Whether a reviewer
+is offered a metric answer depends on `collections.quality.review`, not on `platform.quality.review` alone. And
+the reviewer is not shown why an item was chosen — its stratum and reasons, or what the user and the judges
+concluded — until their verdict on it is final (after 24 hours, when the item has all the verdicts it needs, or when
+they ask to see it, which ends their chance to change the verdict; 02 §5.11).
 
 The policy capability uses `verify: quotes_and_judge` (§7.1): the platform's judge removes statements from policy
 answers, so the pack declares an evaluator that measures that judge on its own documents (rule K17; 08 §8.7).
@@ -829,7 +838,7 @@ sequenceDiagram
     A-->>P: 202 + status URL
     A->>C: describe staged file
     Note over A: approval required — payload = {table, staged_file_id, checksum, row_count}
-    AP->>A: approve with payload hash
+    AP->>A: approve with payload hash (in the console)
     A->>C: POST /api/ingest/runs (Idempotency-Key)
     C->>F: trigger file_ingest DAG
     loop every 10 s, up to 15 min
@@ -894,7 +903,7 @@ Points that matter:
   the point of showing them; like every evidence value they are rendered as plain text.
 - **The other stewards are told.** `acme`'s `notifications.webhook_url` points at the bridge that posts to the
   data team's channel; the message carries the title "Ingest a staged file", who asked and a link to the
-  portal's Approvals page, and nothing of the file. Without an endpoint configured the Approvals page is the
+  console's Approvals page, and nothing of the file. Without an endpoint configured the console's Approvals page is the
   only place a pending load appears, which the go-live checklist treats as a gap.
 - **The collections API re-verifies the checksum** before triggering Airflow. The platform's check and the
   system of record's check are independent.
@@ -959,21 +968,40 @@ import anything from `aep`.
 
 ---
 
-## 11. Changes to the portal (`web/`)
+## 11. The portal (`web/`) and the console
 
-| Area | Change |
+The collections portal keeps what only this use case has. Everything the platform gives a person around the
+assistant — asking, confirming, approving, reviewing, reading the quality figure — is the platform's own
+console (`console/`, [M11](../implementation/M11-console.md); [deep dive 09](../deep-dives/09-one-console.md)),
+at `http://localhost:3100` in development. The use case adds no page to the console: its capabilities appear
+there from their manifests. The portal links to the console, and the console links back to the portal
+(`deploy/console/links.yaml`, entry `collections-portal`).
+
+What the portal keeps (WP-9.6):
+
+| Area | What it is |
 |---|---|
 | Sign-in | `react-oidc-context` (on `oidc-client-ts`): authorization-code flow with PKCE against Keycloak; client `aep-portal`; scope `openid profile organization aep`. Tokens are held in memory, not `localStorage`. Silent renew with the refresh token. |
 | API client | `Authorization: Bearer` on every call; a `401` triggers one silent renew and one retry. |
-| Assistant page | Replaces "Ask AI". `POST /v1/requests`, then the SSE stream for progress. Renders: answer text; artifact tables; for a policy or catalogue answer, the numbered markers in the text linked to a sources list that shows, per citation, the document title, section, page where known, "updated" date, an "Approved answer" badge for that kind, and the **quoted sentence** the claim rests on (never a generic excerpt); the line "Searched for: …" when the question was rewritten; a visible note when the answer is partial; clarification options as buttons; an approval-pending notice; for a metric answer, directly under the text and never collapsed: the line stating what was run (`output.interpretation`), a "Verified by … on …" mark when the artifact carries `verified`, and the data's last refresh time; suggested questions as buttons when the assistant could not answer; thumbs up and down (`PUT /v1/requests/{id}/feedback`); and a collapsible "how this was answered" panel showing intent, capability, execution mode and the executed query. Conversation id kept per session, so follow-ups work. |
-| Approvals page | Pending approvals assigned to the user (`scope=assigned`) and the user's own requests (`scope=mine`): summary, consequences, the exact payload, the evidence (untrusted values shown as marked plain text), whether the action can be undone, why approval was demanded and the taint sources if any. Approve — after ticking every acknowledgement — or reject with a reason. Sends back the `payload_hash` it displayed. On `401 auth.step_up_required` it signs the user in again with the `max_age` from the challenge and repeats the decision. |
-| Confirmation and proposals | In the assistant, a request in `waiting_confirmation` renders its `confirmation` as a card — summary, consequences, payload, "cannot be undone" where true, who approves next — with Confirm and Cancel buttons that post the displayed `payload_hash`; a typed "confirm" or "cancel" works too. `output.proposed_actions` render as buttons under an answer, labelled with the platform-rendered summary; pressing one posts `invoke: { proposal_id }`. Neither appears in this release's collections flows; both are built so the next slice (§14) needs no portal change. |
-| Rendering | The rules of 02 §5.10, for every page that shows a result: answer text through a Markdown renderer with raw HTML and images off; table cells, citation quotes, evidence and proposal fields as plain text; no link preview; the CSV download of an artifact neutralises formula cells. Where the platform removed something the text shows `[link removed]` or `[removed]` and the answer carries a small "some content was removed" note from the `content_removed` warning |
-| Guard findings | For holders of `platform.guards.review` (the `auditor` role): a table from `GET /v1/admin/guard-findings` — when, stage, what was found, where it came from, what was done — with "correct" and "false alarm" buttons that post a verdict. For `data_steward`: the documents of each source that screening has kept out, with Release and Quarantine actions that require a reason |
-| Review page | For holders of `platform.quality.review` (which items a holder is offered follows §3.1: metric answers need `collections.quality.review` too): the queue from `GET /v1/admin/quality/reviews` — capability, stratum (`random` or `flagged`), the reasons it was flagged, age, the caller's own verdict if given; ids and labels only, no text, so a reviewer cannot skim: opening an item is what marks it read. An item opens the request record (`GET /v1/admin/quality/reviews/{review_id}`): the question and the conversation (the asker's own earlier turns; an earlier answer the reviewer could not have been given reads "withheld"), the answer with its citations or its table and the line of what ran, the evidence the answer rested on (passages, statements removed, the typed query, up to 200 rows), the user's rating — and no subject id and no free-text comment. Three buttons: Pass, Fail — choose one failure mode from the list the item came with (§3.1) or `other` with a note — and Unsure; an optional text field for what the right answer would have been; a button to set the item aside when it cannot be judged. The page never sends the version of the failure-mode list; the server records it. `my_verdict` carries `decided_at`: the page shows when the 24-hour window for changing the verdict ends, and that an item needing two verdicts that has both is locked. An item the person is not eligible for is not in the list. The page shows the week's `QualityWeek` from `GET /v1/admin/quality/summary` — `sampled`, `reviewed`, `no_eligible_reviewer`, `passed`, `failed`, `figure` with its interval and never a bare percentage — and says so when `complete` is false. The failure-mode list in the form is the one returned with the item Rendering as for every page that shows a result (above) |
-| Ingest page | Stage through the collections API, then start the workflow through the platform; show workflow status from `GET /v1/workflows/{id}`; link to the approval. |
-| Header | Signed-in user, organization, sign-out. Pages are hidden when the user lacks the role (the server still enforces). |
-| Configuration | `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID`; nginx and Vite proxy `/v1` to `aep-api`. With no authority configured the portal runs in the old anonymous mode against an API in `AUTH_MODE=disabled`. |
+| Ingest page | Stage through the collections API, then start the workflow through the platform (`POST /v1/requests` with `invoke` and `"channel": "portal"`); show workflow status from `GET /v1/workflows/{id}`; when the workflow waits for approval, link to the console's `/approvals/{approval_id}`, the id read from the `RequestResult` of the page's own request. The approver decides there, and this page then shows the workflow complete. |
+| Header | Signed-in user, organization name, sign-out, and the link "Ask the assistant" to the console's `/ask` (the old assistant menu entry). Pages are hidden when the user lacks the role (the server still enforces). |
+| Its existing data pages | Runs, the dashboard, the catalogue and lineage keep calling the collections API as they do (§2). The Runs page's token panel for chat is removed with the old chat by WP-9.7 (§13). |
+| Configuration | `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID` and `VITE_CONSOLE_URL` (the console's address); nginx and Vite proxy `/v1` to `aep-api`. With no authority configured the portal runs in the old anonymous mode against an API in `AUTH_MODE=disabled`. |
+
+What the people of this use case do in the console, and where each page is specified (the pages hold the rules of
+02 §5.10 — what a result may show and how — once, for every use case):
+
+| Who | Console page | What they do there | Specified in |
+|---|---|---|---|
+| Everyone | Ask (`/ask`) | Ask a question; read the answer with its citations, or its table and the line of what ran; rate it; confirm or cancel an action; press a proposed action | WP-11.4 |
+| Approvers (`bob`, the data stewards) and requesters | Approvals (`/approvals`, `/approvals/{approval_id}`) | Read the exact payload and evidence of a load, tick the acknowledgements, approve or reject with the displayed hash | WP-11.4; 02 §13 |
+| Experts who hold `platform.quality.review` | Review — Answers (`/review/answers`) | Judge sampled answers pass, fail or unsure. Which items a holder is offered follows §3.1: metric answers need `collections.quality.review` too. They are shown neither why an item was drawn nor what the user or the judges concluded until their verdict is final (24 hours, the verdicts the item needs, or their own request, "Show why this was in my queue", after which the verdict cannot be changed); the record still shows what happened to the request (02 §5.11) | WP-11.5; 02 §5.11 |
+| The policy owner and the data owner (`platform.knowledge.review`) | Review — Documents (`/review/documents`) | See the documents screening has kept out of the policy and catalogue sources, and release or quarantine each with a reason | WP-11.5; 02 §5.10–§5.11 |
+| Holders of `platform.guards.review` (the `auditor` role) | Review — Findings (`/review/findings`) | Mark a finding correct or a false alarm, with the document and the place named | WP-11.5 |
+| The use case's owner | Quality (`/quality`) | Read each capability's four-week figure with its interval against the objective, failures by mode, and the cost, approvals and guards reports (not the evidence report, which is the auditor's) | WP-11.6; 02 §5.11 |
+
+The work packages: WP-9.6 builds the portal's part and needs WP-11.4 and WP-11.5; WP-11.1 and WP-11.2 give the
+console its interface and decisions, WP-11.3 its server and shell, WP-11.6 the Quality page.
 
 ---
 
@@ -1018,15 +1046,16 @@ only place SQL appears, and it is written by a human.
 
 A strangler migration in three steps, each independently shippable.
 
-1. **Side by side.** The platform and the pack are live; the portal's assistant page uses them; `/api/chat`
-   still exists and returns a `Deprecation` header. Run `collections.semantic_query` and the old `make eval`
-   on the same questions and compare accuracy and latency.
+1. **Side by side.** The platform and the pack are live; the console's Ask page uses them; the portal has no
+   chat page, and `/api/chat` remains an endpoint that returns a `Deprecation` header until the parity gate. The
+   evaluation suites run the comparison, not people in two pages: run `collections.semantic_query` and the old
+   `make eval` on the same questions and compare accuracy and latency.
 2. **Parity gate.** Proceed only when the semantic-query suite meets its gate on the live profile and the
    access suite is at 1.0. Record the comparison in the milestone report.
 3. **Removal.** Delete `routers/chat.py`, `nl2sql.py`, `sql_guard.py`, `schema_context.py`, `llm.py`,
    `tracing.py`, `rate_limit.py`'s chat usage, the `openai`, `sqlglot` dependencies and the old eval harness
-   from `api/`; drop `platform_ops.llm_calls` after exporting it. The Runs page's token panel now reads
-   per-request `usage` (`GET /v1/requests/{request_id}`, 02 §5.3) through the platform.
+   from `api/`; drop `platform_ops.llm_calls` after exporting it. The Runs page's token panel that read
+   per-request usage for chat goes with the old chat; cost is read on the console's `/quality/cost`.
 
 The result-set comparison code moves to `aep.evaluation.compare` in step 1 rather than being deleted — it is
 the core of the `semantic_query` suite type.

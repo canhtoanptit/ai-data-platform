@@ -1,6 +1,6 @@
 # ADR-025 — Quality is judged by the use case's expert, inside the platform; judges are measured before they are believed
 
-**Status:** Accepted · 2026-12-25 · amends [ADR-013](./ADR-013-observability.md)
+**Status:** Accepted · 2026-12-25 · amends [ADR-013](./ADR-013-observability.md) · amended by [ADR-026](./ADR-026-one-console.md): what a reviewer is shown until their verdict is final (after 24 hours, with all the verdicts the item needs, or when they ask to see it), the reviewer's own export of the items they judged, and baseline approval by two signed-in people
 
 Review behind it: [deep dive 08](../deep-dives/08-evaluation-and-observability.md).
 
@@ -123,7 +123,7 @@ model profile under the classification rule that already governs every call.
 
 - Volume makes a weekly expert sample too small a share: let a validated judge's corrected rate carry the
   objective.
-- A single console for owners and operators is designed.
+- A single console for owners and operators is designed. Done: [ADR-026](./ADR-026-one-console.md).
 - Two versions of a prompt or profile need to serve at once.
 - The GenAI conventions reach stable status.
 - A store's open-source edition gains tenant separation, retention and read audit — then review there

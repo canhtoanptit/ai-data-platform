@@ -159,7 +159,7 @@ class RequestContext(BaseModel):
     tenant_id: str
     principal: Principal
     conversation_id: str | None = None
-    channel: Literal["portal", "api", "teams", "slack", "mcp", "a2a", "eval"] = "api"
+    channel: Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"] = "api"
     locale: str = "en"                    # BCP 47
     timezone: str = "UTC"                 # IANA name
     received_at: datetime
@@ -258,7 +258,7 @@ declaration has no effect without it (§20.7). `review_enabled` lets holders of
 or tainted action (§13.3; 300–86400). `approvals.reminder_after_fraction` is the share of an approval's lifetime
 after which its approvers are reminded once (0.1–0.9). `notifications` configures the built-in notifier
 (§13.6): the endpoint that receives a signed message when a person is needed, the secret that signs it, the
-base of the link it carries, and whether the rendered action summary is included. With no `webhook_url`
+base of the link it carries (the console's public address), and whether the rendered action summary is included. With no `webhook_url`
 nothing is sent and approvers learn of a request only from their inbox (`GET /v1/approvals?scope=assigned`).
 
 `content_capture` is `metadata_only` (default), `reference` or `full`, in that order, and never above the
@@ -533,6 +533,7 @@ wait — whether their caller was answered `202` or simply left; the next reques
   "status": "completed",
   "routing": {
     "intent": "weather.current_conditions",
+    "intent_title": "Current weather conditions",
     "intent_confidence": 0.95,
     "entities": { "location": { "value": "hanoi", "raw": "Hanoi", "type": "sample.location" },
                   "date_expression": { "value": "2026-12-06", "raw": "today", "type": "platform.date_expression" } },
@@ -624,7 +625,8 @@ step may or may not have changed the system of record — §11.7; the text tells
 not trace (§20.4, §20.5); the text says where with `[link removed]` or `[removed]`.
 
 `routing.entities` values carry `value`, `raw`, `type` and, for entities resolved from a system of record,
-`label` (the human-readable name). A channel should show the user how the request was understood — the intent's
+`label` (the human-readable name). `routing.intent_title` is the title of the intent's manifest, null when no
+intent was matched. A channel should show the user how the request was understood — the intent's
 title and the entity labels — and, when present, `output.interpretation`, next to the answer and not behind a
 click.
 
@@ -676,7 +678,7 @@ the event shape.
 
 | Method and path | Purpose |
 |---|---|
-| `GET /v1/approvals?status=pending&scope=mine\|assigned` | `mine`: requested by the caller, in any status asked for (`status=awaiting_confirmation` lists what the caller has still to confirm). `assigned`: `pending` records the caller is an eligible approver of and did not request. |
+| `GET /v1/approvals?status=pending&scope=mine\|assigned` | `mine`: requested by the caller, in any status asked for (`status=awaiting_confirmation` lists what the caller has still to confirm). `assigned`: `pending` records the caller is an eligible approver of and did not request. Each item: `{ "approval_id", "status", "capability_id", "title", "action_summary", "requested_by", "route", "step_up", "created_at", "expires_at", "request_id" }` — the record of §13.2 without its payload, evidence, consequences, acknowledgements and decisions; cursor. Listing is not reading: only `GET /v1/approvals/{approval_id}` records a first view |
 | `GET /v1/approvals/{approval_id}` | The structured record (§13.2). The first read by an eligible approver is recorded (§13.5). |
 | `POST /v1/approvals/{approval_id}/confirmation` | The requester confirms or cancels their own action (§13.4) |
 | `POST /v1/approvals/{approval_id}/decision` | An approver approves or rejects (§13.3) |
@@ -708,8 +710,51 @@ not visible to them yet.
 
 ### 5.8 The caller and their preferences
 
-`GET /v1/me` returns the caller as the platform sees them — `{ "subject_id", "tenant_id", "username", "roles",
-"permissions" }` — so a channel can show or hide features. It is a convenience; the server enforces regardless.
+`GET /v1/me` returns the caller as the platform sees them, so a channel can show or hide features and ask for
+a fresh sign-in before a form instead of after it:
+
+```json
+{ "subject_id": "8f1c…", "tenant_id": "acme", "username": "alice", "roles": ["…"], "permissions": ["…"],
+  "tenant": { "tenant_id": "acme", "display_name": "Acme Finance" },
+  "plane": "tenant",
+  "auth_time": 1798190000,
+  "recent_sign_in": { "admin_max_age_seconds": 900, "approval_max_age_seconds": 900 },
+  "features": { "quality_review": true, "guards_review": false, "understanding_review": false } }
+```
+
+`plane` is `operator` when the caller's effective permissions (§12.2) include an operator's — which they can only
+when the subject's tenant is `AEP_OPERATOR_TENANT` (§19) — else `tenant`. In the development stack, where one
+tenant is both, a person without an operator permission is therefore on the tenant plane. `auth_time` is
+the token's, `null` when it has none. `recent_sign_in` gives `AEP_ADMIN_MAX_AUTH_AGE_S` and the tenant's
+`approvals.decision_max_auth_age_seconds`. `features` gives the tenant's `quality.review_enabled`,
+`guards.review_enabled` and `understanding.review_enabled`. It is a convenience; the server enforces regardless.
+
+`GET /v1/me/work` returns what waits for the caller, in one call (policy action `me.work`; any signed-in
+person):
+
+```json
+{ "as_of": "2027-01-12T08:00:00Z",
+  "queues": [ { "queue": "approvals", "count": 2, "capped": false, "oldest_at": "2027-01-11T15:02:11Z" },
+              { "queue": "answer_reviews", "count": 14, "capped": false, "oldest_at": "2027-01-05T00:10:00Z" } ] }
+```
+
+| `queue` | Counts | Present when the caller |
+|---|---|---|
+| `confirmations` | The caller's own requests in `waiting_confirmation` | is any person |
+| `approvals` | Pending records the caller may decide — what `GET /v1/approvals?scope=assigned&status=pending` lists | holds `platform.approvals.decide` |
+| `changes` | Held changes the caller could confirm: pending, not requested by the caller, needing a permission the caller holds (§21.3). For an operator holding `platform.tenants.manage`, also the changes of every tenant that wait for an operator (`?scope=operator`, §21.3) | holds `platform.tenant.admin` or `platform.access.admin`, or is an operator with `platform.tenants.manage` |
+| `answer_reviews` | Open review items the caller is eligible for (the four tests of §5.11) and has not judged | holds `platform.quality.review` and the tenant has `quality.review_enabled` |
+| `question_reviews` | Understanding reviews with status `open` | holds `platform.understanding.review` and the tenant has `understanding.review_enabled` |
+| `documents_held` | Documents of the tenant that screening keeps out and nobody has decided on: status `quarantined` with reason `hidden_text` and no `screening_decision`, or holding a chunk marked `suspected_injection` that is not released | holds `platform.knowledge.review` |
+| `unknown_outcomes` | Tool executions whose outcome is `unknown` | holds `platform.tenant.admin` |
+| `releases_to_review` | Releases in `security_review` that the caller did not submit | is an operator with `platform.registry.review` |
+| `releases_to_activate` | Releases in `approved` | is an operator with `platform.registry.activate` |
+
+Each queue is counted by the service function that serves its list, with the same filters, so the count can
+show nothing the list would not. A queue the caller cannot use is absent; one they can use and that is empty
+has `count` 0 and `oldest_at` null. `count` stops at 200 and `capped` is then true; a count may be up to 60 seconds old. Guard findings are not a
+queue: they are a log that is sampled, not emptied. Reading the answer does not open, read or mark anything:
+the first-read marks of approvals and review items are untouched.
 
 `GET /v1/me/preferences`, `PUT /v1/me/preferences/{key}` (body `{ "value": <json> }`),
 `DELETE /v1/me/preferences/{key}`, `DELETE /v1/me/preferences`. Allowed keys are a fixed list in
@@ -732,7 +777,8 @@ comment. Stored in `runtime.request_feedback` (03 §11).
 ### 5.10 What a channel may do with a result
 
 The platform removes what must not be rendered (§20.4). A channel must not put it back. These rules bind every
-channel — the portal, a chat bridge, an export — and are part of the API contract:
+channel — the console, a chat bridge, an export — and are part of the API contract. The platform's own
+console implements them once, in one renderer that every page uses (04 §9):
 
 1. `output.text`, each part's `text` and `output.interpretation` are CommonMark. Render them with raw HTML
    switched off. Everything else in a result — `data`, the cells of an artifact, a citation's title and quote,
@@ -759,7 +805,8 @@ returned as `{ "expired": true }`.
 ```python
 class RequestRecord(BaseModel):
     request: RecordHeader            # request_id, created_at, channel, locale, origin, status, execution_mode,
-                                     # capability_id, capability_version, subject_ref — never a subject id
+                                     # capability_id, capability_version, trace_id, workflow_id (null when the
+                                     # request ran no workflow), subject_ref — never a subject id
     input: RecordInput               # text (requests.input_text, already redacted); history: the turns that
                                      # were in the context window, as [{ "role", "text" }]
     understanding: dict              # intent, confidence, classifier path, entities as resolved, clarifications
@@ -787,6 +834,23 @@ tenants (04 §4.3); the support procedure of 04 §5.3 is the only way, and it is
 trail. A passage's text is in the record only when the reader may read its document; otherwise the entry
 carries the document id alone, and the captured exchange is the only place its text can be read.
 
+**Finding a request.** `GET /v1/admin/requests` (§6; policy action `requests.search`; `platform.requests.inspect`
+or `platform.audit.read`) lists requests of the caller's own tenant — an operator has no path to it. `from` and
+`to` are required and at most 31 days apart; `capability`, `status`, `conversation_id` and `feedback=up|down`
+narrow it; `subject_id` is allowed only with `platform.audit.read` (`403 policy.denied` otherwise); newest
+first, `cursor`, `limit` at most 100. Each item:
+
+```json
+{ "request_id": "req_…", "created_at": "…", "status": "completed", "execution_mode": "single_tool",
+  "capability_ids": ["collections.metrics.query"], "feedback": "down", "duration_ms": 2140,
+  "reviewed": false }
+```
+
+An item holds no text, no subject id and no username: looking for a request is not a way of reading requests.
+A search that names `subject_id` is a question about one person, and is audit event `requests.searched`
+(the filters and the number returned — no text). Opening a request found this way is the record above, and
+is audited as `request.record_read`.
+
 **A review item** is one capability's part in a request, chosen for an expert to judge (03 §11). A
 request's capabilities are: for a request served directly, the one capability of its routing decision
 (`requests.routing`) — such a request has no run and no task rows (05 §6.3); for a request that ran a plan
@@ -797,8 +861,8 @@ here. There is at most one item per request and capability:
 | Field | Meaning |
 |---|---|
 | `capability_id` | The capability the verdict is about. The reviewer sees the whole record and judges this capability's part |
-| `stratum` | `random` — chosen by `int(sha256(request_id)[:8], 16) / 2**32 < rate`, where `rate` is the capability's rate when the hourly pass reaches the request; or `flagged`. The hash is tested once for each request and capability, by that pass, and never because a flag arrived: a flag on a request the pass has already gone by makes a `flagged` item or adds its reason to the item the pass made; a flag on a request the pass has not reached makes a `flagged` item, which the pass turns to `random` if it then draws it. A draw that a bad outcome could bring about would fill the random sample with failures |
-| `reasons` | For a flagged item: `feedback_down`, `evaluator_failed`, `statements_removed`, `write_rejected`, `reasked`. A random item that is also flagged keeps both: `stratum` stays `random`. A flag is filed under the capability it is about — the judge's target, the capability whose task removed statements, the capability of the rejected action — and a down-rating or a repeated question under the request's first capability: the one it was routed to when served directly, the capability of its first task otherwise |
+| `stratum` | `random` — chosen by `int(sha256(request_id)[:8], 16) / 2**32 < rate`, where `rate` is the capability's rate when the hourly pass reaches the request; or `flagged`. The hash is tested once for each request and capability, by that pass, and never because a flag arrived: a flag on a request the pass has already gone by makes a `flagged` item or adds its reason to the item the pass made; a flag on a request the pass has not reached makes a `flagged` item, which the pass turns to `random` if it then draws it. A draw that a bad outcome could bring about would fill the random sample with failures. A reviewer whose verdict on the item is not yet final is told `null` (below) |
+| `reasons` | For a flagged item: `feedback_down`, `evaluator_failed`, `statements_removed`, `write_rejected`, `reasked`. A random item that is also flagged keeps both: `stratum` stays `random`. `null` for a reviewer whose verdict on the item is not yet final (below). A flag is filed under the capability it is about — the judge's target, the capability whose task removed statements, the capability of the rejected action — and a down-rating or a repeated question under the request's first capability: the one it was routed to when served directly, the capability of its first task otherwise |
 | `required_permissions` | The permissions required by the manifests of every capability the request ran, at the versions it ran — of the whole request, because the reviewer sees the whole record |
 | `used_tools` | Whether the request executed any tool (a row in `runtime.tool_executions`, whatever its outcome): its record then holds data another system returned for this caller |
 | `reviews_needed` | 1, or 2 for the share `quality.double_review_share` of random items (chosen by the same hash, next 8 hex digits) |
@@ -838,19 +902,43 @@ rejected action leaves no output and is reviewable all the same.
 
 An item that fails any test is absent from the reviewer's list and is `404 resource.not_found` by id; the
 summary counts items no holder of the permission is eligible for. The record a reviewer gets is the one
-above without `content` and without the feedback comment, and with one change to `input.history`: the
+above without `content` and without the feedback comment, with `signals` withheld until their verdict is final (next
+paragraph), and with one change to `input.history`: the
 asker's own earlier turns are shown, and an earlier reply of the assistant is shown only when the request
 that produced it passes tests 2 to 4 for this reviewer — otherwise the turn reads `{ "withheld": true }`,
 as does the summary of older turns a model wrote for the context window (05 §11), always.
 With the record come the failure modes in force for the capability's pack — `{ "id", "title",
 "description" }` each, and the pack version they are from — so a channel needs no copy of the list.
 
+**A reviewer judges first.** For a reviewer on an item, the list and the item return `stratum: null` and
+`reasons: null`, and the record returned with the item has `signals: { "withheld": true }`, **until that
+reviewer's verdict on the item is final**: the user's rating, the implicit signals, the results of the
+deterministic checks and the judges' results are all opinions about the answer, and a reviewer who has been
+told that the judge failed it, or the user disliked it, is no longer an independent measurement — the figure,
+and each judge's agreement with experts, are computed from these verdicts. A verdict is final when 24 hours
+have passed since it was first given, or the item has all the verdicts it needs, or the reviewer asks to see
+why the item was chosen: `GET /v1/admin/quality/reviews/{review_id}?reveal=true`. That is allowed only to a
+reviewer who has a verdict on the item (`409 conflict.state` otherwise); it returns `stratum`, `reasons` and
+`signals`, records `revealed_at` on that reviewer's verdict (03 §8) and ends their change window, so a later
+replacement is `409 conflict.state`. A verdict can therefore be corrected only while its author still knows
+nothing more than when they judged. The list has no filter by stratum or reason (the summary still counts by
+stratum). Its order is a key fixed per item, ascending: `u = int(sha256(review_id)[:8], 16) / 2**32` for an
+item of the random stratum and `3 * u` for a flagged one. Every random item falls in the first third of the
+range, mixed with about a third of the flagged ones, so a reviewer who works from the top completes the sample
+first and an item's place says nothing certain about why it is there. Items the system dismissed (`over_cap`)
+are not listed to reviewers under any filter; the summary counts them. Two limits are stated rather than
+hidden. The record shows what happened to the request — statements a guard removed, a write an approver
+rejected — because that is part of what the user was given. And a person who holds both
+`platform.quality.review` and `platform.requests.inspect` can read the signals in the inspector's record
+(`GET /v1/admin/requests/{request_id}/record`, otherwise unchanged); the two permissions should not be bound to
+the same people (04 §9.6).
+
 **A verdict.** `{ "verdict": "pass" | "fail" | "unsure", "failure_mode"?, "note"?, "expected"? }`.
 `failure_mode` is required with `fail` and is an id from the pack's `quality.failureModes` or `other`;
 `other` requires `note` (at most 500 characters). `expected` — what the right answer would have been, in
 the reviewer's words — is text of at most 2000 characters. Both are redacted before they are stored. The
 server records the pack version whose list the mode came from; the body never carries it. The response is
-the item as the list returns it, with `my_verdict`. One verdict per reviewer per item; a second call
+the item as the list returns it, with `my_verdict`; it does not carry `stratum`, `reasons` or `signals`. One verdict per reviewer per item; a second call
 replaces the first within 24 hours of the first — whose time the verdict keeps — and is `409
 conflict.state` after, or as soon as an item that needs two verdicts has both. On an item with
 `reviews_needed = 2` a reviewer never receives another reviewer's verdict before giving their own. The
@@ -902,7 +990,11 @@ class EvaluatorWeek(BaseModel):
     tpr: Share | None; tnr: Share | None         # the judge against reviewers over those; None with none
 ```
 
-Nothing a reviewer does changes an answer, a route or a release. `aep quality export --tenant <id> --pack
+Nothing a reviewer does changes an answer, a route or a release. A reviewer takes their own reviewed items
+with `GET /v1/admin/quality/export?pack=&since=` (§6; `platform.quality.review`, action `quality.export`):
+the items that reviewer has given a verdict on and is still eligible for by the four tests above, as one NDJSON stream of
+`{ "kind": "case" | "judge_label", "suite_type", "line": {…} }`, audited as `quality.exported` with the caller
+as actor and reviewer. Other reviewers' items are the operator's command's. `aep quality export --tenant <id> --pack
 <id> --reviewer <subject id> --out <dir> --actor <name> --reason "…" [--since 30d]` writes reviewed items
 as candidate dataset lines per suite type and as labelled lines for a judge (06 §6.8), for a person to
 edit — removing anything that identifies an individual — and commit to the pack. It is an operator's
@@ -916,11 +1008,28 @@ reviewer, pack, number of items — no text) goes to the tenant's trail.
 
 All paths under `/v1`. The permission column is the platform permission checked by policy (§12).
 
-Three rules hold for every path that starts `/v1/admin` (04 §4.7): a `{tenant_id}` in the path must be the
-caller's own tenant — any other is `404 resource.not_found` — unless the row says *operator*; an *operator*
-row needs the permission **and** a subject of the operator tenant; and a write by a person needs a sign-in
-no older than `AEP_ADMIN_MAX_AUTH_AGE_S` — a token with no `auth_time` counts as too old — else
-`401 auth.step_up_required`.
+Two rules hold for every path that starts `/v1/admin` (04 §4.7): a `{tenant_id}` in the path must be the
+caller's own tenant — any other is `404 resource.not_found` — unless the row says *operator*; and an
+*operator* row needs the permission **and** a subject of the operator tenant. A third rule, about a recent
+sign-in, covers the calls listed next, wherever their path is.
+
+A call by a person needs a sign-in no older than `AEP_ADMIN_MAX_AUTH_AGE_S` — a token with no `auth_time`
+counts as too old; the refusal is `401 auth.step_up_required` with the RFC 9470 challenge — when it is:
+
+1. any call under `/v1/admin` that is not a `GET`, **except** the four that record a reviewer's own judgement
+   or ask a question: `POST …/quality/reviews/{review_id}/verdict`, `POST …/understanding/reviews/{review_id}/label`,
+   `POST …/guard-findings/{finding_id}/verdict` and `POST /v1/admin/access/explain`;
+2. `POST /v1/registry/releases/{release_id}/transitions`;
+3. one read: `GET /v1/admin/requests/{request_id}/record?include=content`.
+
+The two exports (`GET /v1/admin/quality/export`, `GET /v1/admin/audit-events/export`) are not on the list: the
+same data can be paged through the lists, so a rule on the export alone would be for show; each export is one
+audit event.
+
+Deciding an approval keeps its own rule and its own setting (§13.3 rule 7). Machines are unaffected. In the
+table below, a call that needs a recent sign-in although it is a `GET` or lies outside `/v1/admin` says so in
+its cell, and the four exceptions say "no recent sign-in needed". The implementation is a declaration on each
+route, and one test walks every route and compares it with this list.
 
 An operator administers a tenant without belonging to it. On a row whose path names the tenant, an operator
 holding `platform.tenants.manage` may name any tenant. On the rows marked *`?tenant_id=`* — which have no
@@ -936,34 +1045,83 @@ a document or an audit event of the tenant (04 §5.3).
 | `GET /v1/agents` | authenticated | Agents available to the caller's tenant |
 | `POST /v1/registry/validate` | *operator* · `platform.registry.submit` | Validate a manifest or a pack bundle. Never persists. |
 | `POST /v1/registry/releases` | *operator* · `platform.registry.submit` | Submit a pack release (multipart: bundle `.tar.gz` + optional `.sig`) |
-| `GET /v1/registry/releases/{release_id}` | *operator* · `platform.registry.read` | Release state, validation report, transition history |
-| `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9 | Move the lifecycle: `{ "to": "approved", "comment": "…" }` |
-| `GET /v1/admin/tenants` · `POST /v1/admin/tenants` · `POST /v1/admin/tenants/{tenant_id}/status` · `POST /v1/admin/tenants/{tenant_id}/purge` | *operator* · `platform.tenants.manage` | List, provision and move a tenant through its life; ask for its purge, which a second operator must confirm before the command that deletes will run (§21.6) |
+| `GET /v1/registry/releases` | *operator* · `platform.registry.read` | Filters `status`, `pack`; newest first; cursor. Item: `{ "release_id", "pack_id", "version", "status", "trust_tier", "submitted_by", "submitted_at", "status_changed_at" }` |
+| `GET /v1/registry/releases/{release_id}` | *operator* · `platform.registry.read` | Release state, validation report, transition history, and `review` (`ReleaseReview`, below) |
+| `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9; a recent sign-in, although the path is not under `/v1/admin` | Move the lifecycle: `{ "to": "approved", "trust_tier": "trusted_in_process" \| "isolated_remote", "comment": "…" }`. The body of `to: approved` carries `trust_tier` (the tier the review grants; it is stored on the release, 08 §9; default `isolated_remote`). `403 policy.denied`, reason `baseline.self_approval`, for `to: approved` when the caller approved through the interface any baseline the release must name (08 §9): whoever accepted a changed baseline is not the one who signs the release off |
+| `GET /v1/admin/evaluations/runs` | *operator* · `platform.registry.read` (action `evaluations.read`) | Filters `suite`, `release_id`, `mode`, `since`, `approved_baseline=true`; newest first; cursor. The row of `evals.evaluation_runs` without `report_uri` |
+| `GET /v1/admin/evaluations/runs/{run_id}` | *operator* · `platform.registry.read` | The run and its `cases`: `[ { "case_id", "trial", "passed", "outcome", "critical", "details" } ]` — ids and outcomes, never a case's text (that is in the pack's repository) |
+| `GET /v1/admin/evaluations/runs/{run_id}/compare/{other_run_id}` | *operator* · `platform.registry.read` | What `aep eval compare` computes: `{ "to_fail": [], "to_pass": [], "removed": [], "added": [], "critical_to_fail": [], "sign_test_p": 0.03 }` (`sign_test_p` is null in mock mode) |
+| `POST /v1/admin/evaluations/runs/{run_id}/baseline` | *operator* · `platform.registry.review` (action `evaluations.approve_baseline`) | `{ "reason": "…" }` (10–500 characters). Only a run whose own gates passed, else `409 conflict.state`. `403 policy.denied` (reason `baseline.self_approval`) when the run has a `release_id` and the caller submitted that release; values are compared as subject ids, and a release submitted by a pipeline's service identity has no person to compare. Sets the three `baseline_*` columns of the run with `baseline_approved_by = "sub:<subject id>"`; audit `evaluation.baseline_approved` with the caller as actor. This is how a person approves a baseline; `aep eval approve-baseline` remains for when the interface cannot be used and records `cli:<name>` |
+| `GET /v1/admin/evaluators` | *operator* · `platform.registry.read` (action `evaluations.read`) | Every evaluator of every active pack with its latest validation for this environment: `{ "evaluator_id", "evaluator_version", "pack_id", "prompt_id", "prompt_version", "profile", "provider_model", "mode", "n_pass", "n_fail", "tpr": Share \| null, "tnr": Share \| null, "min_tpr", "min_tnr", "passed", "valid_now", "validated_at" }`. `valid_now` is false when the profile's pinned model or the prompt version is no longer the one validated (06 §6.8) |
+| `GET /v1/admin/models/profiles` | *operator* · `platform.registry.read` (action `models.read`) | `control.model_profiles`: `{ "profile", "version", "provider_model", "retires_on", "retires_in_days", "served_mismatch_yesterday" }` — the last is the number the job `model_lifecycle_check` counted (§15) |
+| `GET /v1/admin/tenants` · `POST /v1/admin/tenants` · `POST /v1/admin/tenants/{tenant_id}/status` · `POST /v1/admin/tenants/{tenant_id}/purge` | *operator* · `platform.tenants.manage` | List, provision and move a tenant through its life; ask for its purge, which a second operator must confirm before the command that deletes will run (§21.6). A list item: `{ "tenant_id", "display_name", "status", "status_reason", "status_changed_at", "purge_after", "data_residency", "provisioning" }` — `provisioning` is the checklist of §21.6 |
 | `PUT /v1/admin/tenants/{tenant_id}/packs/{pack_id}` | `{ "enabled": true }`: *operator* · `platform.tenants.manage`. `{ "enabled": false }`: that, or `platform.tenant.admin` in the tenant | `{ "enabled": bool, "config": {…} }`. Enabling seeds the pack's role bindings, except those the tenant has suppressed. When any of those defaults grants a sensitive permission, enabling is held: `202` with a `change_id`, confirmed by an access administrator of the tenant or by a second operator (§21.3) |
 | `PUT /v1/admin/tenants/{tenant_id}/capabilities/{capability_id}` | `platform.tenant.admin` | `{ "enabled": bool, "reason": "…" }` — the tenant's own switch for one capability of an enabled pack. `true` only undoes an earlier `false`. Audit `tenant.capability_switched` |
 | `GET /v1/admin/tenants/{tenant_id}/settings` · `PATCH …/settings` | `platform.tenant.admin`; the operator's keys: *operator* · `platform.tenants.manage` | Read and change `TenantSettings` (§21.3). `200` applied, or `202` with a `change_id` when a second person must confirm |
+| `GET /v1/admin/tenants/{tenant_id}/packs` | `platform.tenant.admin` (action `tenant.admin`); or *operator* · `platform.tenants.manage` | The packs enabled for the tenant and the state of each capability's switch, so that what was switched off can be seen and switched on again: `[ { "pack_id", "version", "title", "enabled", "capabilities": [ { "capability_id", "title", "execution_type", "risk_tier", "status", "enabled", "switched_off": { "by", "at", "reason" } \| null } ] } ]`. `enabled` on a capability is the tenant's own switch; `status` is the one its release gives it (08 §9), so a capability stopped for everyone reads `suspended` whatever the tenant's switch says |
 | `GET /v1/admin/tenants/{tenant_id}/role-bindings` · `POST …/role-bindings` | `platform.access.admin` | Read the bindings; change them as a set of additions, removals, suppressions and restorations against a version (§21.2). `200` or `202` as above |
-| `GET /v1/admin/changes` · `POST /v1/admin/changes/{change_id}/decision` | The permission the change itself needed, held by someone **other than its requester**; or *operator* · `platform.tenants.manage`. *`?tenant_id=`* | Held changes of the tenant and the decision on one: `approve`, `reject`, or — by its requester only — `cancel` (§21.3) |
+| `GET /v1/admin/changes` · `GET /v1/admin/changes/{change_id}` · `POST /v1/admin/changes/{change_id}/decision` | The permission the change itself needed, held by someone **other than its requester**; or *operator* · `platform.tenants.manage`. *`?tenant_id=`* | Held changes of the tenant, one of them by id — each returned only to its requester and to people who could decide it, else absent from the list and `404` by id (§21.3) — and the decision on one: `approve`, `reject`, or — by its requester only — `cancel` (§21.3). `?scope=operator`, for an operator: the changes of every tenant that wait for an operator |
 | `GET /v1/admin/subjects` · `POST /v1/admin/subjects/{subject_id}/lock` · `POST …/unlock` | List (`subjects.read`): `platform.access.admin` or `platform.audit.read`. Lock: `platform.subjects.lock`. Unlock: `platform.access.admin`. Nobody locks or unlocks themselves, and the one who locked does not unlock. All three: *operator* for any tenant. *`?tenant_id=`* | Subjects the platform has seen, and the lock (§21.4) |
 | `GET /v1/admin/tenants/{tenant_id}/service-clients` · `PUT …/service-clients/{client_id}` | Read: `platform.access.admin`, or *operator*. Write: *operator* · `platform.tenants.manage` | Machine callers of the tenant (§21.5) |
-| `GET /v1/admin/access/report` · `POST /v1/admin/access/explain` · `POST /v1/admin/access/reviews` | `platform.access.admin` or `platform.audit.read` — of the tenant itself; not an operator's to read or to attest | Who can do what; why one subject can or cannot use one capability; the record that the report was reviewed (§21.8) |
-| `GET /v1/admin/audit-events` | `platform.audit.read`. With `?scope=platform` — the events of the platform itself (tenant `_platform`): *operator* · `platform.tenants.manage` | Filter by `event_type`, `request_id`, `outcome`, time range; cursor by `seq`. Tenant-scoped: there is no parameter that returns another tenant's events, to anyone. |
-| `GET /v1/admin/usage` | `platform.tenant.admin` or `platform.audit.read`; or *operator*. *`?tenant_id=`* | `?from=&to=&group_by=capability\|profile\|day` → requests, calls, tokens and cost from `usage_daily`. Tenant-scoped. |
+| `GET /v1/admin/access/report` · `POST /v1/admin/access/explain` · `POST /v1/admin/access/reviews` | `platform.access.admin` or `platform.audit.read` — of the tenant itself; not an operator's to read or to attest | Who can do what; why one subject can or cannot use one capability (`explain`: no recent sign-in needed); the record that the report was reviewed (§21.8) |
+| `GET /v1/admin/audit-events` | `platform.audit.read`. With `?scope=platform` — the events of the platform itself (tenant `_platform`): *operator* · `platform.tenants.manage` | Filter by `event_type`, `request_id`, `outcome`, `subject_id`, `capability_id`, `approval_id`, and `from` and `to` for the time range; cursor by `seq`. Tenant-scoped: there is no parameter that returns another tenant's events, to anyone. Item: `{ "seq", "event_id", "occurred_at", "event_type", "outcome", "actor", "subject_id", "capability_id", "tool_id", "agent_id", "target", "request_id", "workflow_id", "approval_id", "details" }` |
+| `GET /v1/admin/audit-events/export?from=&to=&event_type=` | `platform.audit.read` | NDJSON, one event per line in `seq` order, at most 31 days per call. Audit `audit.exported` (the range and the number of events) |
+| `GET /v1/admin/usage` | `platform.tenant.admin`, `platform.audit.read` or `platform.insights.read`; or *operator*. *`?tenant_id=`* | `?from=&to=&group_by=capability\|profile\|day` → requests, calls, tokens and cost from `usage_daily`. Tenant-scoped. |
+| `GET /v1/admin/reports/quality-evidence?since=` | `platform.audit.read` (action `audit.read`); `platform.insights.read` does not open it | The data `aep quality evidence --json` prints (06 §8.4). `since` defaults to `90d`. Tenant-scoped; not an operator's to read |
+| `GET /v1/admin/reports/approvals?since=&capability=` | `platform.insights.read` or `platform.audit.read` (action `reports.read`) | The data `aep approvals report` prints and, under `"routes"`, `aep approvals check` (06 §8). `since` defaults to `30d`. The per-approver section (`by_approver`) is returned only to a holder of `platform.audit.read`; for anyone else it is `null` |
+| `GET /v1/admin/reports/cost?since=` | as the approvals report (action `reports.read`) | The data `aep cost report` prints (06 §7). `since` defaults to `30d` |
+| `GET /v1/admin/reports/guards?since=` | as the approvals report (action `reports.read`) | The data `aep guards report` prints (06 §8.2). `since` defaults to `30d` |
 | `GET /v1/admin/understanding/reviews` | `platform.understanding.review` | The review queue (06 §6.5). Filters: `status=open\|labelled\|dismissed`, `reason`, `pack`; ordered by `occurrences` descending; cursor. Each item: `{ "review_id", "text", "locale", "reasons", "occurrences", "nearest_intent", "nearest_similarity", "routed_intent", "status", "label" }`. `text` is redacted and is `null` once the request's text has expired. `403` when the tenant has not enabled review. |
-| `POST /v1/admin/understanding/reviews/{review_id}/label` | `platform.understanding.review` | `{ "expected_intent": "<intent id>" \| "none", "note"?: str }` or `{ "dismiss": true }` |
-| `GET /v1/admin/quality/reviews` | `platform.quality.review` | The answer-review queue (§5.11). Filters: `status`, `capability`, `stratum`, `reason`; random items first, then oldest; cursor. Each item: `{ "review_id", "request_id", "capability_id", "stratum", "reasons", "status", "created_at", "expires_at", "my_verdict" }` — no text; `my_verdict` is `{ "verdict", "failure_mode", "note", "expected", "decided_at" }` or null. Only items the caller is eligible for. Opening an item is what marks it read; the list cannot be used to skim answers. `403` when the tenant has not opted in |
-| `GET /v1/admin/quality/reviews/{review_id}` | `platform.quality.review` | `{ "item", "record", "failure_modes", "modes_version" }`: the item, its `RequestRecord` and the pack's failure modes (§5.11). Sets the item's `first_read_at` for this reviewer |
-| `POST /v1/admin/quality/reviews/{review_id}/verdict` | `platform.quality.review` | A verdict (§5.11), or `{ "dismiss": true, "note": str }` for an item that cannot be judged. Returns the item, as the list does |
-| `GET /v1/admin/quality/summary` | `platform.quality.review` or `platform.audit.read` (action `quality.read`) | A list of `QualityWeek` (§5.11), per capability and ISO week; `?weeks=` (default 8, at most 52), `?capability=` |
-| `GET /v1/admin/requests/{request_id}/record` | `platform.requests.inspect` | The `RequestRecord` (§5.11); `?include=content` adds captured exchanges |
-| `GET /v1/admin/knowledge/sources` · `PUT …/sources/{source_id}/documents` · `PUT …/documents/acl` · `POST …/documents/delete` · `GET …/documents/status` · `POST …/sources/{source_id}/sync` | `platform.knowledge.ingest` | The ingestion API for `push` knowledge sources: documents arrive with their permissions from the pipeline that owns the source. Bodies and rules in §14.6. Tenant-scoped. |
+| `POST /v1/admin/understanding/reviews/{review_id}/label` | `platform.understanding.review`; no recent sign-in needed | `{ "expected_intent": "<intent id>" \| "none", "note"?: str }` or `{ "dismiss": true }` |
+| `GET /v1/admin/understanding/intents` | `platform.understanding.review` (action `understanding.review`) | The intents a question can be labelled with: `[ { "intent_id", "title", "description", "pack_id" } ]`, for the packs enabled for the tenant. A channel offers these, then "none of these" |
+| `GET /v1/admin/quality/reviews` | `platform.quality.review` | The answer-review queue (§5.11). Filters: `status`, `capability`; cursor. Each item: `{ "review_id", "request_id", "capability_id", "stratum", "reasons", "status", "created_at", "expires_at", "my_verdict" }` — no text; `stratum` and `reasons` are null until the caller's verdict on the item is final (§5.11); items are ordered by a key fixed per item, ascending, not by stratum; items the system dismissed are not listed; `my_verdict` is `{ "verdict", "failure_mode", "note", "expected", "decided_at" }` or null. Only items the caller is eligible for. Opening an item is what marks it read; the list cannot be used to skim answers. `403` when the tenant has not opted in |
+| `GET /v1/admin/quality/reviews/{review_id}` | `platform.quality.review` | `{ "item", "record", "failure_modes", "modes_version" }`: the item (with `stratum` and `reasons` null until the caller's verdict is final), its `RequestRecord` (with `signals` withheld until then) and the pack's failure modes (§5.11). `?reveal=true` is allowed only to a reviewer who has a verdict on the item (`409 conflict.state` otherwise); it returns the three, records `revealed_at` and ends that reviewer's change window. Sets the item's `first_read_at` for this reviewer |
+| `POST /v1/admin/quality/reviews/{review_id}/verdict` | `platform.quality.review`; no recent sign-in needed | A verdict (§5.11), or `{ "dismiss": true, "note": str }` for an item that cannot be judged. Returns the item, as the list does, with `my_verdict`; the response does not carry `stratum`, `reasons` or `signals` (§5.11) |
+| `GET /v1/admin/quality/summary` | `platform.quality.review`, `platform.audit.read` or `platform.insights.read` (action `quality.read`) | A list of `QualityWeek` (§5.11), per capability and ISO week; `?weeks=` (default 8, at most 52), `?capability=` |
+| `GET /v1/admin/quality/failure-modes?capability=` | as the summary (action `quality.read`) | Per capability with a `quality` block: `{ "capability_id", "pack_id", "pack_version", "modes": [ { "id", "title", "description" } ] }`, so the keys of `QualityWeek.failures_by_mode` can be given their titles without opening an item |
+| `GET /v1/admin/quality/export?pack=&since=` | `platform.quality.review` (action `quality.export`) | The caller's own export (§5.11): what `aep quality export` writes, for the items the caller has given a verdict on and is still eligible for by the four tests, as one NDJSON stream of `{ "kind": "case" \| "judge_label", "suite_type", "line": {…} }`. Audit `quality.exported` with the caller as actor and reviewer. Other reviewers' items are the operator's command's |
+| `GET /v1/admin/requests` | `platform.requests.inspect` or `platform.audit.read` (action `requests.search`) | Finding a request (§5.11). `from` and `to` required, at most 31 days apart; `capability`, `status`, `conversation_id`, `feedback=up\|down`, `subject_id` (only with `platform.audit.read`, else `403 policy.denied`), `cursor`, `limit` (≤ 100); newest first. Item: `{ "request_id", "created_at", "status", "execution_mode", "capability_ids", "feedback", "duration_ms", "reviewed" }` — no text, no subject id, no username. Tenant-scoped; no operator path. A search with `subject_id` is audit `requests.searched` |
+| `GET /v1/admin/requests/{request_id}/record` | `platform.requests.inspect` | The `RequestRecord` (§5.11); `?include=content` adds captured exchanges and needs a recent sign-in, although it is a `GET` |
+| `GET /v1/admin/knowledge/sources` · `PUT …/sources/{source_id}/documents` · `PUT …/documents/acl` · `POST …/documents/delete` · `GET …/documents/status` · `POST …/sources/{source_id}/sync` | `platform.knowledge.ingest`; the list of sources (`GET /v1/admin/knowledge/sources`) also `platform.knowledge.review`, so a source's owner can list sources | The ingestion API for `push` knowledge sources: documents arrive with their permissions from the pipeline that owns the source. Bodies and rules in §14.6. Tenant-scoped. |
+| `GET /v1/admin/knowledge/sources/{source_id}/check` | `platform.knowledge.review` or `platform.knowledge.ingest` | The data `aep knowledge check --tenant --source` prints (05 §10.5), as JSON |
+| `GET /v1/admin/knowledge/sources/{source_id}/documents?held=true` | `platform.knowledge.review` | Documents screening keeps out: `{ "document_id", "external_id", "title", "status", "status_reason", "held_chunks", "last_seen_at", "screening_decision" }`; cursor. Titles only — never text |
 | `GET /v1/admin/unknown-outcomes` | `platform.tenant.admin` | Tool executions whose outcome is still `unknown` (§11.7): `{ "tool_execution_id", "capability_id", "tool_id", "request_id", "workflow_id", "task_id", "idempotency_key", "args_redacted", "started_at" }`, oldest first. Tenant-scoped. |
 | `POST /v1/admin/tool-executions/{tool_execution_id}/resolution` | `platform.tenant.admin` | `{ "outcome": "done" \| "not_done", "note": "…" }` — records what a person found in the system of record. `409 conflict.state` unless the execution is `unknown`; `note` 10–500 characters. Audited as `tool.outcome_resolved`. |
-| `GET /v1/admin/guard-findings` | `platform.guards.review`; or `platform.knowledge.review` with `stage=ingest` only | What the guards found (§20.6). Filters: `stage`, `guard`, `label`, `action`, `source`, `verdict=none\|correct\|false_positive`, `since`; newest first; cursor. Each item: `{ "finding_id", "stage", "guard", "label", "action", "mode", "score", "source", "request_id", "document_id", "created_at", "excerpt", "verdict" }` — `excerpt` is `null` unless the tenant has `guards.review_enabled`, and always `null` at stage `ingest` (§20.6). Tenant-scoped; audit `guard.findings_read` |
-| `POST /v1/admin/guard-findings/{finding_id}/verdict` | `platform.guards.review` | `{ "verdict": "correct" \| "false_positive", "note"?: str }` — what a person concluded. Changes no setting; feeds the report (06 §8.2). Audit `guard.verdict_recorded` |
+| `GET /v1/admin/guard-findings` | `platform.guards.review`; or `platform.knowledge.review` with `stage=ingest` only | What the guards found (§20.6). Filters: `stage`, `guard`, `label`, `action`, `source`, `verdict=none\|correct\|false_positive`, `since`; newest first; cursor. Each item: `{ "finding_id", "stage", "guard", "label", "action", "mode", "score", "source", "request_id", "document_id", "created_at", "excerpt", "verdict" }`, and, when the finding is about a document, `"source_id"`, `"external_id"`, `"document_title"` and `"heading_path"`, so the finding names the document and the place — `excerpt` is `null` unless the tenant has `guards.review_enabled`, and always `null` at stage `ingest` (§20.6). Tenant-scoped; audit `guard.findings_read` |
+| `POST /v1/admin/guard-findings/{finding_id}/verdict` | `platform.guards.review`; no recent sign-in needed | `{ "verdict": "correct" \| "false_positive", "note"?: str }` — what a person concluded. Changes no setting; feeds the report (06 §8.2). Audit `guard.verdict_recorded` |
 | `POST /v1/admin/knowledge/sources/{source_id}/documents/screening` | `platform.knowledge.review` | `{ "external_id": "…" \| "document_id": "…", "decision": "release" \| "quarantine", "reason": "…" }` — a source owner's decision on one document (§14.6). `release` applies to the stored content only: a changed document is screened again. `quarantine` holds until a release. Audit `knowledge.screening_decided` |
 | `POST /v1/admin/kill-switch` | *operator* · `platform.killswitch` | `{ "scope": "capability\|agent\|tool\|pack", "id": "…", "reason": "…" }` → sets status `suspended` for every tenant and bumps the registry revision. A tenant's own stop is the capability switch above |
 | `POST /v1/admin/kill-switch/lift` | *operator* · `platform.registry.activate`; refused for the person who set the stop (`403 policy.denied`) | `{ "scope", "id", "comment" }` → returns one stopped item to the status its release has and bumps the registry revision. A whole release that was suspended goes back through the transition endpoint. Audited as `registry.transition` under `_platform` |
+
+`review` in `GET /v1/registry/releases/{release_id}` (`ReleaseReview`) is computed when the release is read:
+
+```json
+"review": {
+  "validation": { "errors": [], "warnings": [ { "rule": "K15", "path": "evaluations/routing.yaml", "message": "…" } ] },
+  "runs": [ { "run_id": "evr_…", "suite_id": "sample.routing", "mode": "live", "passed": true,
+              "gates": [ { "metric": "capability_accuracy", "op": ">=", "threshold": 0.9, "actual": 0.93,
+                           "low": 0.79, "high": 0.98, "passed": true } ],
+              "case_count": 42, "baseline_run_id": "evr_…",
+              "flips": { "to_fail": ["c-017"], "to_pass": ["c-003", "c-021"], "removed": [], "added": ["c-044"],
+                         "critical_to_fail": [] } } ],
+  "baselines": [ { "run_id": "evr_…", "suite_id": "sample.routing", "mode": "live", "approved_at": "…",
+                   "approved_by": "sub:8f1c…", "reason": "…", "counts": { "removed": 1, "turned_to_fail": 0 } } ],
+  "containment": { "stored": true, "failed_checks": [] },
+  "changes": { "capabilities": { "added": [], "removed": [], "changed": [] },
+               "permissions_added": [], "sensitive_permissions_added": [],
+               "egress_hosts_added": [], "default_bindings_added": [],
+               "trust_tier": { "from": "trusted", "to": "trusted" } },
+  "cannot_review": null }
+```
+
+`runs` are the runs recorded for this release (`evals.evaluation_runs.release_id`). `baselines` are every
+baseline approved for the pack's suites since the pack's last active release — the list the review comment
+must name (08 §9). `changes` compares this release's manifests with the pack's release now active (everything
+is "added" for a first release): function `aep.registry.diff.release_changes(release_id) -> ReleaseChanges`.
+`cannot_review` is `"submitter"` for the submitter of the release, `"approved_a_baseline"` for a reviewer who approved through the interface a baseline listed above, and `null` otherwise. The interval on a gate is the Wilson interval for a share (06 §6.3),
+null for other metrics. The transition endpoint's body gains only `trust_tier` and its extra refusal (see its row): a reviewer's acceptance of warnings by rule id
+and naming of baselines by run id still travel in `comment`; a channel may compose that comment from what the
+reviewer ticked.
 
 `GET /v1/capabilities` response item:
 
@@ -2170,17 +2328,23 @@ every binding change makes. A permission ending `.*` matches any permission with
 | `request.read` · `conversation.read` · `conversation.delete` | `request` · `conversation` | Runtime API |
 | `workflow.read` · `workflow.cancel` | `workflow` | Runtime API |
 | `approval.read` · `approval.decide` | `approval` | Approvals API |
-| `registry.read` · `registry.submit` · `registry.review` · `registry.activate` | `release` | Control-plane API — operator plane |
+| `registry.read` · `registry.submit` · `registry.review` · `registry.activate` | `release` | Control-plane API — operator plane. The transition `security_review → approved` is also refused with `baseline.self_approval` for a reviewer who approved a baseline the release must name (§6, 08 §9) |
 | `killswitch.use` | `registry_item` | Control-plane API — operator plane |
 | `tenants.manage` | `tenant` (the tenant acted on) | Tenant life, pack enabling, operator-owned settings, service clients; and an operator's read of another tenant's settings, enabled packs, service clients and held changes — operator plane |
-| `tenant.admin` · `audit.read` · `usage.read` | `tenant` | Control-plane API. `usage.read` is open to `platform.tenant.admin` or `platform.audit.read` |
+| `tenant.admin` · `audit.read` · `usage.read` | `tenant` | Control-plane API. `usage.read` is open to `platform.tenant.admin`, `platform.audit.read` or `platform.insights.read` |
 | `audit.read_platform` | `tenant` with a null tenant id | The platform's own events (`?scope=platform`) — operator plane, `platform.tenants.manage` |
 | `access.admin` · `access.read` · `subjects.read` | `tenant` | Bindings; the access report, its explanation and its review (`access.read`); the list of subjects (`subjects.read`). Both reads are open to `platform.access.admin` or `platform.audit.read`. An operator may read another tenant's subjects — needed to lock one — and not its access report |
 | `subjects.lock` · `subjects.unlock` | `subject`, with `id` = the subject and, for an unlock, `owner_id` = who set the lock | The lock (§21.4). Refused with `lock.self` when the caller is the subject, or unlocks a lock they set |
 | `admin_change.decide` · `admin_change.cancel` | `admin_change`, with `owner_id` = its requester and `permission` = what the change needed | The decision on a held change, by someone else (`change.self`); its withdrawal, by its requester only (`change.not_requester`) (§21.3) |
 | `understanding.review` | `tenant` | Review-queue API (§6) |
-| `quality.review` · `quality.read` | `tenant` | The answer-review queue (§5.11) · its summary, which holds counts only and is open to `platform.quality.review` or `platform.audit.read` |
+| `quality.review` · `quality.read` | `tenant` | The answer-review queue (§5.11) · its summary, which holds counts only and is open to `platform.quality.review`, `platform.audit.read` or `platform.insights.read` |
+| `quality.export` | `tenant` | The reviewer's own export of items they judged (§5.11): `platform.quality.review` |
 | `request.inspect` | `request` | The request record (§5.11) |
+| `requests.search` | `tenant` | The search for a request (§5.11): `platform.requests.inspect` or `platform.audit.read` |
+| `reports.read` | `tenant` | The approvals, cost and guards reports of §6: `platform.insights.read` or `platform.audit.read`; the per-approver section of the approvals report only with `platform.audit.read`. The quality-evidence report is `audit.read` |
+| `me.work` | `tenant` | What waits for the caller (§5.8): any signed-in person |
+| `evaluations.read` · `models.read` | `tenant` with a null tenant id | The evaluation runs, judges and model profiles of §6 — operator plane, `platform.registry.read` |
+| `evaluations.approve_baseline` | `evaluation_run`, with a null tenant id and `owner_id` = the submitter of the run's release, null when the run has none | Approving a run as a baseline through the interface (§6) — operator plane, `platform.registry.review`. Refused with `baseline.self_approval` when the caller is that submitter |
 
 ### 12.4 Decision
 
@@ -2216,7 +2380,7 @@ may be raised by one decision; one authorization record then carries both stages
 
 Reason codes (stable strings, used in metrics and audit): `ok`, `tenant.mismatch`,
 `permission.missing`, `scope.operator_only`, `service.not_permitted`, `change.self`, `change.not_requester`,
-`lock.self`, `capability.disabled`,
+`lock.self`, `baseline.self_approval`, `capability.disabled`,
 `capability.not_active`, `agent.not_allowlisted`,
 `agent.side_effect_forbidden`, `agent.external_after_untrusted`, `risk.r4_restricted`, `risk.approval_required`, `confirmation.required`, `approval.invalid`, `approval.self`,
 `classification.exceeds_clearance`, `residency.violation`, `taint.requires_approval`,
@@ -2496,28 +2660,46 @@ reported per capability and per approver (06 §8), never used to block a decisio
 class Notification(BaseModel):
     notification_id: str                  # ntf_<ulid>
     kind: Literal["approval.requested", "approval.reminder", "approval.escalated",
-                  "approval.decided", "approval.expired"]
+                  "approval.decided", "approval.expired",
+                  "change.waiting", "screening.waiting", "review.digest"]
     tenant_id: str
-    approval_id: str
-    audience: Literal["approvers", "requester"]
+    approval_id: str | None               # set for the approval kinds
+    ref: str | None                       # the id the link ends in: approval id, change id, source id; null for a digest
+    audience: Literal["approvers", "requester", "confirmers", "reviewers"]
     principals: list[str]                 # who should be told: approver principals, or ['user:<requester>'].
                                           # A machine requester has no inbox: no notification is queued for it,
                                           # and its caller reads the outcome from the request (05 §2.4)
-    title: str                            # the capability's title
+    title: str                            # approval: the capability's title; change: the change's kind;
+                                          # screening: the source's title; digest: "Answers to review"
     summary: str | None                   # action_summary, only when notifications.include_summary is true
-    requested_by: str                     # the requester's username, else their subject id
-    status: str                           # the record's status
+    count: int | None                     # screening.waiting: documents held in the source; review.digest: open items
+    requested_by: str | None              # approval kinds and change.waiting: the requester's username, else their subject id
+    status: str | None                    # the record's status
     expires_at: datetime | None
-    link: str | None                      # notifications.link_base + '/approvals/' + approval_id
+    link: str | None                      # notifications.link_base + a path, as below
 
 class Notifier(Protocol):                 # aep.common.ports
     async def send(self, notification: Notification) -> None: ...
 ```
 
-The first three kinds go to approvers, the last two to the requester. A notification never contains the
-payload, the evidence or the arguments.
+The first three approval kinds go to approvers, the last two to the requester. The approval kinds are
+unchanged: their link is `link_base + '/approvals/' + approval_id`. Three more kinds tell people that
+something waits for them. `notifications.link_base` is the console's public address, so every link opens a
+page of the console; nothing is decided from a message.
 
-Delivery is an outbox: the approval service inserts a `runtime.notifications` row in the same transaction as
+| Kind | Queued when | `principals` | `link` |
+|---|---|---|---|
+| `change.waiting` | A change is held for a second person (§21.3), in the same transaction | The principals bound to the permission the change needs, in the tenant (from the bindings in force); never the requester alone. For an operator's `pack_enable`, the principals bound to `platform.access.admin` in that tenant | `link_base + '/changes/' + change_id` |
+| `screening.waiting` | Screening holds a document of a source and no undecided `screening.waiting` for that source was queued in the last 24 hours | The principals bound to `platform.knowledge.review` | `link_base + '/review/documents'` |
+| `review.digest` | Job `review_digest`, daily 07:00 UTC, for each tenant with `quality.review_enabled` and at least one open item | The principals bound to `platform.quality.review` | `link_base + '/review/answers'` |
+
+A notification never contains the payload, the evidence or the arguments of an approval, the text of a
+request or a document, or a change's values: it carries a title, a count and a link. A held
+`tenant_purge`, which no tenant permission confirms, queues nothing; operators find it under
+`?scope=operator` (§21.3), and the alert on `aep_admin_changes_oldest_pending_seconds` covers it (06 §8). Operators are told of releases that wait for
+them through alerts, as for everything else on their plane (§17.3).
+
+Delivery is an outbox: the service that raises a notice inserts a `runtime.notifications` row in the same transaction as
 the change that caused it, and the worker job `notification_sender` (every 10 s) hands due rows to the
 `Notifier`. A failure is retried after `30 s × 2^(attempts − 1)`, six attempts in all, then the row is
 `failed`, `notification.failed` is audited and counted. A tenant with no `webhook_url` gets rows marked
@@ -2846,7 +3028,7 @@ identity of the pipeline that owns the source (04 §9.8).
 
 | Method and path | Body | Result |
 |---|---|---|
-| `GET /sources` | — | Each source enabled for the tenant: `source_id`, `loader`, `status`, `document_count`, `quarantined_count`, `last_indexed_at`, `acl_synced_at`, `stale` |
+| `GET /sources` | — | Each source enabled for the tenant: `source_id`, `title` (the source manifest's), `loader`, `status`, `document_count`, `quarantined_count`, `last_indexed_at`, `acl_synced_at`, `stale` |
 | `PUT /sources/{source_id}/documents` | One document, below | `200 { "document_id", "status": "indexed" \| "unchanged" \| "quarantined" \| "skipped_no_readers", "chunks", "unmapped_principals" }`; `202 { "status": "accepted" }` for content that needs a parser other than `markdown` |
 | `PUT /sources/{source_id}/documents/acl` | `{ "external_id", "acl": [..], "classification"?: str }` | `200 { "changed": bool, "status" }` — no re-embedding |
 | `POST /sources/{source_id}/documents/delete` | `{ "external_ids": [..] }` (≤ 500) | `200 { "deleted": int }` |
@@ -3015,6 +3197,8 @@ it to — `judge-default` to `mock-judge`, `fast-classifier` to its mock model �
 validated on a fresh stack; a profile the
 mock configuration does not serve stays unpinned. In any other environment pinning is the operator's act.
 
+Profiles are readable through the interface: `GET /v1/admin/models/profiles` (§6; operator, `platform.registry.read`) returns each profile's version, pinned model, retirement date, the days left, and the number of calls the daily job counted as served by another model. Pinning stays a command.
+
 With `content_capture: reference` in force for the tenant, the gateway client writes the messages and
 reply of each `chat` and `structured` call made for a request — not of `embed` or `rerank`, whose inputs
 are documents and belong to no request — after `redact()`, as one object under the tenant's prefix in the
@@ -3064,7 +3248,7 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `approval.escalated` | Escalation principals were added to a pending approval | success |
 | `tool.outcome_unknown` · `tool.outcome_resolved` | A side-effecting execution ended with an unknown outcome; it was settled (`details.resolution`, and the resolver for a manual one) | failure, success |
 | `proposal.offered` · `proposal.used` | An agent's proposed action was stored (capability, argument hash, taint — never the arguments); its user started it | success |
-| `notification.failed` | A notification could not be delivered after every attempt (kind and approval id only) | failure |
+| `notification.failed` | A notification could not be delivered after every attempt (kind, and the approval id or `ref`, only) | failure |
 | `knowledge.searched` | A retrieval runs (source ids, chunk ids and counts only, never content) | success |
 | `knowledge.answered` | A retrieval capability returns: `outcome`, why it stopped if it did, counts of statements written, kept and removed, the gate used — never the question or the text | success |
 | `knowledge.ingested` | An ingestion job finishes for a source (document and chunk counts) | success, failure |
@@ -3075,9 +3259,11 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `request.feedback` | A user rates a request (rating and reason only) | success |
 | `understanding.review_read` · `understanding.review_labelled` | A reviewer lists the review queue or labels an item (item ids and the label, never text) | success, denied |
 | `quality.review_read` · `quality.review_labelled` | A reviewer opens an answer-review item, or gives a verdict (item id, request id, verdict, failure mode — never text) | success, denied |
-| `evaluation.baseline_approved` | A run was approved as the baseline for its suites (run, pack, suites, actor, reason, the numbers of cases removed and of cases that turned to fail against the baseline it replaces; tenant `_platform`) | success, denied |
-| `quality.exported` | Reviewed items were written out for a pack's suites (actor, reason, the reviewer they were exported for, pack, number of items — never text) | success |
+| `evaluation.baseline_approved` | A run was approved as the baseline for its suites (run, pack, suites, actor, reason, the numbers of cases removed and of cases that turned to fail against the baseline it replaces; tenant `_platform`). The actor is the signed-in subject (`sub:<subject id>`) when the endpoint of §6 was used, and `cli:<name>` when the command was | success, denied |
+| `quality.exported` | Reviewed items were written out for a pack's suites (actor, reason, the reviewer they were exported for, pack, number of items — never text). The actor is the signed-in reviewer when the reviewer's own endpoint of §6 was used, and the reviewer is then the actor | success |
 | `request.record_read` | A request record was read (request id, whether captured content was included) | success, denied |
+| `requests.searched` | A search for requests (§5.11) named `subject_id`: the filters and the number returned — never text | success, denied |
+| `audit.exported` | The audit trail was exported (§6): the range and the number of events | success |
 | `evaluator.validated` | A judge was validated or failed validation (evaluator, version, prompt version, provider model, rates, case counts; tenant `_platform`) | success, failure |
 | `model.profile_pinned` | A profile's pinned provider model or retirement date changed (tenant `_platform`) | success |
 | `registry.release_submitted` · `registry.transition` | Control-plane lifecycle (tenant `_platform`) | success, denied |
@@ -3217,6 +3403,8 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_knowledge_documents` | gauge | `source`, `status` (`active`,`quarantined`,`expired`) — set by ingestion and the daily sweep |
 | `aep_knowledge_sync_age_seconds` | gauge | `source` — time since `acl_synced_at`, for `push` sources |
 | `aep_registry_revision` | gauge | — |
+| `aep_registry_releases_waiting` | gauge | `status` (`security_review`,`approved`) — releases waiting for an operator, set by the hourly job `registry_waiting_check` |
+| `aep_registry_release_oldest_waiting_seconds` | gauge | `status` (`security_review`,`approved`) — the age of the oldest release in that status, set by the same job |
 | `aep_auth_denied_total` | counter | `reason` (`invalid_token`,`client_not_allowed`,`tenant_unresolved`,`tenant_suspended`,`subject_locked`,`step_up_required`) |
 | `aep_isolation_check_ok` | gauge | `check` — 1 when the last run of that check of §21.7 passed |
 | `aep_isolation_tables_not_exercised` | gauge | — tables the last row check could not try because no other tenant had a row in them (§21.7) |
@@ -3249,6 +3437,17 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_subject_locks_total` | counter | `source` (`admin`,`operator`,`identity_provider`), `action` (`locked`,`unlocked`), `last_admin` (`true` when the lock left the tenant with no administrator on record, else `false`) |
 | `aep_tenants` | gauge | `status` |
 | `aep_workflows_refused_total` | counter | `reason` (`tenant_limit`) |
+
+**The console's own, served by `aep-console`.** The console's server has its own `/metrics`; these five are
+not emitted by `aep-api`.
+
+| Metric | Type | Labels |
+|---|---|---|
+| `aep_console_sessions_active` | gauge | — |
+| `aep_console_logins_total` | counter | `outcome` (`ok`,`state_mismatch`,`token_error`,`id_token_invalid`) |
+| `aep_console_step_ups_total` | counter | `outcome` (`ok`,`subject_changed`,`too_old`,`error`) |
+| `aep_console_csp_violations_total` | counter | `directive`, `session` (`yes`, `no`) |
+| `aep_console_proxy_seconds` | histogram | `method`, `status_class` |
 
 ---
 
@@ -3325,9 +3524,10 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 | `AEP_AUTH_GROUP_ATTRIBUTES` | `team=/teams,department=/departments,region=/regions` | Attribute name = group prefix. The attribute is the last segment of the one group the caller is in directly under the prefix |
 | `AEP_AUTH_ROLES_CLAIM` | `roles` | The roles of a service account; a person's roles only with `AEP_AUTH_ROLES_SOURCE=claim` |
 | `AEP_AUTH_ATTRIBUTE_CLAIMS` | `team,department,region` | Only with `AEP_AUTH_ROLES_SOURCE=claim`: claims copied into `Principal.attributes` |
-| `AEP_AUTH_ALLOWED_CLIENTS` | `aep-portal,aep-dev-cli` | The `azp` values a person's token may carry. `aep-dev-cli` is refused outside `dev`/`test` |
+| `AEP_AUTH_ALLOWED_CLIENTS` | `aep-portal,aep-console,aep-dev-cli` | The `azp` values a person's token may carry. `aep-dev-cli` is refused outside `dev`/`test` |
+| `AEP_AUTH_DPOP_EXEMPT_CLIENTS` | `aep-console` | The clients whose tokens are accepted without proof of possession when `AEP_AUTH_DPOP=require`. Confidential clients only — one with no server holds its tokens in a browser and is not exempt; the platform refuses to start if a client with no server is listed. The console is exempt because its tokens never reach a browser |
 | `AEP_OPERATOR_TENANT` | *(none; `acme` when unset in `dev`/`test`)* | The tenant whose subjects may hold operator permissions (§21.1). It has no default outside `dev`/`test`: a deployment that forgets it does not start, rather than quietly making some tenant the operator |
-| `AEP_ADMIN_MAX_AUTH_AGE_S` | `900` | How recent a person's sign-in must be for an administrative write (300–86400) |
+| `AEP_ADMIN_MAX_AUTH_AGE_S` | `900` | How recent a person's sign-in must be for the calls listed in §6 (300–86400) |
 | `AEP_ADMIN_TWO_PERSON` | `true` | Whether sensitive grants and security-setting changes wait for a second person (§21.3). `false` is refused outside `dev`/`test` |
 | `AEP_ADMIN_CHANGE_TTL_S` | `259200` | How long a held change waits before it expires |
 | `AEP_SUBJECT_LOCK_CACHE_S` | `30` | How long a process serving requests may go on trusting that a subject is not locked and a service client not disabled (5–300). Durable steps do not use the cache: they read the lock itself (§21.4) |
@@ -3407,7 +3607,7 @@ after it was registered would otherwise be read, silently, as an application peo
 
 Two variables belong to an optional hardening work package and are added to the table above by it, with
 their start-up validation: `AEP_AUTH_EXTRA_ISSUERS` (a tenant with an identity provider of its own) and
-`AEP_AUTH_DPOP` (proof-of-possession tokens for the portal) — WP-10.4. The same milestone adds two
+`AEP_AUTH_DPOP` (proof-of-possession tokens for clients with no server, such as the collections portal; `AEP_AUTH_DPOP_EXEMPT_CLIENTS`, above, names the clients that need none) — WP-10.4. The same milestone adds two
 endpoints outside `/v1`, both specified in WP-10.1: `/mcp` and `/.well-known/oauth-protected-resource`.
 
 One variable is read by the test suite and by no process, and is therefore not a `Settings` field:
@@ -3745,6 +3945,7 @@ service clients), `aep.policies` (permission scopes, bindings, replay, the acces
 | `platform.understanding.review` · `platform.knowledge.review` · `platform.guards.review` | tenant | yes |
 | `platform.quality.review` · `platform.requests.inspect` | tenant | yes |
 | `platform.knowledge.ingest` | tenant | yes |
+| `platform.insights.read` | tenant | no |
 | `data.clearance.restricted` | tenant | yes |
 
 ```python
@@ -3755,6 +3956,8 @@ MACHINE_PERMISSIONS: frozenset[str]             # the platform permissions a ser
 def is_operator_permission(p: str) -> bool      # true for a wildcard that could match one: 'platform.*', 'platform.registry.*'
 def is_operator(tenant_id: str, settings) -> bool   # tenant_id == AEP_OPERATOR_TENANT
 ```
+
+`platform.insights.read` opens figures and never content: the quality summary and its failure modes (`quality.read`), the usage totals (`usage.read`) and three reports of §6 (`reports.read`: approvals, cost, guards; the approvals report without its per-approver section). It does not open the quality-evidence report. It is not sensitive, because what it opens is counts, rates and identifiers, never the text of a request. The use case's owner holds it (04 §2.3).
 
 A machine does work; it does not administer (04 §3.8). A `service:` principal may be bound any permission a
 pack declares and, of the platform's, only `MACHINE_PERMISSIONS` — the two registry ones being operator
@@ -3871,6 +4074,20 @@ its principal and the same count. For a purge: the tenant, its `purge_after`, th
 the row counts of the map. It is computed by the platform from stored state, never supplied by the
 requester.
 
+When a change is held for a second person, the platform queues, in the same transaction, the notification `change.waiting` (§13.6) for the principals bound to the permission in the
+column "Who confirms" — in the tenant, never the requester alone — so that the second person learns that one
+waits. This holds for an operator's `pack_enable` too: the principals bound to `platform.access.admin` in that tenant are told. Only `tenant_purge`, which no tenant permission confirms, queues nothing.
+
+`GET /v1/admin/changes` and `GET /v1/admin/changes/{change_id}` return a change only to its requester and to
+people who could decide it (they hold the permission its kind needs in that tenant), and to an operator through
+the `?scope=operator` view below, under the same `?tenant_id=` rule; a change the caller may not see is absent
+from the list and `404` by id. There is no separate policy action: it is a filter in the service. The notice's
+link opens it. An operator holding
+`platform.tenants.manage` may also call the list with `?scope=operator`: the pending changes of **every**
+tenant that wait for an operator — the kinds `tenant_purge` and `pack_enable` — each with its `tenant_id`,
+as the list returns them. A `pack_enable` queues a notice to the tenant's access administrators but none to a second operator, and
+a `tenant_purge` queues none, so this is how a second operator finds them; it is also what the operator's `changes` queue counts (§5.8). `change` is never in the answer to anyone but the requester.
+
 `POST /v1/admin/changes/{change_id}/decision` — `{ "decision": "approve" | "reject" | "cancel", "comment": "…" }`
 (an operator deciding a change of another tenant names it with `?tenant_id=`; the change is looked up in
 that tenant's session, so an id of any other tenant is `404`):
@@ -3894,7 +4111,8 @@ Locking a subject cancels that subject's own pending changes (`cancelled`, decid
 A pending change past `expires_at` is expired whoever looks at it: a decision on it marks it `expired` and
 answers `409`, and the list shows it as `expired`. The job `admin_changes_expire` marks the rest hourly.
 
-**Settings.** `PATCH /v1/admin/tenants/{tenant_id}/settings` takes a JSON merge patch of `TenantSettings`
+**Settings.** `GET /v1/admin/tenants/{tenant_id}/settings` returns `{ "settings": TenantSettings,
+"settings_version": int }`. `PATCH /v1/admin/tenants/{tenant_id}/settings` takes a JSON merge patch of `TenantSettings`
 (§3.4) and an `If-Match: <settings_version>` header. The result is validated as a whole. Each key belongs to
 one class — `SETTING_CLASS` maps every leaf key of `TenantSettings` exactly, since two keys under the same
 prefix can differ, and a key the map does not list is treated as `security`:
@@ -3920,6 +4138,12 @@ caller holds both rights over one tenant.
 
 Applying a settings change increments `settings_version`, drops the tenant cache, and audits
 `tenant.settings_changed`.
+
+**Asking first.** `PATCH …/settings?dry_run=true` and `POST …/role-bindings?dry_run=true` run every check of
+the real call and answer `200 { "would": "apply" | "hold", "summary": {…} }` — the summary a second person
+would be shown — or the refusal the real call would give. They change nothing, hold nothing and audit
+nothing. A channel uses them to tell a person, before they send a change, whether it will take effect at
+once or wait for a second person; it keeps no copy of the rules that decide that.
 
 With `AEP_ADMIN_TWO_PERSON=false` (`dev`/`test` only) nothing is held — except a purge, which needs its two
 operators in every environment; every rule that refuses still applies.
@@ -3993,6 +4217,8 @@ same `403`. A subject erasure (03 §13) deletes the subject record and keeps the
 
 ### 21.5 Service clients
 
+`GET /v1/admin/tenants/{tenant_id}/service-clients` returns the tenant's machine callers, each
+`{ "client_id", "purpose", "status", "changed_by", "changed_at", "created_at" }`.
 `PUT /v1/admin/tenants/{tenant_id}/service-clients/{client_id}` — `{ "purpose": "…", "status": "active" | "disabled" }`
 (purpose 10–200 characters). Operator only. A client id already registered to another tenant is
 `409 conflict.state`: one client, one tenant, for ever — moving it is deleting it and registering a new one.
@@ -4204,7 +4430,8 @@ with the stored decision.
 `aep policies replay --bundle <dir> [--since 7d] [--tenant <id>] [--expect <file>]` exits non-zero when a
 change is not listed in `--expect` (a YAML list of `{ rule, capability_id, to }`).
 
-`GET /v1/admin/access/report?since=90d` returns the sections of 04 §4.8 as JSON; `aep access report --tenant
+`GET /v1/admin/access/report?since=90d` returns the sections of 04 §4.8 as JSON, with `report_sha256` — the
+hash of the report's canonical JSON (§3.10), which is what a review quotes; `aep access report --tenant
 <id> [--format md|json]` prints them. `POST /v1/admin/access/explain`:
 
 ```json

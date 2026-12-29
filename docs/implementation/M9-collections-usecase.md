@@ -14,6 +14,9 @@ changes in this milestone except where a work package says so explicitly.
 - The evaluation suites of usecases/02 §12 pass their gates; `/api/chat` is retired or its retirement is blocked
   by a stated, measured gap.
 
+Asking, approving and reviewing are done in the console of [M11](./M11-console.md), not in `web/`: WP-9.6, the
+portal, needs WP-11.4 and WP-11.5.
+
 Before starting: `make stack-up && make local-build && make aep-durable-up` must work, and `make aep-verify`
 must be green. Rules for every work package: [00-plan.md §3](./00-plan.md).
 
@@ -578,7 +581,7 @@ audited result — journey 6.
   the run that was started. `collections.data.ingest`: workflow, tier R2, routable, no intent. The step `load`
   declares the two `approvalEvidence` entries of usecases/02 §8.2.
 - **Notification.** `deploy/compose/aep.yml` leaves `acme`'s `notifications.webhook_url` unset: locally the
-  Approvals page is the inbox. The pack README documents the three settings a deployment sets and shows the
+  console's Approvals page (WP-11.4) is the inbox. The pack README documents the three settings a deployment sets and shows the
   message a channel bridge receives.
 - **Workflow manifest** exactly as usecases/02 §8.2.
 - **Outcome.** A dbt test failure is a `completed` workflow whose result says the load ran and the tests failed,
@@ -647,11 +650,11 @@ already ingests and say in the README that the owners are to confirm it.
 
 ---
 
-## WP-9.6 — The portal
+## WP-9.6 — The collections portal
 
-**Goal.** Sign-in, the assistant page, approvals, the governed ingest page and the page where an expert reviews answers — every journey usable in a browser.
-**Size.** L · **Depends on.** WP-9.3, WP-9.5, WP-5.8, WP-6.10
-**Read first.** usecases/02 §11, §1.2, §3.1; 02 §5 (all, §5.11 closely), §6 (the `/v1/admin/quality/…` rows), §11.6 (the `query` output only), §13.2–§13.4, §13.7; 04 §9.6; 06 §6.7; 07 §2.4; 04 §2.1 (the `aep-portal` client); then
+**Goal.** The use case's own pages work under sign-in and hand over to the console for everything the platform provides: asking, approving and reviewing are the console's pages (WP-11.4, WP-11.5), not rebuilt in `web/`.
+**Size.** M · **Depends on.** WP-9.3, WP-9.5, WP-11.4, WP-11.5
+**Read first.** usecases/02 §11, §1.2, §3.1; 02 §5.1 (the request body, including `channel`) and the rows of §6 for `GET /v1/me` and `GET /v1/workflows/{workflow_id}`; 07 §2.4; 04 §2.1 (the `aep-portal` client); [M11](./M11-console.md) (WP-11.3: the console's address and `deploy/console/links.yaml`; WP-11.4: `/ask` and `/approvals/{approval_id}`); then
 `web/src/App.tsx`, `web/src/api/client.ts`, `web/src/pages/ChatPage.tsx`, `IngestPage.tsx` and their tests.
 
 ### Deliverables
@@ -661,107 +664,37 @@ already ingests and say in the README that the owners are to confirm it.
 | `web/package.json` | `react-oidc-context`, `oidc-client-ts` (respecting the project's release quarantine) |
 | `web/src/auth/` | `AuthProvider.tsx`, `useCaller.ts`, `RequireRole.tsx` |
 | `web/src/api/client.ts` | Bearer token on every call; on `401`, one silent renew and one retry |
-| `web/src/api/aep.ts` | `postRequest`, `getRequest`, `streamEvents`, `putFeedback`, `listApprovals`, `getApproval`, `decideApproval`, `confirmAction`, `startProposal`, `getWorkflow`, `getMe`, `listReviews`, `getReview`, `postVerdict`, `getQualitySummary` |
-| `web/src/lib/sse.ts` | A `fetch`-based server-sent-events reader (the browser's `EventSource` cannot send an `Authorization` header) |
-| `web/src/pages/AssistantPage.tsx` | Replaces `ChatPage.tsx` |
-| `web/src/pages/ApprovalsPage.tsx` | New |
-| `web/src/pages/IngestPage.tsx` | Stage, start, follow, link to the approval |
-| `web/src/pages/ReviewPage.tsx` | New: route `/review` — the queue, one item, the verdict, the week's counts |
-| `web/src/components/` | `AnswerCard`, `Interpretation`, `VerifiedMark`, `SuggestedQuestions`, `FeedbackButtons`, `ArtifactTable`, `Citations`, `HowAnswered`, `UserMenu`, `ConfirmationCard`, `ProposedActions`, `ReviewRecord`, `VerdictForm`, `QualityWeek` |
+| `web/src/api/aep.ts` | Reduced to what the Ingest page and the header need: `postRequest`, `getRequest`, `getWorkflow`, `getMe` |
+| `web/src/pages/IngestPage.tsx` | Stage, start, follow, link to the approval in the console (the id is read from the `RequestResult` of the page's own request) |
+| `web/src/components/` | The header, with a link "Ask the assistant" to the console and the organisation name (`UserMenu` and what it needs) |
 | `web/nginx.conf`, `web/vite.config.ts` | The `/v1` proxy (07 §2.4) |
-| `deploy/compose/aep.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority and client id |
+| `deploy/compose/aep.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority, the client id and the console's address `VITE_CONSOLE_URL` |
 | Tests beside each file | Below |
+
+The Assistant, Approvals, Review and Guard-findings pages, `web/src/lib/sse.ts` and the components and tests that
+belonged to them (`AssistantPage`, `ApprovalsPage`, `ReviewPage`, the guard-findings page, `AnswerCard`,
+`ConfirmationCard`, `ProposedActions`, `ReviewRecord`, `VerdictForm`, `QualityWeek` and the rest) are not built
+here: they are the console's, specified in WP-11.4 and WP-11.5.
 
 ### Specification notes
 
 - **Sign-in.** Authorization-code flow with PKCE, client `aep-portal`, scopes `openid profile organization aep`.
   Tokens live in memory (`InMemoryWebStorage` for the user store) — not `localStorage`, not `sessionStorage`.
   Silent renewal with the refresh token. With no `VITE_OIDC_AUTHORITY`, the portal runs anonymously against an
-  API in disabled mode and hides the assistant, approvals and governed-ingest features.
-- **Assistant page.** One conversation id per browser session. Submit → `POST /v1/requests`; `200` renders
-  immediately; `202` opens the event stream and shows task progress until a terminal event, then fetches the
-  result. A `202` is not only for a write that waits for a person: an inline read that outlasts
-  `AEP_SYNC_TIMEOUT_S` is answered `202` too and keeps running (02 §5.1), so the page follows every `202` the
-  same way and never shows a slow read as an error. Renders: answer text with its `[n]` markers linked to the sources list; each artifact as a table; citations as a numbered list showing title, section (`heading_path`), page when present, the "updated" date, an "Approved answer" badge for that `kind`, and the citation's `quote` set as a quotation; for a retrieval answer the `Searched for` line (`output.interpretation`) under the text; a visible note for the `partial_answer` warning;
-  clarification options as buttons that send the option as the next message; an approval-pending notice with a
-  link; `output.warnings` as a muted note; and a collapsible "How this was answered" panel with intent,
-  capability, execution mode, and — for metric answers — the executed query from the artifact.
-- **Metric answers.** Directly under the text, always visible: `output.interpretation` ("Cure rate by Team ·
-  Delinquency bucket = 90+ dpd · all dates"); a "Verified by <name> on <date>" mark when the table artifact's
-  data has `verified`; "Data as of <time>" from `last_refresh_time`; a note when `truncated` or a warning in
-  the artifact says the table is partial. When the answer's data has `cannot_answer`, show its `suggestions`
-  as buttons that send the suggestion as the next message. A person should be able to see what was computed
-  without opening anything.
-- **Feedback.** Thumbs up and down on every completed answer → `PUT /v1/requests/{id}/feedback`; a down
-  rating offers the reasons of 02 §5.9. This is what feeds the review queue during the pilot.
-- **Rendering a result** (02 §5.10 — these are contract rules, not preferences). Answer text through a
-  Markdown renderer configured with raw HTML off, images off and links opened with
-  `rel="noopener noreferrer"`, the destination host shown on hover; never `dangerouslySetInnerHTML`; no link
-  preview and no fetch of any URL the answer contains. Table cells, citation titles and quotes, evidence
-  values and every field of a confirmation or a proposal are rendered as text nodes. The CSV download of an
-  artifact prefixes a cell beginning `=`, `+`, `-`, `@`, tab or carriage return with an apostrophe. When
-  `warnings` contains `content_removed`, show "Some content was removed from this answer." under it.
-- **Guard findings page** (route `/admin/guards`, shown to holders of `platform.guards.review`). A table
-  from `GET /v1/admin/guard-findings` — time, stage, label, source, action, mode, score, the excerpt when
-  present — with filters for stage and verdict and two buttons per row, "Correct" and "False alarm", posting
-  the verdict. A second tab, shown to holders of `platform.knowledge.review`, lists the documents that
-  screening has kept out — the findings with `stage=ingest`, grouped by source and document — with Release
-  and Quarantine buttons that post the document's id and require a reason of ten characters. Tests: `findings table renders excerpt as plain text`;
-  `verdict button posts and updates the row`; `release requires a reason`; `csv export neutralises a
-  formula cell`; `answer with content_removed shows the note`.
-- **Approvals page.** Two tabs: `scope=assigned` (pending first) and `scope=mine`. Each record shows the
-  summary, the consequences, the exact payload as a key-value table, the evidence as a second table (a value
-  marked `untrusted` is rendered as plain text with a "from untrusted content" label, never as Markdown or a
-  link), "Cannot be undone" when `reversible` is false or the undo title otherwise, why approval was demanded,
-  the taint sources when present, and each acknowledgement as an unticked checkbox. Approve is disabled until
-  every box is ticked; reject needs a reason of three characters or more; both send back the `payload_hash`
-  that was displayed and, for approve, the ticked positions. On `401 auth.step_up_required` the page calls
-  `signinRedirect({ max_age })` with the value from the `WWW-Authenticate` challenge, keeps the pending
-  decision in memory across the redirect, and repeats it once. Errors `approval.self_approval`,
-  `approval.expired`, `approval.mismatch` and `approval.incomplete` each have a specific message.
-- **Confirmation and proposed actions** (assistant page). A result with `status = waiting_confirmation`
-  renders `ConfirmationCard` from `result.confirmation`: the prompt, the payload table, "Cannot be undone"
-  where true, "Then it goes to an approver" when `approval_follows`, a countdown to `expires_at`, and Confirm
-  and Cancel buttons that call `POST /v1/approvals/{id}/confirmation` with the displayed hash; a typed
-  "confirm" or "cancel" in the message box works as well because the platform handles it.
-  `output.proposed_actions` render as `ProposedActions`: one button per entry labelled with its `summary`
-  (plain text), a "based on untrusted content" note when `tainted`; pressing one posts
-  `invoke: { proposal_id }` in the same conversation and disables the button. The collections pack offers no
-  proposal and no text-origin write in this release; the tests use recorded results.
+  API in disabled mode and hides the governed-ingest features and the links to the console.
 - **Ingest page.** Pick table → choose file → stage (collections API) → show rows, columns, checksum → "Request
-  load" (`POST /v1/requests` with `invoke`) → follow `GET /v1/workflows/{id}` every 5 seconds → final result.
-- **Review page** (route `/review`, shown to a caller who holds `platform.quality.review`; which items the caller is offered
-  is decided by the server (02 §5.11): metric answers only with `collections.quality.review`, policy and
-  catalogue answers without it, a restricted document only to a reader of it). Rendering follows 02 §5.10 as everywhere.
-  - *Queue.* `GET /v1/admin/quality/reviews` — random items first, then oldest, as the endpoint returns them (only the three capabilities of the pack's objectives are sampled; loads appear only if flagged; the caller's own requests are never listed):
-    capability, stratum, the reasons a flagged item was flagged, age, and the caller's own verdict when there is
-    one (`my_verdict`, carrying `decided_at`). Filters for status, capability, stratum and reason. The list carries ids and labels, no text, and the
-    page adds none — a reviewer cannot skim: opening an item marks it read. An item the caller may not review is not in the list; opening one by address that was
-    removed gives "This item is not available to you" on `404`. On `403` the page says review is not switched on
-    for this organisation, or that the caller lacks a permission; it does not guess which.
-  - *Item.* `GET /v1/admin/quality/reviews/{review_id}` — which marks the item read for this reviewer, so the page
-    fetches it only when the reviewer opens it, never to prefetch. It shows the record: the question and the
-    conversation turns (the asker's own earlier turns; an earlier answer the reviewer could not have been
-    given reads "withheld" and the page shows it so), the answer with its citations or its table and what ran, the evidence (the passages
-    offered and the statements removed; for a metric answer the typed query, its interpretation and the
-    rows), the user's rating and reason, the checks and evaluator results, and the versions. A part whose
-    retention has passed is shown as "no longer kept". There is no subject id and no feedback comment (the
-    endpoint does not return them), and the page shows no name for the asker. Every value is a text node; the
-    evidence is plain text; an untrusted value is labelled as in the Approvals page.
-  - *Verdict.* Pass, Fail, Unsure. Fail asks for exactly one failure mode from the `failure_modes` the item response carries (the page never posts `modes_version`; the server records it), or
-    `other` with a note of 1 to 500 characters; the buttons are disabled until that is so. An optional
-    "what the right answer would have been" text field (at most 2000 characters) is sent as `expected`.
-    "Cannot be judged" posts `{ "dismiss": true, "note" }`. A verdict can be changed for 24 hours from its
-    `decided_at` (the second call replaces the first): the page shows when that window ends. After that the
-    server answers `409 conflict.state` and the page shows the verdict as final; an item that needs two verdicts
-    and has both is locked at once. For such an item the page shows nothing of the other reviewer's.
-    After a verdict the page opens the next item of the queue.
-  - *The week.* `GET /v1/admin/quality/summary` — a list of `QualityWeek`: for each capability `sampled`, `reviewed`,
-    `no_eligible_reviewer`, `expired`, `passed`, `failed`, `unsure` and `figure` with its interval, never a bare
-    percentage. When `complete` (or, for the four-week figure, `complete_4w`) is false the page says so beside the figure.
-  - *Failure modes.* Rendered from the list the item response carries; the page keeps no copy of the pack's list.
+  load" (`POST /v1/requests` with `invoke` and `"channel": "portal"`) → follow `GET /v1/workflows/{id}` every 5
+  seconds → final result. The page reads the approval's id from the `RequestResult` of its own request: the `202` answer of `POST /v1/requests`, then `GET /v1/requests/{request_id}` (`getRequest`) while the workflow runs — when either shows an approval pending (its `approval` member, 02 §5.2) the page links to
+  `<VITE_CONSOLE_URL>/approvals/{approval_id}`; the approver decides there, and this page shows the workflow
+  complete when it is.
+- **The header and the menu.** The header shows the organisation name and a link "Ask the assistant" to
+  `<VITE_CONSOLE_URL>/ask`. The old ChatPage is removed, and its menu entry becomes that link. No page of this
+  work package asks, approves or reviews anything.
+- **The links file.** This work package does not edit `deploy/console/links.yaml`: the entry `collections-portal` is created by WP-11.3, which owns the file, and the console's link back to the portal reads it from there.
 - **Visibility.** Pages are hidden when `GET /v1/me` shows the caller lacks the permission. This is a
   convenience; every endpoint enforces.
+- **Configuration.** `VITE_OIDC_AUTHORITY`, `VITE_OIDC_CLIENT_ID` and `VITE_CONSOLE_URL` are build arguments of
+  the `web` service (usecases/02 §11).
 - Follow the existing code's conventions (TanStack Query, the component and test layout already in `web/src`).
 
 ### Tests
@@ -770,65 +703,39 @@ Vitest and Testing Library, in the style of the existing page tests:
 
 `client.test.ts`: `sends bearer token`; `renews once on 401 then retries`; `gives up after second 401`.
 
-`sse.test.ts`: `parses multi-line data`; `ignores comments`; `tracks last event id`; `reconnects with
-Last-Event-ID`; `stops on terminal event`.
-
-`AssistantPage.test.tsx`: `renders completed answer with table and citations`; `citation shows quote, section and updated date`; `approved answer citation shows badge`; `marker links to its citation`; `partial answer shows note`; `searched-for line shown when question was rewritten`; `shows interpretation and
-verified mark for a metric answer`; `shows partial-table note when truncated`; `cannot-answer suggestions send
-the next message`; `thumbs down sends feedback with a reason`; `clarification option sends
-follow-up in same conversation`; `202 follows the stream to completion`; `a read answered 202 is followed to its answer, with no error shown`; `refusal shows the message without
-a stack`; `approval-pending notice links to approvals`; `how-answered panel shows routing`; `model text with
-an image tag renders no image`.
-
-`ApprovalsPage.test.tsx`: `lists assigned approvals`; `approve sends displayed payload hash`; `reject requires
-comment`; `self-approval error is shown`; `mismatch error is shown`; `approve is disabled until every
-acknowledgement is ticked`; `evidence table renders untrusted value as plain text`; `irreversible action is
-labelled`; `step-up challenge re-authenticates and repeats the decision once`.
-
-`ConfirmationCard.test.tsx`: `confirm sends displayed hash`; `cancel sends cancel`; `shows approver-follows
-note`; `expired card disables both buttons`. `ProposedActions.test.tsx`: `button label is the platform
-summary`; `press posts proposal id only`; `tainted proposal is labelled`; `pressed button is disabled`.
-
-`IngestPage.test.tsx`: `stages then requests load`; `shows waiting for approval`; `shows dbt failure as a
+`IngestPage.test.tsx`: `stages then requests load`; `request load sends channel portal`; `shows waiting for approval`; `waiting for approval links to the console approval address` (a fixture: the `202` answer, and a `GET /v1/requests/{request_id}` result, each with an `approval` member and `status` `waiting_approval`; the link ends in that `approval_id`); `shows dbt failure as a
 completed load with failed tests`.
 
-`ReviewPage.test.tsx`: `lists the queue with no text and random items first`; `opening an item fetches it once`;
-`item shows question, answer with citations, evidence and rating`; `item shows no subject id and no comment`;
-`expired part reads no longer kept`; `evidence and answer render as text, not markup`; `fail needs a failure mode`;
-`other needs a note of at most 500 characters`; `pass posts the verdict and opens the next item`;
-`expected answer is sent as expected and is capped at 2000 characters`; `cannot be judged posts dismiss with a note`;
-`a changed verdict within 24 hours replaces the first`; `409 shows the verdict as final`;
-`403 explains that review is not available`; `404 shows the item as unavailable`;
-`summary shows the figure with its interval and says so when complete is false`;
-`page is hidden without platform.quality.review`; `withheld earlier turn is shown as withheld`; `window end is shown from decided_at`; `a locked item cannot be changed`; `page never posts modes_version`; `failure-mode picker offers the list the item came with`; `own request is never in the list`.
-
 `RequireRole.test.tsx`: `hides children without permission`.
+
+`Header.test.tsx`: `shows the link "Ask the assistant" to the console's ask address`; `shows the organisation name`; `without an authority there is no console link`.
 
 ### Acceptance
 
 ```bash
 make web-test
-make stack-up && make local-build && make aep-durable-up
-# then, in a browser at http://localhost:3000, the seven journeys of usecases/02 §1.2:
-#   alice: metric question + follow-up; policy question; catalogue question; pipeline health; stage a file and request the load
-#   bob:   approve alice's load; ask for all teams and see only late_stage
-#   erin:  metric question shows every team and names
+make stack-up && make local-build && make aep-durable-up     # with the console (WP-11.3) running at http://localhost:3100
+# then, in a browser, the journeys of usecases/02 §1.2 that cross the two applications (portal http://localhost:3000, console http://localhost:3100):
+#   alice: in the console (http://localhost:3100/ask) asks a metric question; in the portal (http://localhost:3000, Ingest page) stages a file and requests the load
+#   bob:   in the console, opens the link from the portal's Ingest page (http://localhost:3100/approvals/{approval_id}) and decides alice's load; in the portal the Ingest page then shows the workflow complete;
+#          in the console (http://localhost:3100/ask) asks for all teams and sees only late_stage
+#   erin:  in the portal her request for a load is refused
 #   a reviewer (a user a tenant administrator has bound `platform.quality.review` and `collections.quality.review` to, with a second
-#          administrator confirming): the Review page lists alice's sampled answer, shows it with its evidence and no name, takes a verdict
+#          administrator confirming): in the console's Review page (http://localhost:3100/review) judges one answer, and may then press "Show why this was in my queue" (its reasons were withheld until then)
 # Record each journey's result in the report (works / does not, with the request id).
 ```
 
 ### Out of scope
 
 Token-by-token streaming, a design refresh, mobile layout, internationalising the portal chrome, embedding the
-assistant in Teams or Slack.
+assistant in Teams or Slack, and every page for asking, approving or reviewing (the console's).
 
 ### Pitfalls
 
 - A token in `localStorage` is readable by any injected script. Keep it in memory and accept the re-login on
   refresh that the refresh token then makes silent.
-- The approver must see what will run: display the payload the API returned, and send back its hash unchanged.
-  Do not recompute or reformat the hash client-side.
+- Do not rebuild any platform page in `web/`. A second place to approve or review is a second place to keep the
+  rules right (the hash sent back unchanged, what a reviewer is shown before judging); the console has them once.
 - nginx fails to start if an upstream name does not resolve; use the resolver-variable form in 07 §2.4.
 
 ---
@@ -852,7 +759,7 @@ through the three steps of usecases/02 §13.
 | `Makefile` | `aep-eval-collections` (needs the stack); `eval-compare` — `aep eval compare $(A) $(B)`, the cases that changed between two stored runs (06 §6.4; 07 §4). There is no `--max-regression` anywhere in the pack's targets or in the nightly: a regression is a set of flipped cases |
 | `docs/usecases/02-migration-report.md` | Old against new on the same questions: accuracy and latency |
 | `api/` | Step 3 removals — **only if the gate is met** (below) |
-| `web/src/pages/RunsPage.tsx` | The token and cost panel reads per-request usage — the `usage` of `GET /v1/requests/{request_id}` (02 §5.3), which a request's owner may read — for the requests the person made in this session, as usecases/02 §13 says. It does not read `GET /v1/admin/usage`, which needs `platform.tenant.admin` or `platform.audit.read`: the page is open to the collections roles and `data_steward`, and they would get `403`. Test in `RunsPage.test.tsx`: `cost panel shows request usage and calls no admin endpoint` |
+| `web/src/pages/RunsPage.tsx`, `RunsPage.test.tsx` | In the removal step only (step 3): the token panel that read per-request usage for chat is removed with the old chat — the portal has no page that asks questions, so nothing feeds it. Cost is read on the console's `/quality/cost` (WP-11.6); the portal reads no usage endpoint |
 | `README.md`, `ARCHITECTURE.md` | Describe the system as it now is; point to `docs/` |
 
 ### Specification notes
@@ -893,7 +800,7 @@ through the three steps of usecases/02 §13.
   --baseline latest-approved`, which compares by case (any pass-to-fail in `mock`; lopsided flips by the sign
   test, or a `critical` case, in `live`); activation runs the same comparison (`aep eval run --release <id> … --baseline latest-approved`, 06 §6.4). A case in the baseline and absent from the run counts as a pass-to-fail flip when it passed, so every case carries an `id` (a case edited without one is a removal and an addition), a suite removed counts as all its cases removed, and a deliberate removal is accepted by `aep eval approve-baseline <run> --actor … --reason …` on a run whose gates passed — refused to the release's submitter, audited as `evaluation.baseline_approved`. The first activation has no baseline for a suite ("no baseline") and is judged on its gates alone. `make eval-compare` is how a person reads the flips between two runs.
 - **Migration.**
-  1. *Side by side* — already true since WP-9.2 and WP-9.6. The report compares the old harness (`make eval`)
+  1. *Side by side* — the portal has no chat page after WP-9.6: people ask in the console's *Ask* page (WP-11.4), and `/api/chat` remains an endpoint, with its deprecation header, until the parity gate. The comparison is run by the evaluation suites, not by people in two pages. The report compares the old harness (`make eval`)
      with `collections.semantic_query` on the same questions: run both, then `aep eval compare` between two stored
      runs of the new suite for the flips, and write the figures into the report by hand with their intervals. This phase is
      the pilot of deep-dives/01 §6: review is enabled for the tenant, and the report includes, from the review
@@ -905,7 +812,7 @@ through the three steps of usecases/02 §13.
      itself needs a decision that is not yours — which provider may see confidential rows, usecases/02 §15): if
      the old endpoint scores lower on the same questions, that is recorded in the report, and the new path
      still has to meet the gate on its own.
-  3. *Removal* — delete the files and dependencies listed in usecases/02 §13 and export then drop
+  3. *Removal* — delete the files and dependencies listed in usecases/02 §13 (the endpoint `/api/chat` and the Runs page's token panel with it) and export then drop
      `platform_ops.llm_calls`.
 
   Step 3 is carried out **only** when the report shows the gate met on a live profile. Without live model
@@ -961,5 +868,5 @@ dataset change being reviewed, live evaluation in CI.
 - Do not tune the benchmark to the assistant. When a case fails, decide first whether the *model of the data*
   is wrong (a missing member, an unclear description), then aliases, then verified queries, the prompt last —
   and never by rewording the question until it passes.
-- Deleting `/api/chat` is irreversible for users of the old page. The gate exists so that removal is a
+- Deleting `/api/chat` is irreversible for any caller of the endpoint. The gate exists so that removal is a
   measured decision.

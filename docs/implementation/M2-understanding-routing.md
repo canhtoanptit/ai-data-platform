@@ -28,7 +28,7 @@ runs a pipeline whose stages are ports.
 |---|---|
 | `aep/pyproject.toml` | Add `redis` (asyncio client; Valkey speaks the same protocol) |
 | `aep/migrations/versions/0003_runtime_core.py` | 03 §5, copied exactly — `requests.timezone`, `requests.run_deadline_at` and `model_calls.purpose` with its ten values, `query` included, and the two columns of deep dive 08, `model_calls.content_ref` (text, null) and `content_expires_at` (timestamptz, null), among them. Nothing writes them until WP-7.1. Use `rls()` for each table (none of them is granted to the export role, so no `auditor_read`), add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
-| `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2) |
+| `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2). `RequestBody.channel` and `RequestContext.channel` (02 §3.3) share one type, `Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"]`, default `api`; `console` is the channel of the platform's own console (WP-11.3 sends it) |
 | `aep/src/aep/api/routers/requests.py` | `POST /v1/requests`, `GET /v1/requests/{id}` |
 | `aep/src/aep/api/routers/conversations.py` | The five endpoints of 02 §5.5 |
 | `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter: `counters.inc("aep_ratelimit_failopen_total")` (`aep.observability.counters`, WP-0.3) |
@@ -103,6 +103,7 @@ runs a pipeline whose stages are ports.
 | `test_rate_limiter_fails_open_without_valkey` | Requests succeed; `counters.value("aep_ratelimit_failopen_total")` increases |
 | `test_delete_conversation_removes_messages_and_audits` | |
 | `test_request_and_completion_are_audited` | |
+| `test_channel_values` | The accepted values of `channel` are exactly `portal`, `console`, `api`, `teams`, `slack`, `mcp`, `a2a`, `eval`; `"console"` is accepted and stored in `requests.channel`; any other value is `422` |
 | `test_model_calls_has_the_content_capture_columns` | After migration 0003, `runtime.model_calls` has nullable `content_ref` (text) and `content_expires_at` (timestamptz); a `model_calls` row inserted without them reads back with both null |
 
 `aep/tests/security/test_tenant_isolation_http.py` (T13): as `dave`, every `GET` on `alice`'s ids → 404 with a

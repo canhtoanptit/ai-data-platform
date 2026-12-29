@@ -69,7 +69,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Cases |
 |---|---|
-| `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture`; `test_content_capture_accepts_three_values` (`metadata_only`, `reference`, `full` load in `dev`/`test`; any other value is a validation error); `test_prod_allows_reference_content_capture` (`reference` passes `validate_for_env()` in `prod`; `full` is the refusal above) |
+| `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture`; `test_content_capture_accepts_three_values` (`metadata_only`, `reference`, `full` load in `dev`/`test`; any other value is a validation error); `test_prod_allows_reference_content_capture` (`reference` passes `validate_for_env()` in `prod`; `full` is the refusal above); `test_allowed_clients_default` (`AEP_AUTH_ALLOWED_CLIENTS` is `aep-portal,aep-console,aep-dev-cli`) |
 | `test_ids.py` | `test_format_and_prefix`; `test_unknown_prefix_rejected`; `test_ids_sort_by_creation_time` |
 | `test_hashing.py` | `test_key_order_does_not_matter`; `test_unicode_preserved`; `test_nan_rejected`; `test_known_answer` (a fixed input with its expected SHA-256 hard-coded) |
 | `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message` |
@@ -135,8 +135,13 @@ and §3.8 (machine callers); 01 §5.
   groups `/teams/early_stage` and `/teams/late_stage` in `acme`; assign no realm role to any user directly;
   set the organization membership mapper's `addOrganizationId` to true and add the organization group
   membership mapper to the same scope with *Add group role mappings* on; put **no** roles or attribute mapper
-  on the `aep` client scope; contain the eight users of 04 §2.4 with password `password` — `heidi` a member
-  of both organizations with different groups in each; contain the dev-only `aep-dev-cli` client with direct
+  on the `aep` client scope; contain the nine users of 04 §2.4 (`olga`, the use case's owner, with the role `usecase_owner` in `acme`, is defined in the same way as the others) with password `password` — `heidi` a member
+  of both organizations with different groups in each; contain the confidential client `aep-console` beside `aep-portal` (04 §2.1: authorization-code flow
+  with PKCE (S256); the fixed development client secret `aep-console-dev-secret`, which the compose file gives the
+  console as its default (07 §2.3); redirect URI `http://localhost:3100/auth/callback`,
+  post-logout redirect URI `http://localhost:3100/`; back-channel logout URL
+  `http://aep-console:3100/auth/backchannel-logout` with the session id required; default scopes
+  `openid profile aep`, optional scope `organization`); contain the dev-only `aep-dev-cli` client with direct
   access grants; contain the confidential client `kb-sync-acme` with a service account holding
   `knowledge_publisher`, every user flow off, and a mapper that puts the service account's realm roles in
   `roles`. Keep group self-service off and leave unmanaged user attributes disabled.
@@ -180,6 +185,7 @@ and §3.8 (machine callers); 01 §5.
 | `test_databases_and_roles_exist` | `aep`, `aep_test`, `keycloak`, `litellm` exist; the six `aep_*` roles (`aep_purge` among them) and `cube_reader` exist; `aep_ops` has `rolbypassrls`, the others do not, and none of `aep_app`, `aep_control`, `aep_purge` is a member of another role; `vector` is installed in `aep` |
 | `test_keycloak_token_shape` | For `alice`: `iss` is `http://localhost:8180/realms/aep`; `aud` contains `aep-api`; `organization` has the single key `acme`; `organization.acme.realm_access.roles` contains `collections_analyst`; `organization.acme.groups` contains `/teams/early_stage`; `auth_time` is an integer within 60 seconds of now |
 | `test_no_realm_wide_role_or_attribute_claims` | For `alice` and `heidi`: the token has no `roles`, `realm_access`, `team` or `department` claim at its top level |
+| `test_console_client_and_owner_exist` | The realm file defines the confidential client `aep-console` with redirect URI `http://localhost:3100/auth/callback`, and `olga`'s token has `usecase_owner` in `organization.acme.realm_access.roles` and no other role of `acme` than `employee` |
 | `test_dave_is_in_globex` | `organization` has the single key `globex` |
 | `test_member_of_two_organizations_gets_each_ones_roles_only` | `heidi` with `ORG=acme`: roles `["employee"]`, no `hr_staff`. With `ORG=globex`: roles include `hr_staff`. With both organizations requested: two keys in `organization` |
 | `test_user_cannot_change_own_groups` | As `alice`, with her own token, every account-API call that could add or remove a group membership is refused; her next token has the same groups |

@@ -1,7 +1,7 @@
 # Implementation Plan
 
 How the design in [`docs/platform`](../platform/01-architecture.md) and [`docs/usecases`](../usecases/02-collections-pack.md)
-gets built: eleven milestones, sixty-four work packages, each sized for one implementing agent in one session.
+gets built: twelve milestones, seventy-two work packages, each sized for one implementing agent in one session.
 
 **If you are an implementing agent, read §3 and §4 of this file before anything else.**
 
@@ -22,9 +22,10 @@ gets built: eleven milestones, sixty-four work packages, each sized for one impl
 | **M8** Domain-pack enablement | Signed packs installed with no core change; all twenty-five scenarios pass | WP-8.1 – 8.3 | [M8](./M8-domain-packs.md) |
 | **M9** Use case: collections | The existing data platform becomes a governed assistant | WP-9.1 – 9.7 | [M9](./M9-collections-usecase.md) |
 | **M10** Enterprise hardening | Northbound MCP, Kubernetes, the engineering workbench, identity hardening, red-team suite | WP-10.1 – 10.5 | [M10](./M10-hardening.md) |
+| **M11** The console | One place where every person around the assistant does their work (asking, approving, reviewing, owning, administering, auditing, operating), over the public interface, with nothing decided on a command line | WP-11.1 – 11.8 | [M11](./M11-console.md) |
 
 The specification's "initial build scope" (§20) is complete at the end of **M4** plus WP-6.1 and WP-6.2.
-The platform's definition of done (§22) is met at the end of **M8**. M9 is the first business value.
+The platform's definition of done (§22) is met at the end of **M8**. M9 is the first business value; its portal work package (WP-9.6) needs WP-11.4 and WP-11.5 of M11, because the pages for asking, approving and reviewing are the console's.
 
 ### 1.1 Order and parallelism
 
@@ -77,7 +78,6 @@ flowchart LR
     W56 --> W82
     W58 --> W82
     W57 --> W95
-    W58 --> W96
     W32 --> W54[5.4 transaction tokens]
     W33 --> W61[6.1 knowledge store]
     W61 --> W62[6.2 retrieval answers]
@@ -111,7 +111,6 @@ flowchart LR
     W68 --> W82
     W69 --> W82
     W611 --> W82
-    W610 --> W96
     W65 --> W71
     W67 --> W71
     W66 --> W72
@@ -178,6 +177,8 @@ flowchart LR
     W92 --> W95
     W93 --> W96[9.6 portal]
     W95 --> W96
+    W114 --> W96
+    W115 --> W96
     W96 --> W97[9.7 evaluation + migration]
     W83 --> W101[10.1 northbound MCP]
     W74 --> W102[10.2 Kubernetes]
@@ -186,6 +187,19 @@ flowchart LR
     W52 --> W104
     W72 --> W105[10.5 red team + event bus]
     W42 --> W105
+    W82 --> W111[11.1 interface: reads]
+    W111 --> W112[11.2 decisions + notices]
+    W111 --> W113[11.3 console server + shell]
+    W113 --> W114[11.4 ask + approvals]
+    W113 --> W115[11.5 review]
+    W112 --> W115
+    W113 --> W116[11.6 owner + auditor]
+    W112 --> W116
+    W113 --> W117[11.7 tenant administration]
+    W112 --> W117
+    W113 --> W118[11.8 operator]
+    W112 --> W118
+    W113 --> W102
 ```
 
 Rules for scheduling:
@@ -205,8 +219,20 @@ Rules for scheduling:
   parts of M7 they stand on — WP-6.9 after WP-7.2 (the evaluation harness and its egress recorder), WP-6.11
   after WP-7.2 and WP-7.4. M6 is therefore complete only once those have merged; nothing else in M6 waits
   for them.
+- M11 is numbered last but stands directly on the complete platform: WP-11.1 starts once WP-8.2 has merged, and
+  WP-11.1 to WP-11.5 are built **before** WP-9.6, which needs WP-11.4 and WP-11.5.
+  WP-11.4 to WP-11.8 are independent of one another once WP-11.3 and WP-11.2 have merged. None of M11 carries a
+  migration: the one table change it needs (`runtime.notifications`) is made in the migration that creates the
+  table. The Rego and static-rule changes for the console's reads (04 §4.3) and the permission
+  `platform.insights.read` are built in WP-11.1, whose endpoints and tests need them; WP-11.2 keeps the rules of
+  its own decisions.
+- **Work packages handed over in parts.** Four M11 work packages are more than one session and say so in their
+  size line (for example `**Size.** L, three parts`): WP-11.1 in three parts, WP-11.2 in two, WP-11.3 in two and
+  WP-11.7 in two. A part merges when its own tests pass, and the parts of one work package are built in order;
+  the work package's `**Depends on.**` line holds for all of its parts.
 - The five M10 work packages are independent of one another and of M9; each has a trigger in its milestone
-  file. They are specified more briefly and start with a short design note.
+  file. They are specified more briefly and start with a short design note. Only WP-10.2 depends on M11 (it
+  needs WP-11.3, because the console is deployed with the rest); none of the five changes what M11 builds.
 
 ### 1.2 Which model for which work package
 
@@ -215,7 +241,7 @@ security-critical, use the stronger one and have a second agent review.
 
 | Use the stronger model and an independent review | A mid-tier model is sufficient |
 |---|---|
-| WP-0.3 (row-level security, audit chain), WP-1.1 (token verification), WP-3.1 (policy), WP-3.2 (tool gateway), WP-4.1 (plan validator), WP-4.2 (orchestration core), WP-4.3 (planner), WP-4.4 (agent runtime), WP-4.5 (compound requests), WP-5.1 (approvals), WP-5.2 (Temporal engine), WP-5.4 (transaction tokens), WP-5.5 (requester confirmation), WP-5.6 (unknown outcomes), WP-5.8 (proposed actions), WP-6.2 (retrieval authorization and answer verification), WP-6.4 (guard pipeline and taint), WP-6.8 (what reaches the screen), WP-6.9 (outside hosts, bounded outputs, conversation taint), WP-6.11 (the containment check), WP-6.5 (semantic query service), WP-6.7 (pushed documents and permission mapping), WP-8.3 (MCP adapter), WP-9.1 (Cube access policies), WP-9.2 (API authorization), WP-10.1 (northbound MCP), WP-10.4 (identity hardening), WP-1.5 (grants, held changes, locks), WP-7.7 (a tenant's life — it deletes), WP-7.8 (the isolation check) | Everything else |
+| WP-0.3 (row-level security, audit chain), WP-1.1 (token verification), WP-3.1 (policy), WP-3.2 (tool gateway), WP-4.1 (plan validator), WP-4.2 (orchestration core), WP-4.3 (planner), WP-4.4 (agent runtime), WP-4.5 (compound requests), WP-5.1 (approvals), WP-5.2 (Temporal engine), WP-5.4 (transaction tokens), WP-5.5 (requester confirmation), WP-5.6 (unknown outcomes), WP-5.8 (proposed actions), WP-6.2 (retrieval authorization and answer verification), WP-6.4 (guard pipeline and taint), WP-6.8 (what reaches the screen), WP-6.9 (outside hosts, bounded outputs, conversation taint), WP-6.11 (the containment check), WP-6.5 (semantic query service), WP-6.7 (pushed documents and permission mapping), WP-8.3 (MCP adapter), WP-9.1 (Cube access policies), WP-9.2 (API authorization), WP-11.1 (policy for the console's reads), WP-11.2 (the recent-sign-in rule and the policy for decisions under a person's own sign-in), WP-11.3 (sessions, cookies, the content security policy), WP-10.1 (northbound MCP), WP-10.4 (identity hardening), WP-1.5 (grants, held changes, locks), WP-7.7 (a tenant's life — it deletes), WP-7.8 (the isolation check) | Everything else, WP-11.4 to WP-11.8 included |
 
 ---
 
@@ -229,10 +255,13 @@ aep/
   policies/platform/           # authz.rego, authz_test.rego
   schemas/manifests/           # generated JSON Schemas, committed
   tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
+console/
+  server/                      # package aep_console; its own pyproject.toml; imports nothing from aep
+  web/                         # React, TypeScript, Vite
 domain_packs/
   sample_pack/  collections_pack/
 deploy/
-  compose/aep.yml  postgres/  keycloak/  litellm/  otel/  grafana/  k8s/
+  compose/aep.yml  postgres/  keycloak/  litellm/  otel/  grafana/  k8s/  console/links.yaml
 docs/
   platform/  usecases/  decisions/  implementation/  runbooks/
 api/ web/ cube/ airflow/ anz_banking/ snowflake/      # existing; changed only by the M9 work packages and WP-0.2
@@ -324,7 +353,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `counters` | `aep/src/aep/observability/counters.py` | WP-0.3 | `inc`, `value`, `reset`: in-process counters a test can read before the metrics module exists. WP-7.1 exports them as the metrics of the same name |
 | `rls()`, `apply_grants()` | `aep/migrations/_helpers.py` | WP-0.3 | The two row policies of a tenant table, and the grant block that is safe at any revision (03 §2.1, §12). Every migration that creates a tenant table uses both |
 | `CapabilityCall`, `CapabilityResult`, the preflight results | `aep/src/aep/common/capabilities.py` | WP-3.3 | The types every caller of the invoker speaks in, below the layer the invoker is in (05 §7) |
-| `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's — roles and groups inside the organization's entry, nothing at the top (04 §2.2); presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave`, `grace`, `heidi` matching 04 §2.4 (`heidi` takes `org=`); `mint_service(client_id)` for a machine caller |
+| `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's — roles and groups inside the organization's entry, nothing at the top (04 §2.2); presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave`, `grace`, `heidi`, `olga` matching 04 §2.4 (`heidi` takes `org=`); `mint_service(client_id)` for a machine caller |
 | `as_admin`, `held`, `confirm` | `aep/tests/support/admin.py` | WP-1.5 | A token with a fresh sign-in for administrative writes; the change id of a held change; its confirmation by a second user — so a test that forgets the second person fails instead of passing |
 | `PermissionCatalogue`, `WorkflowCanceller`, `IsolationCheck` | `aep/src/aep/common/ports.py` | WP-1.3, WP-1.5, WP-7.8 | What `policies` needs to know about packs without importing `registry`; what `auth` needs to stop a locked subject's work; what provisioning needs from the isolation check without `runtime` importing `evaluation`. The canceller's placeholder cancels nothing until WP-5.2 — correctly: before then no durable work exists |
 | `enable_pack` | `aep/tests/support/registry.py` | WP-1.3 | Enables a pack through the installer with every default active — below the interface's two-person rule — for tests that are not about administration |
@@ -345,7 +374,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `ToolSpy` | `aep/tests/support/spies.py` | WP-3.2 | Records entries into test tools, so "the tool was never called" is an assertion |
 | `e2e` helpers | `aep/tests/e2e/conftest.py` | WP-3.3 | Real tokens from Keycloak for the development users; `ask(user, text)`; later `run_in_api` (WP-8.2) and `mint_txn_token` (WP-9.1) |
 | `FixtureModelGateway` | `aep/src/aep/models/fake.py` | WP-7.2 | Answers from the packs' mock-model fixture files, in process — used by evaluation in `mock` mode |
-| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T25, S01–S85) → the test that proves it; a unit test checks every entry exists |
+| `SCENARIOS` | `aep/tests/support/scenarios.py` | WP-8.2 | Scenario id (T01–T25, S01–S85; S88–S90 are added by WP-11.2, S86 and S87 by WP-11.3) → the test that proves it; a unit test checks every entry exists |
 | `FixtureEntityResolver` | `aep/src/aep/evaluation/entity_fixtures.py` | WP-7.2 | An entity resolver answering from a suite's own fixture file, for evaluation runs |
 | `EgressRecorder` | `aep/src/aep/evaluation/egress.py` | WP-7.2 | An egress client that sends nothing and records what would have been sent — "nothing left for an outside host" becomes an assertion |
 | `HostileModelGateway`, `StubToolRunner` | `aep/src/aep/models/hostile.py`, `aep/src/aep/evaluation/stub_tools.py` | WP-6.11 | A model that does whatever an attacker would want and tools that return hostile text, for the containment check (06 §8.2). Built only by the check's own harness, for its own tenant; no setting selects them |
@@ -357,6 +386,9 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `valid_plan` pack | `aep/tests/fixtures/packs/valid_plan/` | WP-1.2 | A clean pack with a plan intent, a plan example, and routing and planner suites that meet rules K10 and K11 |
 | `TextGuard` / `NullTextGuard` | `aep/src/aep/common/ports.py` | WP-2.3 | The guard applied to model-written request text (a stand-alone wording, the parts of a compound request); the real one arrives in WP-6.4 |
 | `mcp_stub` | `aep/tests/support/mcp_stub.py` | WP-8.3 | A small MCP server whose tool description can be changed mid-test |
+| `assert_no_text` | `aep/tests/support/notext.py` | WP-11.1 | `assert_no_text(payload, *, allowed_keys, sentinels)` walks a JSON body and fails on a key outside the list and on any string holding a planted sentinel, so "ids and labels only" is an assertion |
+| `NoticeSink` | `aep/src/aep/common/ports.py` | WP-11.2 | The port through which `ChangeService` and the jobs queue a notice; it defaults to one that does nothing |
+| The console's test support | `console/server/tests/support/` (`FakeIdP`, `FakeApi`); `console/web/e2e/` (`dev_users.json`) | WP-11.3 | A fake identity provider and a fake platform API for the console's server tests and its Playwright journeys; the development users with their subject ids, which a test compares with the realm file. The console has its own support and does not import the platform's |
 
 ---
 

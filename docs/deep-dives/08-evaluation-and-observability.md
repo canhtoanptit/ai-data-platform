@@ -324,6 +324,9 @@ user was told.
   reviewed failure into a test case.
 - **One screen.** The item is the record of §3.3, with the pack's failure modes; nothing else needs
   opening.
+  *Changed by [deep dive 09](./09-one-console.md) (§3.8 there): until a reviewer has given their verdict the
+  item does not show the stratum, the reasons, the user's rating, the signals or the judges' results; they
+  appear after it.*
 - **Who is offered what.** Never one's own request. An answer drawn from documents is offered to a
   reviewer who may read every one of them — for documents the platform knows exactly who may read what.
   An answer that used a tool is different: another system decided, from the caller's identity, which
@@ -767,6 +770,7 @@ workbench use whichever store the organisation already runs, against staging.
 2. **One console.** Review, approvals, guard findings, the access report and the registry are each an
    interface today, shown by whichever portal a use case has. A single screen for operators and owners
    deserves its own design.
+   *Done: [deep dive 09](./09-one-console.md) and [ADR-026](../decisions/ADR-026-one-console.md).*
 3. **Splitting traffic between two versions** of a prompt or a model profile, and shadow runs.
 4. **Simulated users** for multi-turn suites.
 5. **An entailment model in place of a judging model** for supportedness.

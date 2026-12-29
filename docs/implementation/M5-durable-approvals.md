@@ -37,11 +37,11 @@ the API, and verification at the tool gateway.
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0007_approvals.py` | All five tables of 03 §8: `approval_requests`, `approval_decisions`, `approval_views`, `notifications`, `proposed_actions` (the last is used from WP-5.8). Use `rls()` for each; pass `auditor_read=True` for `approval_requests`, `approval_decisions`, `approval_views` and `proposed_actions` (03 §12 grants them to the export role) and not for `notifications`; add the five tables to `TENANT_DATA_MAP`; end with `apply_grants()`. `approval_requests.policy_rule` stores the obligation's `rule` |
+| `aep/migrations/versions/0007_approvals.py` | All five tables of 03 §8: `approval_requests`, `approval_decisions`, `approval_views`, `notifications`, `proposed_actions` (the last is used from WP-5.8). `notifications` is the table of 03 §8 as deep dive 09 changed it: `approval_id` is nullable (`on delete cascade` kept), there is a column `ref text`, the `kind` check lists the eight kinds of 02 §13.6, and a second check requires an `approval_id` for every kind that starts `approval.`. Use `rls()` for each; pass `auditor_read=True` for `approval_requests`, `approval_decisions`, `approval_views` and `proposed_actions` (03 §12 grants them to the export role) and not for `notifications`; add the five tables to `TENANT_DATA_MAP`; end with `apply_grants()`. `approval_requests.policy_rule` stores the obligation's `rule` |
 | `aep/src/aep/common/approvals.py` | Extend `ApprovalSpec` (from WP-3.3) with everything 05 §6.7 lists, `policy_rule` (`risk.approval_required` or `taint.requires_approval`, from the decision's obligation) included; add `EvidenceItem`. One definition, in `common`, used by the invoker above and the service below. The route and escalation models (`ApprovalRoute`, `Escalation`, `ArgumentCondition`) are already in this file (WP-1.2) |
 | `aep/src/aep/common/ports.py` | `EngineSignals` — `signal_approval(workflow_id, task_id, decision)`, `cancel(workflow_id, reason)`. The approval service calls the engines only through it (`approvals` may not import `orchestration`); until WP-5.2 the container wires a recording stub |
 | `aep/src/aep/orchestration/invoker.py` | Build the full spec at preflight: `select_route`, `render_evidence` over the task's `approval_evidence`, `step_up` (tier R3 or a tainted run), the undo title (the title of the task's compensation capability), the titles of the plan's other side-effecting tasks not yet run, the taint sources; take `context.approval` and `context.confirmation` from the `ApprovalVerifier` |
-| `aep/src/aep/approvals/models.py` | `ApprovalView`, `ApprovalDecisionInput`, `ApprovalStatus`, `Notification` (02 §13.6) |
+| `aep/src/aep/approvals/models.py` | `ApprovalView`, `ApprovalDecisionInput`, `ApprovalStatus`, `Notification` (02 §13.6: the general model, with a nullable `approval_id`, `ref`, `count` and the eight kinds) |
 | `aep/src/aep/approvals/routes.py` | `select_route(approval, arguments) -> (position, ApprovalRoute)` and the condition evaluator (02 §13.5); pure; imports the route models from `aep.common.approvals` |
 | `aep/src/aep/approvals/rendering.py` | `render_summary(capability, arguments)`, `render_consequences(...)`, `display_payload(...)`, `render_evidence(refs, outputs) -> list[EvidenceItem]` |
 | `aep/src/aep/approvals/service.py` | `ApprovalService`: `create`, `get` (records the first view), `list`, `decide`, `expire_due`, `resignal_stuck` |
@@ -953,7 +953,7 @@ reconciling reads (a read is simply retried); alert rules and the dashboard pane
 **Goal.** The people who must decide are told, reminded and backed up; and the control owner can see whether
 approvals are being read.
 **Size.** M · **Depends on.** WP-5.5
-**Read first.** 02 §13.5 (escalation, reminder, review time), §13.6, §3.4 (`approvals`, `notifications`), §19
+**Read first.** 02 §13.5 (escalation, reminder, review time), §13.6 (the general `Notification`), §3.4 (`approvals`, `notifications`), §19
 (`AEP_NOTIFY_ALLOWED_HOSTS`); 05 §6.7, §9 (the egress client); 06 §8, §8.1; 07 §7 (approval backlog).
 
 ### Deliverables
@@ -966,17 +966,26 @@ approvals are being read.
 | `aep/src/aep/worker/jobs/approval_sweeper.py` | Add the reminder and the escalation (02 §13.5) |
 | `aep/src/aep/storage/repositories/approvals.py` | Due notifications; mark sent, failed, skipped; reminder and escalation updates |
 | `aep/src/aep/api/routers/admin.py` | Validate `notifications` when tenant settings are written |
-| `aep/src/aep/approvals/report.py` | `build_report(tenant_id, since, capability=None) -> ApprovalsReport` (06 §8.1) |
-| `aep/src/aep/cli.py` | `aep approvals report --tenant <id> [--since 30d] [--capability <id>] [--json]`; `aep approvals check --tenant <id>` |
+| `aep/src/aep/approvals/report.py` | `build_report(tenant_id, since, capability=None) -> ApprovalsReport` (06 §8.1) and `build_route_check(tenant_id) -> RouteCheck` (the data of `aep approvals check`) |
+| `aep/src/aep/cli.py` | `aep approvals report --tenant <id> [--since 30d] [--capability <id>] [--json]`; `aep approvals check --tenant <id>`. Each command only formats the model that one function returns (`build_report`, `build_route_check`): WP-11.1 returns the same models from `GET /v1/admin/reports/approvals`, under `"routes"` for the check, so the commands stay and there is one computation |
 | `aep/src/aep/runtime/container.py` | `Notifier` chosen per tenant: `WebhookNotifier` when a `webhook_url` is set, else `NullNotifier` |
 
 ### Specification notes
 
+- **The general notice.** `Notification` (02 §13.6) is no longer about approvals alone: `approval_id` is
+  null for a notice that is not about one, `ref` is the id the link ends in and `count` the number of items.
+  The table is changed in the migration that creates it, `0007_approvals.py` of WP-5.1, not in a migration of
+  its own. This work package still sends only the five approval kinds (`approval.requested`,
+  `approval.reminder`, `approval.escalated`, `approval.decided`, `approval.expired`). The three others,
+  `change.waiting`, `screening.waiting` and `review.digest`, are queued and their principals chosen in WP-11.2;
+  they travel through the sender and the webhook built here, so neither may assume an approval: the sender
+  reads `approval_id` as possibly null, the signed body is the model as it is, and the audit event
+  `notification.failed` names the kind and the approval id or, for a notice that is not about an approval, its `ref`.
 - **Sender.** List `pending` rows with `next_attempt_at ≤ now` through the ops session (add
   `notification_sender` to `ALLOWED_OPS_JOBS`), then work per tenant in tenant sessions. Tenant without a
   `webhook_url` → `skipped`. Success → `sent`, `sent_at`. Failure → `attempts += 1`,
   `next_attempt_at = now + 30 s × 2^(attempts − 1)`; at six attempts → `failed` and audit
-  `notification.failed` (kind and approval id). `# metric: aep_notifications_total` at each outcome.
+  `notification.failed` (kind, and the approval id or `ref`). `# metric: aep_notifications_total` at each outcome.
 - **`WebhookNotifier.send`.** Body = `notification.model_dump_json()`. Headers `Content-Type: application/json`,
   `X-AEP-Timestamp: <unix seconds>`, `X-AEP-Signature: v1=<hex HMAC-SHA256(secret, f"{timestamp}.{body}")>`,
   the secret read from the tenant's `notifications.secret_ref` through the secrets port. **First** check the
@@ -996,7 +1005,7 @@ approvals are being read.
   binding of the tenant gives it `platform.approvals.decide`; `group:` and `user:` principals are listed as
   "cannot be checked from role bindings". Exit code 1 when a `role:` principal lacks it. A route nobody can
   satisfy is otherwise found only when an approval expires.
-- **What a notification holds**: exactly the fields of 02 §13.6. `summary` only when
+- **What a notification holds**: exactly the fields of 02 §13.6 (for an approval kind, `approval_id` and `ref` are both the approval's id). `summary` only when
   `notifications.include_summary`. `link = link_base + "/approvals/" + approval_id` when `link_base` is set.
   A unit test serialises one built from a record with a distinctive payload value and asserts the value is
   absent.
@@ -1032,11 +1041,13 @@ approvals are being read.
 | `test_reminder_once_at_half_life` | |
 | `test_escalation_adds_principals_once` | The escalated approver can now decide; `approval.escalated` audited |
 | `test_two_senders_do_not_double_send` | Advisory lock (the scheduler of WP-5.2) |
+| `test_notification_without_an_approval_is_delivered` | A row of kind `change.waiting` with `approval_id` null, `ref` set and `count` null is signed and delivered like any other; row `sent` |
+| `test_approval_kind_without_approval_id_is_refused_by_the_table` | Inserting `approval.requested` with a null `approval_id` violates the check constraint; inserting `review.digest` with a null `approval_id` and `ref` succeeds |
 
 `aep/tests/integration/test_approvals_report.py`: seeded rows → `test_confirmation_counts`;
 `test_time_to_decision_percentiles`; `test_instant_share`; `test_per_approver_needs_twenty`;
 `test_unknown_outcomes_by_resolution`; `test_proposals_by_outcome`; `test_report_selects_no_content_columns`;
-`test_other_tenant_rows_excluded`.
+`test_other_tenant_rows_excluded`; `test_command_and_function_agree` (`aep approvals report --json` prints exactly what `build_report` returns, and `aep approvals check` what `build_route_check` returns).
 
 ### Acceptance
 

@@ -38,7 +38,8 @@ anything but `aep.sdk`.
 | `anz_banking/` (dbt) | Builds the marts | Unchanged. It is a *data product* owned by the collections domain. |
 | `cube/` | Example models against Snowflake | Becomes the **governed data-access path for agents**: runs locally against Postgres, verifies platform-issued tokens, enforces row- and column-level policy from the user's identity. |
 | `api/` (FastAPI) | Unauthenticated read layer + `/api/chat` | Becomes the **collections data API**, a domain service that platform tools call. Gains token verification. `/api/chat` is retired in favour of the platform (strangler pattern). |
-| `web/` (React) | Anonymous dashboard | Becomes the **portal channel**: sign-in through Keycloak, an assistant page backed by `POST /v1/requests`, an approvals inbox. |
+| `web/` (React) | Anonymous dashboard | Becomes the collections use case's **portal**: sign-in through Keycloak for its own pages — the Ingest page and its existing data pages. Asking, approving and reviewing are the console's, not the portal's. |
+| *(new)* `console/` | — | The **console**: the platform's own web application for every person's work around the assistant — asking, confirming, approving, reviewing, owning a use case, administering a tenant, auditing, operating. A channel over the public interface. |
 | `airflow/` | Runs `file_ingest` on upload | Unchanged role — data-pipeline orchestration. The platform triggers it through a registered tool inside a governed, approved workflow. |
 | `platform_ops.llm_calls` + token budget | One table, one global budget | Superseded by `runtime.model_calls`, per-tenant budgets in the model gateway, and traces. |
 | `slowapi` per-IP limit | Per-IP, in memory | Per-user and per-tenant limits keyed on the verified token, in Valkey. |
@@ -94,7 +95,8 @@ Additional principles this design adopts from current practice:
 ```mermaid
 flowchart TB
     subgraph EXP[Experience]
-      PORTAL[Portal - React]
+      CONSOLE[Console - React + backend for the front end]
+      PORTAL[Collections portal - React]
       APICLIENT[API clients]
       MCPCLIENT[MCP clients]
     end
@@ -221,6 +223,12 @@ A modular monolith in one codebase, `aep/`, built into one image, run as two pro
 Internal module boundaries are enforced with import-linter layers, so a module can be split into a service
 later without untangling it first.
 
+The console is a third deployable, outside this codebase: `console/` has its own package, `aep_console`, its own
+image (`aep-console`) and its own dependencies, and it does not import `aep`. It is a channel over the public
+interface, like the portal, the chat adapters and the MCP server, and it is not in the request path of any
+other channel: when it is down, the API, every other channel, every job and every command go on working
+(07 §2).
+
 ---
 
 ## 4. Component catalogue
@@ -231,6 +239,7 @@ later without untangling it first.
 |---|---|---|---|---|
 | Ingress / API gateway | Adopt (nginx locally; Envoy Gateway in production) | TLS, coarse rate limits, routing `/v1/*` → `aep-api`, `/api/*` → collections API | none | 07 §2 |
 | Identity provider | Adopt — **Keycloak** | Sign-in, tokens, organisations as tenants, roles granted through each organisation's own groups, service accounts | own DB | 04 §2 |
+| Console | Build `console/` (package `aep_console` and a React application); not part of `aep` | The platform's own web application: sign-in, a session that keeps the tokens on its server, and one page per kind of work, each a view of `/v1` endpoints called with the signed-in person's own token. It adds no authority and holds no database or service credential | sessions in the console's own Valkey instance (`console:` keys), not the platform's | 04 §9.9, 07 §2; [deep dive 09](../deep-dives/09-one-console.md) |
 | Auth + request context | Build `aep.auth`, `aep.runtime` (`context.py`) | Verify tokens, resolve tenant, build `RequestContext`, load conversation context | — | 04 §3, 05 §2 |
 | Guards | Build `aep.guardrails`; an external detector is optional and adopted, never built | Rules at four boundaries — the user's message, a document at ingestion, a tool result, a result's text: invisible characters removed, secrets redacted, images and raw HTML removed, links and contact details kept only if the run was given them. Detectors as sensors with a watch-only mode. Taint, and what a tainted run may not do. Findings stored for review | `runtime.guard_findings` | 04 §7, 02 §20; [deep dive 06](../deep-dives/06-guardrails-and-untrusted-content.md) |
 | Intent + entities | Build `aep.intent` | Intents declared by description and examples; a cascade of pattern or exact example, similarity, then a small model choosing from a closed list; entity extraction and normalisation; values from systems of record resolved as the caller | — | 05 §3, §4.5; [deep dive 01](../deep-dives/01-understanding-requests.md) |
@@ -452,7 +461,7 @@ Compose profiles keep the default start fast and make every heavy subsystem opt-
 | Profile | Services | Start with |
 |---|---|---|
 | *(default)* | `postgres`, `api`, `web` — the existing stack | `make stack-up` |
-| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api` | `make aep-up` |
+| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `console-valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api`, `aep-console` | `make aep-up` |
 | `durable` | `temporal`, `aep-worker` | `make aep-durable-up` |
 | `pipeline` | `airflow` — existing | `make pipeline-up` |
 | `llmops` | The engineering workbench (Langfuse) and its stores | `make llmops-up` |
@@ -471,6 +480,7 @@ flowchart LR
     subgraph NS1[namespace aep-system]
       API[aep-api ×N + OPA sidecar]
       WRK[aep-worker ×N + OPA sidecar]
+      CON[aep-console ×2]
     end
     subgraph NS2[namespace identity]
       KC[Keycloak via Operator ×2+]
@@ -490,10 +500,15 @@ flowchart LR
     subgraph MANAGED[Managed data services]
       PGM[(PostgreSQL HA + pgvector)]
       VKM[(Valkey)]
+      VKC[(Console Valkey)]
       OBJ[(Object storage)]
       SEC[(Secret store)]
     end
     WAF --> API
+    WAF --> CON
+    CON --> API
+    CON --> KC
+    CON --> VKC
     API --> KC
     API --> LL
     WRK --> LL
@@ -553,7 +568,15 @@ Applications (2025) is in 04-security-governance §10.
 | Arbitrary code execution or a general SQL tool | Specification rule 7 | Never as a general tool; a sandboxed analysis capability would be its own ADR |
 | Kafka or another event bus | Outbox + Postgres is enough until throughput or fan-out demands more | Thresholds in ADR-008 |
 | Relationship-based access control service | Array-overlap ACLs on chunks cover the first sources | When a source with deep permission inheritance is onboarded (ADR-007) |
-| Teams, Slack and mobile channels | The API is channel-independent; adapters are thin | After the portal channel is proven |
+| Teams and Slack channels | The API is channel-independent; adapters are thin | After the console is proven |
+| A mobile layout of the console | The console is built for a desktop browser first | When a use case needs it |
+| Translation of the console's own text | Every text is in one message file, in English | When a deployment needs another language |
+| Other consoles embedded in the console | A tool the platform does not control would sit inside a page that holds a session; they are linked, for those who hold the permission each link names (04 §9.9) | Not planned |
+| Editing examples, synonyms or verified queries live | They are pack content and travel by release, so that a change is reviewed and evaluated (ADR-018, ADR-019) | Not planned |
+| Deciding from a chat tool or an e-mail | A notice carries a title, a count and a link to the console; nothing is decided from a message | Not planned |
+| A dashboard builder | The console shows the figures the platform defines | Not planned |
+| Pages contributed by a pack | A pack contributes nothing to the console; its capabilities appear there from their manifests (08 §2). A use case's own application is a link | Not planned |
+| Refusing decisions from tokens issued to a browser-only client | The recent sign-in rule and the policy apply to every token; the console's tokens never reach a browser (04 §9.9) | With proof of possession for such clients (M10) |
 | Multi-region active-active | A region is a **cell**: one complete deployment, and a tenant lives in one (04 §5.1). Residency and stronger separation are met by adding a cell. Serving one tenant from two regions at once is not designed | Production hardening |
 | Delegated credentials for third-party systems | A tool reaches a third-party system with a credential of its own, stated and reviewed (04 §3.9). Letting that system decide on the *user* needs a vault of per-user tokens or the cross-application identity grant — a design of its own | With the first use case that needs it (ADR-024) |
 | Administration narrower than a tenant | An administrator of one pack, a reviewer of one source | When a tenant is large enough to need it: a scope on a binding (ADR-024) |

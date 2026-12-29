@@ -111,7 +111,7 @@ every decision, and let packs add rules that can only tighten.
   `object.keys(platform_permission)` plus the named extras — holds both, and the generic
   `permission.missing` rule over `platform_permission` decides them like `guards.review`. `admin_actions` also gains the extra
   action `quality.read`, which is **not** in the map, with its own deny rule: `permission.missing` unless the
-  caller holds `platform.quality.review` or `platform.audit.read`. It is not in `machine_admin_actions`, so a
+  caller holds `platform.quality.review` or `platform.audit.read` (WP-11.1 adds `platform.insights.read`, once that permission exists). It is not in `machine_admin_actions`, so a
   service subject is refused all three (`service.not_permitted`). None of the three is in `operator_reach`:
   another tenant's resource is `tenant.mismatch` for an operator too. The endpoints that call them (`quality.review`
   and `quality.read` for `/v1/admin/quality/...`, `request.inspect` for `/v1/admin/requests/{id}/record`) are
@@ -141,7 +141,7 @@ with `tenant.mismatch`),
 `test_quality_review_needs_its_permission` (`quality.review` allowed with `platform.quality.review`, `permission.missing`
 without), `test_request_inspect_needs_its_permission` (the same for `request.inspect` and `platform.requests.inspect`;
 holding `platform.quality.review` or `platform.audit.read` does not open it), `test_quality_read_open_to_review_and_audit`
-(allowed with either `platform.quality.review` or `platform.audit.read`, and `permission.missing` with
+(allowed with either `platform.quality.review` or `platform.audit.read` — WP-11.1 adds `platform.insights.read` and its case — and `permission.missing` with
 `platform.tenant.admin` alone), `test_quality_actions_are_admin_actions_a_service_may_not_take` (a service subject holding
 all three permissions is refused each with `service.not_permitted`), `test_quality_actions_do_not_reach_another_tenant`
 (an operator with every permission on another tenant's resource → `tenant.mismatch`),

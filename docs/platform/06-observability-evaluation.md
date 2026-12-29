@@ -539,7 +539,10 @@ and leaves the audit event `evaluation.baseline_approved` with the numbers of ca
 fail). The command refuses the name of the release's submitter, but a name given on a command line is not
 an identity (04 §5.3); the control is the release's reviewer, who is signed in, is not the submitter, and
 cannot approve the release until the comment names every baseline approved for the pack since its last
-active release (08 §9). The same holds for a
+active release (08 §9). The interface's endpoint refuses the release's submitter, and the transition
+`security_review → approved` refuses a reviewer who approved, through the interface, any baseline the release
+must name: whoever accepted a changed baseline is not the one who signs the release off. A baseline approved by
+the command has no identity to compare. The same holds for a
 whole suite: one that the baseline's release had and the candidate lacks counts as all its cases removed.
 Where a removed case had no `id` of its own the report says so, since an edit to such a case looks the
 same as a removal.
@@ -693,9 +696,15 @@ case's expert, weekly, in a queue the platform fills:
    they are. Capped at three times the weekly target per capability.
 
 The reviewer opens an item and sees the request record: what was asked, in what conversation, what was
-answered, on what evidence, and what the user thought of it — not who asked. They answer **pass**, **fail**
-or **unsure**; a fail names one failure mode from the pack's list (08 §3) or `other` with a note; they may
-add what the right answer would have been.
+answered, and on what evidence — not who asked, and not what anyone else concluded. The user's rating, the
+implicit signals, the deterministic checks, the judges' results, the stratum and the reasons the item was
+drawn are withheld until the reviewer's verdict is final (`stratum` and `reasons` are null and the record's
+signals read `{ "withheld": true }`; the list has no filter by stratum or reason, and its order does not show the stratum). A verdict is final after 24 hours, when the item has all the verdicts it needs, or when the reviewer asks to see why the item was chosen, which they may do only after giving a verdict, and which ends their change window (02 §5.11). The figure, and each
+judge's agreement with experts, are computed from these verdicts, and a reviewer who has been told that the
+judge failed an answer, or that the user disliked it, is no longer an independent measurement (deep dive 09
+§3.8). Once the verdict is final the same calls return all of it, and the page shows it as why the item was in the
+queue. They answer **pass**, **fail** or **unsure**; a fail names one failure mode from the pack's list (08 §3)
+or `other` with a note; they may add what the right answer would have been.
 
 Who is offered what (02 §5.11; 04 §9.6): never one's own request; an answer drawn from documents, to a
 reviewer who may read every one of them; an answer that used a tool — data another system returned for
@@ -708,7 +717,7 @@ What happens to verdicts:
 | Use | How |
 |---|---|
 | The quality figure and its objective | §8.4 |
-| The next fix | Failures by mode, per capability, in the summary and on the Quality dashboard |
+| The next fix | Failures by mode, per capability, in the summary and on the console's Quality page |
 | New cases | `aep quality export` writes failed items with `expected` as candidate lines for the capability's suites. A person completes them — a reference query, an `as_user`, the removal of anything identifying — and commits them to the pack |
 | Labels for a judge | The same export writes passed and failed items of one failure mode in the dataset shape of 08 §8.7 |
 | The list of failure modes | `other` notes are read monthly; a recurring one becomes a mode in the next pack release |
@@ -720,6 +729,11 @@ of verdicts given within ten seconds of opening the item — a review that fast 
 approval (§8.1). With `quality.double_review_share` above zero, that share of random items gets a second,
 blind verdict, and the summary adds the two reviewers' agreement (Cohen's kappa); the figure still uses
 the first verdict.
+
+The reviewers are told through a daily job, `review_digest` (07:00 UTC): for each tenant with
+`quality.review_enabled` and at least one open item, one notice of kind `review.digest` to the principals bound to
+`platform.quality.review`, with the number of open items and a link to the console's Answers page — never text
+(02 §13.6).
 
 ### 6.8 Judges
 
@@ -753,7 +767,7 @@ validates an evaluator only where `AEP_ENV` is `dev` or `test`.
 |---|---|---|
 | Run in a suite or on live traffic, results stored | Yes | Yes, marked `validated = false` |
 | Be a gate (`evaluator:<id>`, 08 §8.4) | Yes | Reported; does not count |
-| Feed the Quality dashboard and the summary | Yes | No |
+| Feed the console's Quality page, the Quality dashboard and the summary | Yes | No |
 | Put a request in the review queue on `fail` | Yes | No |
 | Remove a statement from an answer (`verify: quotes_and_judge`, 02 §14.4) | Yes | Yes. This is the one judge that acts without a valid measurement, because all it can do is take a statement out: unmeasured, it may remove too much or let too much through, and it cannot add anything. Rule K17 warns until the pack has measured it on its own documents, and an alert stays raised while it has no valid row (§8) |
 
@@ -805,7 +819,7 @@ unsupported statement — statements the judge kept and a person did not accept.
 | Is a tenant near its budget? | The tenant's LiteLLM virtual key budget (authoritative for enforcement) and `usage_daily` (for display and early warning at 80 %) |
 | Did the gateway and the platform agree? | Nightly reconciliation of `model_calls` against LiteLLM spend logs joined on the request id; a drift above 2 % raises an alert. The job reads the gateway's spend one day at a time through its paged endpoint (`/spend/logs/v2`): the older endpoint returns only the 10,000 most recent rows, with a header that says so, and a reconciliation built on it agrees with itself on a busy day |
 | Did the provider's invoice agree? | Monthly, by a person: the platform's total per provider against the invoice (runbook, 07 §7). No tool does this |
-| What does an answer cost, and what is the money spent on? | `aep cost report --tenant <id> [--since 30d]`: per capability, completed requests, cost, cost per completed request, the split of cost by purpose (`respond`, `agent`, `plan`, `intent`, `query`, `guard`, `eval`, `embed`, `rerank`, `summarize`) and the share of input tokens served from the provider's cache. From `model_calls` and `requests`; no content |
+| What does an answer cost, and what is the money spent on? | `aep cost report --tenant <id> [--since 30d]`: per capability, completed requests, cost, cost per completed request, the split of cost by purpose (`respond`, `agent`, `plan`, `intent`, `query`, `guard`, `eval`, `embed`, `rerank`, `summarize`) and the share of input tokens served from the provider's cache. From `model_calls` and `requests`; no content. The same report is `GET /v1/admin/reports/cost?since=` (permission `platform.insights.read` or `platform.audit.read`): one function returns the model, and the command formats it |
 
 Cost levers, in the order to pull them: do not call a model at all (rules, templates); use the smallest profile
 that passes the suite; keep prompt prefixes stable so provider-side prompt caching applies; cap output tokens;
@@ -826,7 +840,7 @@ Dashboards are JSON files in `deploy/grafana/dashboards/`, loaded by `make aep-d
 | Knowledge | Answers by outcome and by what stopped them; gate decisions (pass, stop, off); statements kept and removed; query plans; latency by stage (plan, search, rerank, generate, judge); documents by source and status; age of the last synchronisation per pushed source |
 | Tools | Calls, failures, timeouts and retries by tool; latency by tool; rate-limit hits |
 | Models and cost | Tokens and cost by profile and tenant; latency; error rate; budget burn |
-| Governance | Policy denials by reason; confirmations by outcome and by how they were given; approvals requested, granted, rejected, expired, by capability; approval wait; review time and the share decided within 5 seconds; escalations; notifications by outcome; writes with an unknown outcome by how they were settled, and the number still open; proposed actions offered, dropped and used; guard findings; kill-switch events; sign-ins refused by reason; administrative changes applied, held, confirmed, rejected and expired, and the number waiting; locks set and lifted by source; tenants by status; each isolation check's state; cached values discarded for a wrong owner |
+| Governance | Policy denials by reason; confirmations by outcome and by how they were given; approvals requested, granted, rejected, expired, by capability; approval wait; review time and the share decided within 5 seconds; escalations; notifications by outcome; writes with an unknown outcome by how they were settled, and the number still open; proposed actions offered, dropped and used; guard findings; kill-switch events; sign-ins refused by reason; administrative changes applied, held, confirmed, rejected and expired, and the number waiting; pack releases waiting in `security_review` and `approved` and the age of the oldest; locks set and lifted by source; tenants by status; each isolation check's state; cached values discarded for a wrong owner |
 | Guards | Findings by stage, guard, label and action, split observe and enforce; findings by source, top ten; requests tainted by source kind; taint contained by capability; documents and chunks waiting for a screening decision, by source; detector latency and errors; self-check state per guard; reviewed findings and the false-positive share per guard |
 | Workflows | Started, completed, failed, expired; tasks by status; Temporal queue backlog; plans by source and validation outcome; planner outcomes (first try, revised, rejected, declined); compound requests by handling and parts by status; agent runs by stop reason, steps per run, duplicate calls |
 | Quality | Per capability: the weekly and four-week quality figure with its interval against the objective; failures by mode; sampled, reviewed, with no eligible reviewer, expired; open review items and the age of the oldest; verdicts given within 10 seconds; agreement between reviewers; each evaluator's results, its validation state and its agreement with reviewers; ratings by reason; implicit signals; evaluation spend against its budget; days to retirement per model profile and calls served by a model other than the one pinned |
@@ -882,7 +896,13 @@ reviewers have drifted apart: look at the labels and the prompt); `aep_model_pro
 platform team) and below 14 (the same ticket, raised to urgent); any increase of
 `aep_model_served_mismatch_total` (ticket — the model answering is not the one that was evaluated); the
 weekly count of `reasked` for a capability at twice its four-week average (ticket for the use case's
-owner); any increase of `aep_content_capture_errors_total` over an hour (ticket). No alert about the
+owner); any increase of `aep_content_capture_errors_total` over an hour (ticket); a pack release in
+`security_review` for more than 48 hours, that is `aep_registry_release_oldest_waiting_seconds{status="security_review"}`
+above 48 hours (ticket to the receiver that takes the held-change alert, `owner` — a release is waiting for its
+second look; the gauges `aep_registry_releases_waiting{status}` and `aep_registry_release_oldest_waiting_seconds{status}`,
+for `security_review` and `approved`, are set by the hourly job `registry_waiting_check`); any increase of
+`aep_console_csp_violations_total{session="yes"}` over an hour (reports without a session are counted under `session="no"` and raise nothing; ticket to the security owner — the console's content security
+policy is strict enough that a violation is a defect or an attack; 04 §9.9). No alert about the
 quality of answers pages anyone (§8.5).
 
 ### 8.1 Is the control working?
@@ -893,7 +913,10 @@ platform therefore measures the people in the loop as it measures the models
 
 `aep approvals report --tenant <id> [--since 30d] [--capability <id>]` prints, per capability, from
 `approval_requests`, `approval_decisions`, `tool_executions` and `proposed_actions` — counts and durations
-only, never a payload, a comment or a name other than an approver's subject id:
+only, never a payload, a comment or a name other than an approver's subject id. The same data is
+`GET /v1/admin/reports/approvals?since=&capability=` (permission `platform.insights.read` or
+`platform.audit.read`; `since` defaults to `30d`; the per-approver section is returned only to a holder of
+`platform.audit.read`, else it is `null`), with the routes check of `aep approvals check` under `"routes"`:
 
 | Section | Columns | What to look for |
 |---|---|---|
@@ -1001,7 +1024,8 @@ of its enabled packs and a sample of 500 chunks from its sources. A detector is 
 when its false-positive rate on the benign set is at or below 1 %. The corpus measures known attacks only;
 a high recall on it is not a claim about an attacker who adapts.
 
-**4. What happens in production.** `aep guards report --tenant <id> [--since 30d]` prints counts only:
+**4. What happens in production.** `aep guards report --tenant <id> [--since 30d]` prints counts only; `GET /v1/admin/reports/guards?since=` returns the same (permission `platform.insights.read` or
+`platform.audit.read`):
 
 | Section | Columns | What to look for |
 |---|---|---|
@@ -1086,7 +1110,9 @@ is not compared with anything.
 At the default of 30 a week, one week's figure of 90 % means between 74 % and 97 %; four weeks' — 120
 answers — between 83 % and 94 %. The four-week figure is the one decisions are made on; each day it is
 set, over the four most recent closed weeks, as the gauge `aep_quality_figure` — value, low and high — so
-the Quality dashboard draws it with its interval. The summary endpoint remains the figure of record.
+the Quality dashboard draws it with its interval. The summary endpoint remains the figure of record. The
+use case's owner reads the figure on the console's Quality page (permission `platform.insights.read`, which
+opens figures and never content); the Grafana Quality dashboard remains the operator's.
 
 **The objective.** A pack states, per capability, the smallest pass share it aims for
 (`quality.objectives`, 08 §3). On its first run of each day the job `quality_review_collect` compares the
@@ -1104,7 +1130,9 @@ it was computed from:
 With no objective declared the state is absent and rule K16 has already said so.
 
 **The evidence.** `aep quality evidence --tenant <id> [--since 90d] [--json]` (permission
-`platform.audit.read`) assembles, from tables and audit events and without any content:
+`platform.audit.read`) assembles, from tables and audit events and without any content. The same report is
+`GET /v1/admin/reports/quality-evidence?since=` (permission `platform.audit.read`; `platform.insights.read` does not open it; `since` defaults to `90d`),
+which the console's Audit page prints with a print stylesheet:
 
 | Section | From |
 |---|---|
@@ -1125,10 +1153,10 @@ An alert has a receiver before it has a threshold. The alerts of §8 go to five 
 | Receiver | Receives | How | Expected response |
 |---|---|---|---|
 | On-call engineer | The service is failing or a safeguard has stopped: the policy decision point unreachable; error-budget burn; a failed audit write; a guard's self-check at zero; an isolation check at zero; a write whose outcome is unknown; a pushed source past its permission age | Page | Minutes |
-| Security owner | Audit chain verification failure; a cache value returned for the wrong tenant; a locked account still being tried; one subject with many injection findings | Page for the first two; ticket for the others | Minutes; a working day |
+| Security owner | Audit chain verification failure; a cache value returned for the wrong tenant; a locked account still being tried; one subject with many injection findings; a content-security-policy violation reported to the console | Page for the first two; ticket for the others | Minutes; a working day |
 | Platform team | Reconciliation drift; a model near retirement or served differently from the one pinned; an isolation check that has stopped running; a judge without a valid measurement; the external detector failing; a descriptor mismatch; content capture failing; a lock that left a tenant with no administrator | Ticket | A working day |
 | The use case's owner | The quality objective at risk or missed; the review queue unread; a judge that has drifted from the reviewers; planner or agent failure rates; statements removed above the usual share; questions asked again | Ticket, and the weekly figure | The weekly review |
-| The owner of a source, a control or a tenant | A knowledge source nearing its permission age, or with a spike of findings; documents waiting for a screening decision; approvals that have become habitual or expire unanswered; a held change waiting; a tenant at 80 % of its budget | Ticket | A working day |
+| The owner of a source, a control or a tenant | A knowledge source nearing its permission age, or with a spike of findings; documents waiting for a screening decision; approvals that have become habitual or expire unanswered; a held change waiting; a pack release waiting more than 48 hours in security review; a tenant at 80 % of its budget | Ticket | A working day |
 
 Routing is by label: every alert rule carries `receiver`, one of `oncall`, `security`, `platform`,
 `usecase`, `owner`, and `tenant` and `capability` where it has them. Where each goes is the deployment's

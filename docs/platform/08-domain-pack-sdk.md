@@ -51,12 +51,14 @@ domain_packs/
     evaluations/evaluators/*.yaml      # kind: Evaluator — a judging model for one failure (§8.7)
     evaluations/datasets/*.jsonl
     evaluations/fixtures/llm/*.yaml    # mock-LLM fixtures (05 §12.4)
-    ui/contributions.yaml     # optional portal contributions
     tests/                    # the pack's own unit tests
     README.md
 ```
 
 One manifest per file. The file name is free; identity comes from `metadata.id`.
+
+A pack contributes nothing to the console: its capabilities appear there from their manifests, and a use
+case's own application is an entry in the console's links file (04 §9.9), not a part of the pack.
 
 Every manifest has the same envelope:
 
@@ -1178,13 +1180,20 @@ K17 warns until it does. Four things are particular to an evaluator with this pr
 | *(submit)* → `draft` | `platform.registry.submit` | Bundle parses. Every transition in this table is an operator's action: the permission counts only for a subject of the operator tenant (04 §4.7). A pipeline's service identity may submit and read; it may not review or activate |
 | `draft` → `validated` | Automatic | All validation rules pass (§12); pack unit tests and `opa test` pass in the submitting pipeline |
 | `validated` → `security_review` | Submitter | — |
-| `security_review` → `approved` | `platform.registry.review`, **not the submitter** | Review checklist recorded in the comment; trust tier decided; every coverage warning in the validation report (§12, K1–K17) is either fixed or accepted by rule id in the comment; every baseline approved for the pack's suites since its last active release is named in the comment by run id, with what it removed (06 §6.3) — the reviewer is the second person a change of baseline needs; for a pack with a side-effecting capability, the control owner's sign-off on its routes, acknowledgements and evidence, and the system-of-record owner's on its idempotency or `reconcile` (deep dive 05 §6), are named in the comment |
+| `security_review` → `approved` | `platform.registry.review`, **not the submitter** | Review checklist recorded in the comment; trust tier decided; every coverage warning in the validation report (§12, K1–K17) is either fixed or accepted by rule id in the comment; every baseline approved for the pack's suites since its last active release is named in the comment by run id, with what it removed (06 §6.3) — the reviewer is the second person a change of baseline needs, and is refused (`403 policy.denied`, `baseline.self_approval`) when they approved, through the interface, any baseline the release must name; the body of the transition carries the granted `trust_tier` (§10); for a pack with a side-effecting capability, the control owner's sign-off on its routes, acknowledgements and evidence, and the system-of-record owner's on its idempotency or `reconcile` (deep dive 05 §6), are named in the comment |
 | `security_review` → `rejected` | `platform.registry.review` | Comment required |
 | `approved` → `active` | `platform.registry.activate` | Signature verified (outside `dev`); every suite in the release has a passing run recorded **for this release** (`aep eval run --release <id>`) in the mode `AEP_EVAL_GATE_MODE` requires; a containment report is stored for this release with no failed check (`aep guards containment --release <id>`, 06 §8.2); no id/version collision with another pack; if the pack ships a policy file, the running policy bundle contains exactly that file (04 §4.2) |
 | `active` → `deprecated` | `platform.registry.activate` | A newer version is active, or a retirement date is set |
 | `deprecated` → `retired` | `platform.registry.activate` | No in-flight workflow pins the version (or `force` with a comment) |
 | `active`/`deprecated` → `suspended` | `platform.killswitch` | Reason required. The emergency stop may suspend one item — a capability, agent or tool — and not its whole release (02 §6); that item then differs from its release until the stop is lifted |
 | `suspended` → `active` | `platform.registry.activate`, **not the person who suspended** | Comment required. For a release: the transition endpoint. For one item that was stopped on its own: `POST /v1/admin/kill-switch/lift`, which returns it to the status its release has |
+
+The release page of the console shows the review bundle that `GET /v1/registry/releases/{release_id}`
+returns (02 §6): the validation report, the runs recorded for the release with their gates and the cases that
+flipped, the baselines approved since the pack's last active release, the containment report, and what the
+release changes against the version now active. The reviewer ticks each warning accepted and each baseline
+seen, and the page composes the comment the `security_review` → `approved` transition requires. The rule on the
+comment is unchanged: warnings accepted by rule id, baselines named by run id. The release's `review.cannot_review` (02 §6) says `submitter` or `approved_a_baseline` when the signed-in person may not approve it, and the page disables the action with that reason.
 
 Activating a release sets the previous active version of each of its items to `deprecated` in the same
 transaction and bumps `control.registry_revision`. Every transition writes `control.registry_transitions` and
@@ -1387,7 +1396,7 @@ failure, each with a rule id, a file and a JSON path.
 | C14 | `Evaluator`: `target.capability` resolves to a routable capability (R1); `failureMode` is one id of the pack's `quality.failureModes`, or of the platform's list when the pack declares none, and is not `other`; `prompt` is a file of the pack — which starts with the header comment naming the evaluator and its version — or a platform prompt reference; `profile` is a chat profile, and must be `fast-classifier` when the prompt is `platform.knowledge.judge@1` (any chat profile is allowed with a prompt of the pack's own); with that prompt there is no `online` block; `shows` is non-empty and includes `answer`; the validation dataset exists, every line has `split`, `shown.answer` and `label`, and ids are unique; `minTpr` and `minTnr` are between 0.5 and 1; `online.sampleRate` is between 0 and 1. A suite gate whose metric is `evaluator:<id>` names an evaluator of the pack whose prompt is the pack's own, in a suite of type `grounding` or `e2e` |
 | C15 | `quality`: at most 20 failure modes; ids unique, matching `^[a-z][a-z0-9_]*$`, none equal to `other`; each `description` 20 to 300 characters; `reviewPermission`, when set, is declared by this pack (R2) with `sensitive: true` — it lets its holder read what colleagues were told; each objective names a routable capability of the pack once, with `minPassShare` above 0 and at most 1 |
 
-**Safety** — ids `SF1`…`SF31`. (They are not written `S<n>`: `S01`…`S80` are the security scenarios of
+**Safety** — ids `SF1`…`SF31`. (They are not written `S<n>`: `S01`…`S90` are the security scenarios of
 04 §12, which are tests, not rules.)
 
 | Id | Rule |

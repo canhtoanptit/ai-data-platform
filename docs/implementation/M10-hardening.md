@@ -12,7 +12,7 @@ that fills in file-level detail in the same format as the earlier milestones.
 | Work package | Do it when | Depends on |
 |---|---|---|
 | WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3 |
-| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.7, WP-7.8 |
+| WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.7, WP-7.8, WP-11.3 |
 | WP-10.3 The engineering workbench | Prompt or model work in development or staging needs side-by-side comparison and annotation | WP-7.1 |
 | WP-10.4 Identity hardening | A downstream system accepts only identity-provider tokens (A); leavers must be stopped without anyone calling the lock (B); a tenant requires its own identity provider (C); the portal's tokens must be useless to a thief (D) | WP-5.4, WP-5.2, WP-1.5 |
 | WP-10.5 Red-team suite and event bus | Before production; or when an ADR-008 threshold is met | WP-7.2, WP-4.2 |
@@ -86,7 +86,7 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 
 | Path | Content |
 |---|---|
-| `deploy/k8s/chart/` | Helm chart: `aep-api` and `aep-worker` Deployments, each with an OPA sidecar; migration Job (pre-upgrade hook); Services; HPA for the API; a KEDA `ScaledObject` for the worker on Temporal backlog; PodDisruptionBudgets; a default-deny NetworkPolicy plus the allowed flows of 07 §5; ServiceAccounts; ExternalSecret resources |
+| `deploy/k8s/chart/` | Helm chart: `aep-api` and `aep-worker` Deployments, each with an OPA sidecar; migration Job (pre-upgrade hook); Services; HPA for the API; a KEDA `ScaledObject` for the worker on Temporal backlog; PodDisruptionBudgets; a default-deny NetworkPolicy plus the allowed flows of 07 §5; ServiceAccounts; ExternalSecret resources; the console (`aep-console`) as a Deployment of its own, below |
 | `deploy/k8s/values-{staging,prod}.yaml` | Example values with no secrets |
 | `deploy/k8s/opa/` | OPA configuration for signed bundle download and decision logging |
 | `aep/policies/platform/decision_log_mask.rego` | The decision-log masking rule (`package system.log`, rule `mask`) that removes the subject, roles, groups, attributes and argument summary from every logged decision (04 §4.5). It is part of the policy bundle — written here, because no earlier work package delivers one — and the chart has no switch for it |
@@ -130,6 +130,16 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 - After each roll-out the pipeline runs `make aep-isolation` against the release (WP-7.8) and stops the
   promotion on a failure.
 - Migrations are expand-only within a release (07 §6.3) so the previous image keeps working during a roll-out.
+- **The console is a deployment of its own** (WP-11.3 builds the image). `aep-console` runs two replicas, and
+  its sessions live in a Valkey instance of its own (`AEP_CONSOLE_VALKEY_URL`; not the platform's, so that a
+  taken-over console cannot read or poison the platform's caches and rate-limit counters), so any replica serves
+  any request; losing that instance signs everyone out of the console and affects nothing else. Its network
+  policy admits traffic in from the ingress only, and out to that instance, the API and the identity provider
+  only: it holds no database credential and reaches nothing else, the platform's Valkey included. Its two secrets
+  (`AEP_CONSOLE_OIDC_CLIENT_SECRET`, `AEP_CONSOLE_SESSION_KEY`) reach it as environment variables from the
+  Kubernetes secret (`secretKeyRef`), since the console's settings read the environment, and its links file
+  (`deploy/console/links.yaml`) is mounted from the values. The console is not in the request path of any
+  other channel: rolling it does not stop the API (07 §1).
 
 ### Tests
 
@@ -234,7 +244,7 @@ standard token exchange (RFC 8693), the admin REST API and DPoP (RFC 9449).
 | A, B | `deploy/keycloak/bootstrap.py` | A confidential client `aep-exchange` permitted to exchange; a service account `aep-directory-read` with the `view-users` role only |
 | D | `deploy/keycloak/aep-realm.json` | The `aep-portal` client issues DPoP-bound access tokens (RFC 9449) |
 | D | `web/src/auth/AuthProvider.tsx` | Turns the DPoP option of `oidc-client-ts` on and keeps the proof key in memory with the tokens. This file exists once WP-9.6 has landed; before that the realm change is made alone, and the acceptance of item D uses the SDK's DPoP flow from a test client |
-| C, D | `docs/platform/02-contracts.md` §19, `04` §3.1 | The new settings (`AEP_AUTH_EXTRA_ISSUERS`, `AEP_AUTH_DPOP` = `off` \| `accept` \| `require`) and the added verification step, in the same change |
+| C, D | `docs/platform/02-contracts.md` §19, `04` §3.1 | The new settings (`AEP_AUTH_EXTRA_ISSUERS`, `AEP_AUTH_DPOP` = `off` \| `accept` \| `require`, `AEP_AUTH_DPOP_EXEMPT_CLIENTS`) and the added verification step, in the same change |
 
 ### Specification
 
@@ -265,6 +275,11 @@ standard token exchange (RFC 8693), the admin REST API and DPoP (RFC 9449).
   With `require`, a person's token without `cnf` is `401`. Service tokens are outside this item: a
   confidential client authenticates at the token endpoint and reaches the platform over the internal network.
   The portal's client is switched to DPoP-bound tokens at the identity provider in the same release.
+  `AEP_AUTH_DPOP_EXEMPT_CLIENTS` (default `aep-console`; confidential clients only) names the clients whose
+  tokens `require` does not refuse for lack of `cnf`. The console needs no proof of possession because its
+  tokens never reach a browser: they stay on its server, which authenticates to the identity provider with a
+  secret and reaches the platform over the internal network. Naming a public client in the setting is a
+  start-up error.
   Transaction tokens are unchanged — their protection is the network and mutual TLS (07 §5).
 
 ### Tests
@@ -284,7 +299,8 @@ C: `test_extra_issuer_resolves_to_its_tenant`; `test_extra_issuer_token_claiming
 
 D: `test_bound_token_without_proof_is_401`; `test_proof_for_another_method_or_url_is_401`;
 `test_replayed_proof_is_401`; `test_stale_proof_is_401`; `test_unbound_token_served_in_accept_mode`;
-`test_unbound_user_token_refused_in_require_mode`; `test_service_token_unaffected`.
+`test_unbound_user_token_refused_in_require_mode`; `test_service_token_unaffected`;
+`test_exempt_client_token_served_in_require_mode`; `test_public_client_in_exempt_list_refuses_start`.
 
 ### Acceptance
 
