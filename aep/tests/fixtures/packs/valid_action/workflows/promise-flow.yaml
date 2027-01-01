@@ -1,0 +1,41 @@
+apiVersion: aep.platform/v1
+kind: Workflow
+metadata:
+  id: collections.promise_flow
+  version: 1.0.0
+  owner: platform-samples
+  title: Record a promise
+  description: Read the case, record the promise, and undo it if asked.
+spec:
+  inputSchema: schemas/flow-in.json
+  outputSchema: schemas/flow-out.json
+  deadlineSeconds: 86400
+  steps:
+  - id: read
+    capability: collections.case.read
+    input:
+      case_id: ${input.case_id}
+  - id: create
+    capability: collections.promise.create
+    dependsOn:
+    - read
+    when:
+      ref: ${steps.read.output.open}
+      op: equals
+      value: true
+    input:
+      case_id: ${input.case_id}
+      case_version: ${steps.read.output.case_version}
+      amount: ${input.amount}
+      due_date: ${input.due_date}
+    approvalEvidence:
+    - label: Case status
+      ref: ${steps.read.output.status}
+    - label: Case is open
+      ref: ${steps.read.output.open}
+    compensation:
+      capability: collections.promise.cancel
+      input:
+        promise_id: ${steps.create.output.promise_id}
+  output:
+    promise_id: ${steps.create.output.promise_id}

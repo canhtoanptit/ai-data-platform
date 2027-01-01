@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "change": {
+      "type": "number"
+    },
+    "change_pct": {
+      "type": "number"
+    }
+  },
+  "required": [
+    "change",
+    "change_pct"
+  ]
+}

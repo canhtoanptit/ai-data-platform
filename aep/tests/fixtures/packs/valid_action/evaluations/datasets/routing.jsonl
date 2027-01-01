@@ -1,0 +1,12 @@
+{"id": "a01", "text": "Advise me on case number 1", "as_user": "alice", "expected_capability": "collections.case.advise", "expected_mode": "run"}
+{"id": "a02", "text": "Advise me on case number 2", "as_user": "alice", "expected_capability": "collections.case.advise", "expected_mode": "run"}
+{"id": "a03", "text": "Advise me on case number 3", "as_user": "alice", "expected_capability": "collections.case.advise", "expected_mode": "run"}
+{"id": "a04", "text": "Advise me on case number 4", "as_user": "alice", "expected_capability": "collections.case.advise", "expected_mode": "run"}
+{"id": "a05", "text": "Advise me on case number 5", "as_user": "alice", "expected_capability": "collections.case.advise", "expected_mode": "run"}
+{"id": "r01", "text": "Record a promise to pay on case 1", "as_user": "alice", "expected_capability": "collections.promise.record", "expected_mode": "run"}
+{"id": "r02", "text": "Record a promise to pay on case 2", "as_user": "alice", "expected_capability": "collections.promise.record", "expected_mode": "run"}
+{"id": "r03", "text": "Record a promise to pay on case 3", "as_user": "alice", "expected_capability": "collections.promise.record", "expected_mode": "run"}
+{"id": "r04", "text": "Record a promise to pay on case 4", "as_user": "alice", "expected_capability": "collections.promise.record", "expected_mode": "run"}
+{"id": "r05", "text": "Record a promise to pay on case 5", "as_user": "alice", "expected_capability": "collections.promise.record", "expected_mode": "run"}
+{"id": "n01", "text": "Something unrelated number 1", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n02", "text": "Something unrelated number 2", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}

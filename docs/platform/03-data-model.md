@@ -116,8 +116,10 @@ fails any policy on a tenant-scoped table whose `using` — and `with check`, wh
 compare `tenant_id` with the tenant setting in exactly the form above,
 `tenant_id = nullif(current_setting('app.tenant_id', true), '')`; a bare `current_setting(…)` comparison
 fails it too (why, below). The exceptions are a short list in code (`POLICY_EXCEPTIONS`), each with its
-reason: `tenant_admin` on `control.tenants` (§3) — the control plane administers the list of
-tenants itself; and `auditor_read`, `for select to aep_auditor using (true)`, on `audit.audit_events` and on
+reason: `tenant_control_read` on `control.tenants` and `service_client_lookup` on `control.service_clients`
+(§3) — read policies only: the control plane reads the list of tenants and the request path looks a machine
+up before it knows its tenant, while writing either table is held to the session's tenant; and
+`auditor_read`, `for select to aep_auditor using (true)`, on `audit.audit_events` and on
 the runtime tables that role is granted (§12) — the operator's export reads every tenant's records, which
 is why that role is governed as it is (04 §5.3).
 
@@ -253,9 +255,17 @@ alter table control.tenants force  row level security;
 create policy tenant_self on control.tenants
     for select to aep_app
     using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
--- The control-plane role administers all tenants.
-create policy tenant_admin on control.tenants
-    for all to aep_control using (true) with check (true);
+-- The control-plane role reads the list of tenants, and writes only the row of the
+-- tenant its session names: creating a tenant is done in that tenant's own session.
+create policy tenant_control_read on control.tenants
+    for select to aep_control using (true);
+create policy tenant_control_insert on control.tenants
+    for insert to aep_control
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy tenant_control_update on control.tenants
+    for update to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''))
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 -- The purge role reads the one row of its own session, to learn whether it may delete (§2.1).
 create policy tenant_purge_read on control.tenants
     for select to aep_purge
@@ -284,7 +294,8 @@ create index role_bindings_lookup on control.role_bindings (tenant_id, principal
 
 -- Machine callers. A service token is accepted only for a client registered here,
 -- and only for the one tenant it is registered to (04 §3.8). Looked up before a
--- tenant is known, so the table is global: no row policy, SELECT only for aep_app.
+-- tenant is known, so every row is readable; written only in the session of the
+-- tenant it belongs to, so a client never moves to another tenant.
 create table control.service_clients (
     client_id   text primary key check (client_id ~ '^[a-z0-9][a-z0-9_-]{1,62}$'),
     tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
@@ -295,6 +306,20 @@ create table control.service_clients (
     created_at  timestamptz not null default now()
 );
 create index service_clients_tenant on control.service_clients (tenant_id);
+alter table control.service_clients enable row level security;
+alter table control.service_clients force  row level security;
+create policy service_client_lookup on control.service_clients
+    for select to aep_app, aep_control using (true);
+create policy service_client_write on control.service_clients
+    for insert to aep_control
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy service_client_update on control.service_clients
+    for update to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''))
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy service_client_delete on control.service_clients
+    for delete to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 
 -- An account stopped inside the platform. Checked on every request and before
 -- every durable task; needs nothing from the identity provider (04 §3.7).
@@ -321,7 +346,7 @@ create table control.admin_changes (
     change_id    text primary key,                       -- chg_<ulid>
     tenant_id    text not null references control.tenants (tenant_id) on delete restrict,
     kind         text not null check (kind in ('role_bindings', 'settings', 'pack_enable', 'tenant_purge')),
-    change       jsonb not null,                         -- the change as requested
+    change       jsonb not null,                         -- the change as requested; masked when closed (02 §21.3)
     summary      jsonb not null,                         -- what a confirmer is shown, computed by the platform
     payload_hash text not null,
     base_version int  not null,
@@ -361,8 +386,13 @@ create index subjects_roles on runtime.subjects using gin (roles);
 from `rls()`, exactly as every other tenant table does: `tenant_isolation` is `for all` to `aep_app` and
 `aep_control`, and because `aep_app` holds only SELECT on `control` (§12) it can read these rows and not
 write them — no separate `for select` policy is created. `runtime.subjects` gets the same policies and is
-written from the request path. `control.service_clients` has no row policy and is on the isolation
-audit's list of exceptions (`RLS_EXEMPT`) with this reason.
+written from the request path. `control.tenants` and `control.service_clients` carry their own policies
+(above): the control role reads every row — and the request path every service client, which it looks up
+before it knows the tenant — but writes only the row of the tenant its session names, `insert` and `update`
+both, under the same comparison as every tenant policy. Creating a tenant is done in that tenant's own session;
+a service client can never be moved to another tenant. The two read policies are the isolation audit's
+exceptions (`POLICY_EXCEPTIONS`); `control.service_clients` is deleted at a purge by the control plane, not the
+purge role (`PURGED_BY_CONTROL_PLANE`), which is granted nothing on it.
 
 Every foreign key to `control.tenants` says `on delete restrict`, not `cascade` (here and in §4): a tenant
 row is never deleted — no role holds DELETE on it (§12) — and a delete by anyone who could bypass that fails
@@ -395,6 +425,8 @@ create table control.domain_pack_releases (
     signature       text,                                  -- cosign signature, base64; null in dev
     signer          text,                                  -- certificate identity of the signer
     platform_compat text not null,                         -- semver range, e.g. '>=1.0,<2.0'
+    trust_tier      text not null default 'isolated_remote'
+                    check (trust_tier in ('trusted_in_process', 'isolated_remote')),  -- the tier the review granted (08 §9, §10)
     manifest        jsonb not null,                        -- parsed pack.yaml
     status          text not null default 'draft'
                     check (status in ('draft','validated','security_review','approved',
@@ -520,6 +552,12 @@ create table control.policy_bundles (
 ```
 
 `tenant_packs` and `tenant_capability_overrides` get the §2.1 RLS pattern (`aep_app` select-only). The other tables in this section are global and have no RLS; `aep_app` may only `SELECT` them.
+
+Which of these carry a tenant: `tenant_packs` and `tenant_capability_overrides`, and only those. They are in `TENANT_DATA_MAP` (a purge deletes their rows) and their writes go through `control_session(tenant_id)`. Every other table here — packs, releases, items, transitions, the revision counter, agent identities, model profiles, policy bundles — belongs to the platform, has no `tenant_id`, and is written through `control_session("_platform")` when its change is audited.
+
+An item version is stored once. `(kind, item_id, version)` is the primary key, and an item carries the status of its release (08 §9), so two releases cannot both hold the same item version: a release whose item is already registered at that version — by any release, of any status — is refused at submission (`409 conflict.state`, reason `item_version_exists`), and a pack author raises the item's version with the release. A refused or rejected release keeps its item versions: they are not reused.
+
+`domain_packs.trust_tier` is the tier of the pack's active release; each release records the tier its review granted in its own `trust_tier` (the value the submission asked for until the review decides).
 
 **Provider configuration is deliberately not a table.** The spec's `provider_configs` lives in `deploy/litellm/config.yaml` under version control, with secrets referenced as `os.environ/NAME`. The platform stores profile → model-group mappings only (`control.model_profiles`).
 

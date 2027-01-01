@@ -1,0 +1,15 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: weather.location
+  version: 1.0.0
+  owner: platform-samples
+  title: Location
+  description: A supported city.
+spec:
+  extractor: gazetteer
+  gazetteer: entities/locations.yaml
+  mentionPatterns:
+  - \b(?:in|at|over)\s+(?P<value>[\w\s]{2,40}?)(?:\s+(?:today|now)|[?.!]|$)
+  label:
+    en: location

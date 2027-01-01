@@ -1,0 +1,194 @@
+{
+  "$defs": {
+    "McpAuth": {
+      "additionalProperties": false,
+      "properties": {
+        "clientId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clientid"
+        },
+        "mode": {
+          "enum": [
+            "none",
+            "api_key",
+            "oauth_client_credentials"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "resource": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Resource"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secret"
+        },
+        "tokenUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tokenurl"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "McpAuth",
+      "type": "object"
+    },
+    "McpServerSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/McpAuth"
+        },
+        "protocolVersion": {
+          "title": "Protocolversion",
+          "type": "string"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/McpTool"
+          },
+          "title": "Tools",
+          "type": "array"
+        },
+        "transport": {
+          "const": "streamable_http",
+          "title": "Transport",
+          "type": "string"
+        },
+        "url": {
+          "title": "Url",
+          "type": "string"
+        }
+      },
+      "required": [
+        "transport",
+        "url",
+        "protocolVersion",
+        "auth"
+      ],
+      "title": "McpServerSpec",
+      "type": "object"
+    },
+    "McpTool": {
+      "additionalProperties": false,
+      "properties": {
+        "descriptorHash": {
+          "title": "Descriptorhash",
+          "type": "string"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "descriptorHash"
+      ],
+      "title": "McpTool",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "McpServer",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/McpServerSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "McpServerManifest",
+  "type": "object"
+}

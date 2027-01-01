@@ -41,6 +41,8 @@ TENANT_DATA_MAP: tuple[Store, ...] = (
     # (02 §21.6).
     Store(table="control.service_clients", on_purge="delete"),
     Store(table="control.role_bindings", on_purge="delete"),
+    Store(table="control.tenant_packs", on_purge="delete"),
+    Store(table="control.tenant_capability_overrides", on_purge="delete"),
     Store(table="control.subject_locks", on_purge="delete"),
     Store(table="control.admin_changes", on_purge="delete"),
     Store(table="runtime.subjects", on_purge="delete"),
@@ -48,13 +50,20 @@ TENANT_DATA_MAP: tuple[Store, ...] = (
 )
 
 # Tables with a `tenant_id` column and no tenant policy. Each needs its reason; do not add one without.
-RLS_EXEMPT_REASONS: dict[str, str] = {
+RLS_EXEMPT_REASONS: dict[str, str] = {}
+RLS_EXEMPT: frozenset[str] = frozenset(RLS_EXEMPT_REASONS)
+
+# Row-secured tables whose rows a purge does not delete through the purge role: the control plane deletes
+# them in the step that marks the tenant purged. Each needs its reason.
+PURGED_BY_CONTROL_PLANE_REASONS: dict[str, str] = {
     "control.service_clients": (
-        "looked up by client id before a tenant is known, to learn which tenant a machine caller belongs "
-        "to (04 §3.8); the purge role is granted nothing on it"
+        "every row is readable — a machine caller is looked up by client id before its tenant is known "
+        "(04 §3.8) — so the purge role, which must be held to one tenant by every policy it meets, is "
+        "granted nothing on it; the control plane deletes a purged tenant's clients in its own session "
+        "(02 §21.6)"
     ),
 }
-RLS_EXEMPT: frozenset[str] = frozenset(RLS_EXEMPT_REASONS)
+PURGED_BY_CONTROL_PLANE: frozenset[str] = frozenset(PURGED_BY_CONTROL_PLANE_REASONS)
 
 
 class PolicyException(BaseModel):
@@ -81,10 +90,20 @@ _AUDITOR_READ_REASON = (
 POLICY_EXCEPTIONS: tuple[PolicyException, ...] = (
     PolicyException(
         table="control.tenants",
-        policy="tenant_admin",
-        command="ALL",
+        policy="tenant_control_read",
+        command="SELECT",
         roles=frozenset({"aep_control"}),
-        reason="the control plane administers the list of tenants itself (03 §3)",
+        reason="the control plane reads the list of tenants; it writes only its session's row (03 §3)",
+    ),
+    PolicyException(
+        table="control.service_clients",
+        policy="service_client_lookup",
+        command="SELECT",
+        roles=frozenset({"aep_app", "aep_control"}),
+        reason=(
+            "a machine caller is looked up by client id before its tenant is known (04 §3.8); a row is "
+            "written only in its own tenant's session (03 §3)"
+        ),
     ),
     *(
         PolicyException(
@@ -119,7 +138,11 @@ def store(table: str) -> Store | None:
 
 def purge_order() -> list[str]:
     """The tables a purge deletes from, referencing tables first: each row-secured entry not marked `keep`."""
-    return [s.table for s in reversed(TENANT_DATA_MAP) if s.on_purge != "keep" and s.table not in RLS_EXEMPT]
+    return [
+        s.table
+        for s in reversed(TENANT_DATA_MAP)
+        if s.on_purge != "keep" and s.table not in RLS_EXEMPT | PURGED_BY_CONTROL_PLANE
+    ]
 
 
 def purge_grants() -> list[str]:

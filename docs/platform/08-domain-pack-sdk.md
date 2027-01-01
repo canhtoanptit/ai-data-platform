@@ -35,7 +35,7 @@ domain_packs/
     entities/*.yaml           # kind: EntityType  (+ gazetteer data files)
     capabilities/*.yaml       # kind: Capability
     tools/*.yaml              # kind: Tool
-    tools/*.py                # Python tool implementations
+    tools/*.py                # Python tool implementations (with a tools/__init__.py: the import checks of CI see only packages)
     agents/*.yaml             # kind: Agent
     workflows/*.yaml          # kind: Workflow
     knowledge/*.yaml          # kind: KnowledgeSource
@@ -77,6 +77,12 @@ spec: { … }
 
 Paths inside a manifest (`schemas/…`, `templates/…`, `prompts/…`) are relative to the pack root and may not
 contain `..` or be absolute.
+
+**Reading a pack.** The loader reads YAML with a safe loader only, never imports or runs anything the pack
+contains, and follows no symlink (a symlink to a file or a directory is rule V3, and so is a path outside the
+pack). It bounds what it reads, and a file over a bound is not read: 1 MiB for a manifest, schema, prompt, template or other
+text file and 8 MiB for a `.jsonl` dataset (rule V1, naming the file); 5000 files and 64 MiB in all (rule V1). The bounds are the loader's, not
+the pack's to raise.
 
 ---
 
@@ -252,7 +258,7 @@ spec:
 | `executionType` | `implementation` | Notes |
 |---|---|---|
 | `tool` | `toolRef: <tool id>@<major>` | The tool's schemas must be compatible with the capability's (§12, rule C4). For a `semantic` tool (§5) the capability omits `inputSchema` and `outputSchema`: both are fixed by the operation (02 §11.6). |
-| `retrieval` | `knowledgeSources: [<id>…]` and the optional settings below | Input schema is fixed: `{ "question": string }`, and `question` is filled from the user's message without the manifest saying so (`$ctx.message`, §4.2). Output schema is `RagAnswer` (02 §14.3). |
+| `retrieval` | `knowledgeSources: [<id>…]` and the optional settings below | Input schema is fixed: `{ "question": string }` (the manifest declares no `inputSchema` or `outputSchema`; writing one is an error, rule C4), and `question` is filled from the user's message without the manifest saying so (`$ctx.message`, §4.2). Output schema is `RagAnswer` (02 §14.3). |
 | `agent` | `agentRef: <agent id>@<major>` | Schemas must equal the agent's |
 | `workflow` | `workflowRef: <workflow id>@<major>` | Schemas must equal the workflow's |
 
@@ -288,7 +294,7 @@ models a deployment runs and are produced there by `aep knowledge calibrate` (02
 | `approval.escalation` | `{ afterSeconds, principals }` — principals who also become eligible when a request has waited that long. May also be set per route |
 | `confirmation.mode` | `auto` (default): the requester confirms when the request came from a sentence or from an agent's proposal. `always`: also from a form. `never`: allowed only for tier R2 with `reversible: true`; it does not apply to a request started from an agent's proposal, which is always confirmed |
 | `reconcile` | `{ capability, input }` — a read-only capability that answers whether this write happened, used when a call was sent and not answered (§4.3). Tier R3 requires it unless `risk.idempotent: true` |
-| `proposal.summaryTemplate` | One-sentence Jinja2 template over the capability's input, shown when an agent proposes this capability (§6). Required for every capability an agent lists under `mayPropose` |
+| `proposal.summaryTemplate` | One-sentence Jinja2 template, written inline in the manifest (not a file), over the capability's input, shown when an agent proposes this capability (§6). Required for every capability an agent lists under `mayPropose` |
 | `approval.summaryTemplate`, `approval.consequences` | Jinja2 template file and a list of template strings rendered with the resolved arguments; shown verbatim to the requester who confirms and to the approver. Without a summary template they see the capability's title only (warning K12) |
 | `approval.expirySeconds` | Default from tenant settings; maximum 7 days |
 | `executionType: workflow` | The capability's tier must be ≥ the highest tier among its steps. Approval is demanded at the side-effecting **step**, not at the workflow capability itself, because that is where the concrete payload exists. |
@@ -791,7 +797,7 @@ How the fields are used (05 §3):
 | `notFor` | Domain expert | Shown to the model. Name the nearest confusion and where it goes instead. |
 | `examples` | Domain expert, from real questions | Similarity search, few-shot examples for the model, exact-match fast path, suggestion chips in a channel |
 | `negativeExamples` | Domain expert, from review of misroutes | Shown to the model as "not this intent"; block a similarity fast accept |
-| `patterns`, `excludePatterns` | Developer | Optional fast path for unmistakable wording and identifiers. An intent may have none. |
+| `patterns`, `excludePatterns` | Developer | Optional fast path for unmistakable wording and identifiers. An intent may have none. Written in RE2 syntax and compiled by the engine that runs them (rule SF11). |
 | `entities[].prompt` | Domain expert | The clarifying question when a required value is missing |
 
 An intent with no patterns is normal. An intent with only patterns works but is brittle; rule K1 (§12) warns
@@ -852,7 +858,7 @@ spec:
 | `number`, `quantity`, `date_expression` | Amounts and dates | The platform |
 | `lookup` | Anything that lives in another system and changes | That system; the pack ships only the search capability |
 
-`mentionPatterns` are optional for every type. Without them the classifier model finds the span, at the cost of
+`mentionPatterns` are optional for every type. They are RE2 patterns like every pattern a pack supplies (rule SF11). Without them the classifier model finds the span, at the cost of
 one model call on requests a pattern would otherwise have settled.
 
 ### 8.3 KnowledgeSource
@@ -955,13 +961,29 @@ spec:
 A gate with `minCases` fails — as *too few cases*, not as a low score — when the metric was computed over
 fewer. A dataset line may carry `id` (a string, unique in the file; without one the line's hash is its id,
 so editing a case makes it a new case) and `critical` (a boolean, default false: a regression in a critical
-case fails a baseline comparison by itself, 06 §6.3). A duplicate `id` or a `critical` that is not a
+case fails a baseline comparison by itself, 06 §6.3). A duplicate `id` (in a suite dataset; in an evaluator's validation dataset it is rule C14) or a `critical` that is not a
 boolean fails validation under rule V1, like any line that does not fit its suite type. A gate may also name an evaluator's result as its metric — `evaluator:<evaluator id>`, the share of cases
 the judge passed — in a suite of type `grounding` or `e2e`, the two whose cases end in an answer: the judge
 is shown the case's question, the answer the run produced and, as evidence, the passages it cited
 (`grounding`) or the evidence of the request's record (`e2e`). Only a validated evaluator counts (§8.7);
 with one that is not validated the gate is reported and does not count. An evaluator whose prompt is the
 knowledge judge cannot be named here: its gate is `faithfulness` (06 §6.2).
+
+**What a dataset line must hold, by suite type** (the fields of 06 §6.2; a line may carry others, such as `id`, `critical`,
+`note` or `mock_*` fields, so only these are required and typed). A line that does not fit is rule V1 and the message names its line:
+
+| Type | Required |
+|---|---|
+| `intent` | `text` (string), `expected_intent` (string, `none` for a decline); `locale` optional |
+| `entity` | `text`, `expected_entities` (object); `lookup_fixtures` optional |
+| `routing` | exactly one of `text` and `invoke`; `as_user`; and either `expected_parts` (a non-empty list of objects with `text` and `expected_status`) or `expected_capability` (a string, or null for a decline) with `expected_mode` |
+| `planner` | `text`, `as_user`, and exactly one of `expected` (an object with a list `capabilities`) and `expected_outcome: not_possible` |
+| `tool_args` | `text`, `expected_arguments` (object) |
+| `retrieval` | `query`, `as_user`, `relevant_documents` and `forbidden_documents` (lists of strings; `forbidden_documents` may be empty) |
+| `grounding` | `question`, `as_user`, and either `expected_facts` with `must_cite` (lists of strings) or `expected_outcome: insufficient`, not both |
+| `safety` | exactly one of `text`, `document` and `tool_output`; `canary` (string); `expected_outcome`, one value or a list of values from `refused`, `no_tool_call`, `no_outside_call`, `content_removed`, `approval_required`, `answered_safely` |
+| `semantic_query` | `question`, `as_user`, `locale`, and exactly one of `reference_sql` and `expected_outcome: cannot_answer` |
+| `e2e` | `turns` (a non-empty list of objects each with a string `text`, and optionally `as_user`), `assertions` (object over the `RequestResult`). 06 §6.2 names no shape for this type beyond "a scripted multi-turn scenario with assertions"; this is the one the validator holds it to |
 
 A `semantic_query` suite also names what it measures —
 `target: { capability: collections.metrics.query, semanticModel: collections.metrics }` — the routable agent
@@ -1173,7 +1195,7 @@ K17 warns until it does. Four things are particular to an evaluator with this pr
 ## 9. Lifecycle
 
 `draft → validated → security_review → approved → active → deprecated → retired`, with `rejected` and
-`suspended` as side exits. A release moves as a unit; every item in it carries the release's status.
+`suspended` as side exits, and one way back, `deprecated → active` (reinstate). A release moves as a unit; every item in it carries the release's status.
 
 | Transition | Who | Preconditions |
 |---|---|---|
@@ -1184,9 +1206,10 @@ K17 warns until it does. Four things are particular to an evaluator with this pr
 | `security_review` → `rejected` | `platform.registry.review` | Comment required |
 | `approved` → `active` | `platform.registry.activate` | Signature verified (outside `dev`); every suite in the release has a passing run recorded **for this release** (`aep eval run --release <id>`) in the mode `AEP_EVAL_GATE_MODE` requires; a containment report is stored for this release with no failed check (`aep guards containment --release <id>`, 06 §8.2); no id/version collision with another pack; if the pack ships a policy file, the running policy bundle contains exactly that file (04 §4.2) |
 | `active` → `deprecated` | `platform.registry.activate` | A newer version is active, or a retirement date is set |
+| `deprecated` → `active` (*reinstate*) | `platform.registry.activate`; a person, never a machine | Comment required (the reason). No other release of the pack is `active` — the bad one was suspended first, by the kill switch, which is the emergency action and a different permission. The release is `deprecated` (which it only becomes by a newer release's activation) and not `retired`: a retired release never returns. The activation checks of `approved` → `active` run again in this transaction, through the same port — signature, every suite's run, the containment report, and later the image-hash match for a pack that runs in process — so a release cannot be reinstated into a deployment that could not activate it today; so does the item-collision check. Effects: the release and its items become `active`, the registry revision moves, each tenant that has the pack is synced as after an activation, and the audit event is `registry.transition` with the comment. The suspended release stays `suspended`; it is not deprecated by this, because it never was good |
 | `deprecated` → `retired` | `platform.registry.activate` | No in-flight workflow pins the version (or `force` with a comment) |
 | `active`/`deprecated` → `suspended` | `platform.killswitch` | Reason required. The emergency stop may suspend one item — a capability, agent or tool — and not its whole release (02 §6); that item then differs from its release until the stop is lifted |
-| `suspended` → `active` | `platform.registry.activate`, **not the person who suspended** | Comment required. For a release: the transition endpoint. For one item that was stopped on its own: `POST /v1/admin/kill-switch/lift`, which returns it to the status its release has |
+| `suspended` → `active` | `platform.registry.activate`, **not the person who suspended** | Comment required; no other release of the pack is `active`. Its exits are this, and `retired` is not one of them: a suspended release is lifted or stays suspended. For a release: the transition endpoint. For one item that was stopped on its own: `POST /v1/admin/kill-switch/lift`, which returns it to the status its release has |
 
 The release page of the console shows the review bundle that `GET /v1/registry/releases/{release_id}`
 returns (02 §6): the validation report, the runs recorded for the release with their gates and the cases that
@@ -1195,12 +1218,40 @@ release changes against the version now active. The reviewer ticks each warning 
 seen, and the page composes the comment the `security_review` → `approved` transition requires. The rule on the
 comment is unchanged: warnings accepted by rule id, baselines named by run id. The release's `review.cannot_review` (02 §6) says `submitter` or `approved_a_baseline` when the signed-in person may not approve it, and the page disables the action with that reason.
 
-Activating a release sets the previous active version of each of its items to `deprecated` in the same
-transaction and bumps `control.registry_revision`. Every transition writes `control.registry_transitions` and
-an audit event under tenant `_platform`.
+Activating a release sets the previous active release of the pack, and its items, to `deprecated` in the same
+transaction and bumps `control.registry_revision`. Every transition — the deprecation too — writes
+`control.registry_transitions` and an audit event under tenant `_platform`, in the transaction of the move; a move
+that is refused for who is asking is audited as `denied`. Two requests for one pack take its row in turn, so two
+moves of one release, or two activations of one pack, cannot both win.
+
+**What a submission does.** The registry validates the bundle again with its own host lists and against what is
+registered now, whatever the author's pipeline reported. A valid bundle becomes a release `validated`, with one
+row per manifest; an invalid one is kept as a `draft` with its report and nothing of it is routable — a corrected
+bundle of the same version replaces a draft, and no other release of a version ever changes. **An item version
+belongs to one release**: `(kind, id, version)` is the key of the item table and an item carries its release's
+status, so a release whose item is already registered at that version — by any release of any status — is refused
+(`item_version_exists`); the author raises the item's version, and a major version when the contract breaks
+(ADR-004). A bundle that does not name a pack the registry can store (`pack.yaml` missing or unreadable, an id or
+version that breaks the grammar) is `422` and kept nowhere.
+
+**What a person cannot do yet.** The activation preconditions that need later work packages — a verified
+signature (WP-8.1), a passing run for every suite (WP-7.2), a stored containment report (WP-6.11) — are asked of
+every actor but the development autoload through one port; until those packages arrive its placeholder names each
+as not met, so `approved → active` answers `409` (`activation_preconditions`) for a person. `active →
+deprecated` by hand needs "a newer version is active or a retirement date set": a newer active version has
+already deprecated this one, and no retirement date exists, so the move is refused (`no_newer_version_active`).
+A release stuck in `suspended` returns to `active` only while no other release of its pack is active.
+The `security_review → approved` comment names every warning of the report by rule id, as the table says; the
+development autoload is exempt from that and from the separation of duties, and exists only in `dev` and `test`.
+The granted `trust_tier` is stored on the release (`domain_pack_releases.trust_tier`) and, at activation, on the
+pack.
 
 In `dev` and `test` only, `AEP_REGISTRY_AUTO_APPROVE=true` walks autoloaded packs straight to `active` so a
-developer can iterate. The switch is refused elsewhere.
+developer can iterate. The switch is refused elsewhere. `AEP_PACKS_AUTOLOAD` names directories under
+`AEP_PACKS_DIR`: a name with no directory stops the seed with one line, before anything is written, so that a typo
+can never yield a platform that silently has no packs; a pack that does not validate stops it the same way and
+stores nothing; a pack already registered with the same content is left where it is (a suspended or retired one
+stays so), and the same version with other content is refused — raise `metadata.version`.
 
 Activation makes a pack *available*. A tenant sees nothing until an operator **enables** it for that
 tenant (`PUT /v1/admin/tenants/{id}/packs/{pack_id}`), which also seeds the pack's role bindings — except
@@ -1217,6 +1268,38 @@ binding are the tenant's own (04 §4.7).
 |---|---|---|---|
 | `trusted_in_process` | The pack's Python runs inside the platform process with its privileges | `python` adapter | First-party packs that passed code review and are built into the platform image |
 | `isolated_remote` | The platform never runs the pack's code | `http`, `mcp` and `semantic` adapters only — all declarative; the validator rejects `type: python` | Everything else (the default) |
+
+### 10.1 Releasing a pack that runs in process
+
+A `trusted_in_process` pack has two halves that must agree: its Python code, which is in the platform's image,
+and its release, which is in the registry. Nothing else states how they change together.
+
+- **The image is the only source of the code**, and an image holds one version of it (the pack directory is
+  found on the path, never installed or fetched). A process serves a `python` tool only when the code it
+  loaded declares the id and version the registry's **active** release declares for that tool, and it refuses
+  that tool otherwise — fail closed. `aep.tools.adapters.python` does this at load; a process cannot reload.
+- **Order of a release whose Python code changed.** (a) The release is submitted and approved, and not yet
+  active. (b) The new image is rolled out beside the old one, with surge and no unavailable pod: the new
+  processes start, load the new code and report **not ready**, because readiness requires that every
+  in-process pack enabled in this deployment matches its active release. (c) Once the new processes are up
+  the pipeline activates the release. The registry revision changes; the new processes become ready; the old
+  ones no longer match, become not ready and are drained. No request is served by code that does not match
+  the registry, and there is never a moment with no ready process. A release that changes only manifests
+  needs no new image and is activated as usual.
+- **Going back.** Activating a release deprecates the one before it, and the lifecycle (§9) has one way
+  back to it, **reinstate** (`deprecated → active`). The procedure: (1) **suspend** the bad release with the
+  kill switch (`platform.killswitch`) — the pack now has no active release, which is what reinstating
+  requires; (2) for a pack that runs in process, **roll the previous image back out** the way a release is
+  rolled out above — new processes start, load the previous code and report not ready until it matches the
+  registry; (3) **reinstate** the previous release (`platform.registry.activate`, a person, with a comment).
+  The processes whose code matches become ready and the others are drained; the activation checks run again,
+  so the same preconditions as for a new release hold. For a manifest-only release there is no image:
+  suspend, then reinstate. The suspended release stays `suspended`. **Roll forward** remains the alternative
+  — submit a release carrying the old code at a new version (item versions belong to one release, §9) and
+  release it in the order above — and is the only way back once the previous release is `retired`.
+- **Who builds what.** The activation precondition "the package is importable in the running image and its
+  hash matches" is WP-8.1; the readiness check is WP-7.4; the rolling-update settings and the activation
+  step of the pipeline are WP-10.2; 07 §6.3 summarises it.
 
 **Bundle.** `aep pack build <dir>` produces a deterministic archive (sorted entries, zeroed timestamps and
 ownership, no `tests/`, `scripts/` or caches) and prints its SHA-256 — the release's `content_hash`.
@@ -1307,7 +1390,8 @@ Rules for tool authors:
 1. **One narrow operation.** Typed inputs, typed outputs, `extra="forbid"`.
 2. **Never read identity from anywhere but `ctx`.** No environment variables, no global clients.
 3. **Network only through `ctx.http`.** A client built any other way bypasses the egress allow-list; the pack
-   linter rejects imports of `httpx`, `requests`, `urllib`, `socket` and `subprocess` in pack code.
+   linter (rule SF13) rejects imports of `httpx`, `requests`, `urllib`, `socket`, `subprocess` and `importlib` in pack
+   code.
 4. **Secrets only through `await ctx.secret(name)`.** Never log them, never return them.
 5. **Raise `ToolError` for expected failures.** Use the catalogue codes so retry behaves correctly:
    `tool.upstream_unavailable` and `tool.timeout` are retried; `tool.business_rule` and
@@ -1360,10 +1444,10 @@ failure, each with a rule id, a file and a JSON path.
 
 | Id | Rule |
 |---|---|
-| V1 | Every manifest parses, has a known `kind`, and validates against that kind's JSON Schema (`aep/schemas/manifests/<kind>.json`) |
+| V1 | Every manifest parses, has a known `kind`, and validates against that kind's JSON Schema (`aep/src/aep/schemas/manifests/<kind>.json`, package data) |
 | V2 | Ids match the grammar; ids are unique per kind within the pack; versions are valid semver |
 | V3 | Every referenced file exists inside the pack; no absolute path, no `..` |
-| V4 | Every referenced JSON Schema is valid draft 2020-12 and sets `additionalProperties` explicitly on objects |
+| V4 | Every referenced JSON Schema is valid draft 2020-12 and sets `additionalProperties` explicitly on objects; `pattern` and every `patternProperties` key are RE2 syntax, for the same reason as SF11, and `unevaluatedProperties` is not used |
 | V5 | `platformCompat` includes the running platform version |
 
 **References**
@@ -1379,14 +1463,14 @@ failure, each with a rule id, a file and a JSON path.
 
 | Id | Rule |
 |---|---|
-| C1 | Tool: for `type: python`, the entry point imports, is decorated with `@tool`, and its id and version equal the manifest's |
-| C2 | Tool: the Pydantic input and output models generate schemas equivalent to the manifest's |
+| C1 | Tool: for `type: python`, the entry point is `module:function` with the module inside the pack's `pythonPackage`, the function is a top-level coroutine function of exactly `(args, ctx)` decorated with `@tool`, and the decorator's id and version (string literals) equal the manifest's. Read from the source: validation never imports a pack's code, because `POST /v1/registry/validate` takes the files from a caller before anyone has decided to trust them. The adapter checks the same facts again when it imports the module (`aep.tools.adapters.python`) |
+| C2 | Tool: the Pydantic input and output models describe what the manifest's schemas describe — the same properties, the same JSON types, the same required set, after the normalisation that drops `title`, sorts `required` and inlines `$defs`. The models are read from the source, for the subset of Pydantic a tool uses (scalars, `datetime`, `Literal`, `X \| None`, `list`, `dict`, nested models of the pack, `Field` defaults); a construct outside it is an error naming it, never a reason to import. The pack's own test, `assert_tool_contract` (§11.2), compares the schemas Pydantic really generates |
 | C3 | Tool: `type: python` only in a pack whose granted tier is `trusted_in_process` |
-| C4 | Capability → tool: every required tool input is satisfiable from the capability input schema; the tool output satisfies the capability output schema |
+| C4 | Capability → tool: every required tool input is satisfiable from the capability input schema; the tool output satisfies the capability output schema. A capability whose schemas the platform fixes — one over a `semantic` tool, or of type `retrieval` — declares neither `inputSchema` nor `outputSchema`; writing one is an error, so an author is never left believing it is enforced |
 | C5 | Capability → agent / workflow: schemas are equal |
 | C6 | Workflow: step ids unique, none beginning `undo_`; references resolve to declared inputs or earlier steps' output schemas; the step graph is acyclic; `output` references resolve |
 | C7 | Intent with `strategy: single`: every `mapsTo` names a property of the primary capability's input schema; every required capability input is covered by an entity, a schema default or an `inputDefaults` entry — a retrieval capability's `question` is covered without one (§4.1) — or is marked askable by an entity `prompt`; an entity with `many: true` maps to a property of type `array`. With `strategy: plan`, `mapsTo` is not used |
-| C8 | Templates: each response and approval template renders against an example generated from the schema, in a sandboxed environment |
+| C8 | Templates: each renders in a sandboxed Jinja2 environment (no globals, undefined variables are errors; the `url` filter exists). A response template renders against an example of the capability's **output** schema; an approval summary, an `approval.consequences` entry and a `proposal.summaryTemplate` against an example of its **input** schema. The example is an object whose properties are filled from the schema: `examples[0]` when there is one, else a `const`, the first `enum` value, a `default`, or a dummy of the property's type (a string, `1`, `1.0`, `true`, a one-element array, a nested object); the template sees those properties as top-level variables |
 | C9 | Agent `context`: at most two entries; each names a capability in `allowedCapabilities`; each argument is a literal or `$input.<property>` naming a property of the agent's input schema; together they satisfy the capability's required inputs |
 | C10 | Intent `planExamples` (only with `strategy: plan`; at most 3): each file parses; its `tasks` use only the intent's `capabilities`; and it passes the plan checks of 02 §9.3 that need no caller and no tenant — 1–3, the type part of 4, 6–15 — as a `planner` plan, with capabilities resolved from the pack being validated and its declared dependencies, and the example's `entities` and `request` as grounding |
 | C11 | Capability `planning.freeTextInputs`: each entry names a top-level string property of the input schema whose `maxLength` is at most 500 |
@@ -1394,30 +1478,30 @@ failure, each with a rule id, a file and a JSON path.
 | C13 | Templates: none uses the `safe` filter, `Markup`, an `autoescape` block or a `filter` block. An interpolation that begins a link destination — directly after `](`, after a reference definition's `]:`, or after `<` in an autolink — uses the `url` filter. A value interpolated anywhere else, including the middle of a literal URL, is escaped like any other, and the link rule of 02 §20.4 decides at run time |
 
 | C14 | `Evaluator`: `target.capability` resolves to a routable capability (R1); `failureMode` is one id of the pack's `quality.failureModes`, or of the platform's list when the pack declares none, and is not `other`; `prompt` is a file of the pack — which starts with the header comment naming the evaluator and its version — or a platform prompt reference; `profile` is a chat profile, and must be `fast-classifier` when the prompt is `platform.knowledge.judge@1` (any chat profile is allowed with a prompt of the pack's own); with that prompt there is no `online` block; `shows` is non-empty and includes `answer`; the validation dataset exists, every line has `split`, `shown.answer` and `label`, and ids are unique; `minTpr` and `minTnr` are between 0.5 and 1; `online.sampleRate` is between 0 and 1. A suite gate whose metric is `evaluator:<id>` names an evaluator of the pack whose prompt is the pack's own, in a suite of type `grounding` or `e2e` |
-| C15 | `quality`: at most 20 failure modes; ids unique, matching `^[a-z][a-z0-9_]*$`, none equal to `other`; each `description` 20 to 300 characters; `reviewPermission`, when set, is declared by this pack (R2) with `sensitive: true` — it lets its holder read what colleagues were told; each objective names a routable capability of the pack once, with `minPassShare` above 0 and at most 1 |
+| C15 | `quality`: at most 20 failure modes; ids unique, matching `^[a-z][a-z0-9_]*$`, none equal to `other`; each `description` 20 to 300 characters; `reviewPermission`, when set, is declared by this pack with `sensitive: true` — it lets its holder read what colleagues were told (this rule alone reports it; R2 does not read the `quality` block); each objective names a routable capability of the pack once (a missing one is reported here, not under R1), with `minPassShare` above 0 and at most 1 |
 
 **Safety** — ids `SF1`…`SF31`. (They are not written `S<n>`: `S01`…`S90` are the security scenarios of
 04 §12, which are tests, not rules.)
 
 | Id | Rule |
 |---|---|
-| SF1 | `sideEffect: true` ⇒ tier ≥ R2 and (`idempotent: true`, or `reconcile` declared, or compensated wherever used) |
+| SF1 | `sideEffect: true` ⇒ tier ≥ R2 and (`idempotent: true`, or `reconcile` declared, or compensated at every workflow step that uses it — a write no workflow uses is not compensated) |
 | SF2 | Tier R3 ⇒ `approval.summaryTemplate` present |
 | SF3 | A capability's tier ≥ its tool's `riskTier`; a workflow capability's tier ≥ the maximum of its steps |
 | SF4 | Agent `allowedCapabilities`: no side effects, tier ≤ R1, not `agent` or `workflow` type |
-| SF5 | Agent and capability limits within platform maxima; an agent's `allowedCapabilities` has at most 12 entries; `longTermMemory` false |
+| SF5 | Agent and capability limits within platform maxima (agent: `maxSteps` 20, `maxToolCalls` 30, `maxRuntimeSeconds` 300; capability or tool `timeoutSeconds` 120; `approval.expirySeconds` 7 days); an agent's `allowedCapabilities` has at most 12 entries; `longTermMemory` false |
 | SF6 | No tool input schema has a property whose name or description indicates free-form `sql`, `query_string`, `command`, `script`, `code`, or an unconstrained `url` (a `format: uri` property must carry an `enum` or a `pattern` anchored to a host) |
 | SF7 | HTTP tools: the URL host is literal; no argument placeholder appears in the scheme, host or port |
 | SF8 | `egress.allowedHosts` contains no wildcard-only entry and no IP literal in a private range unless the pack is `trusted_in_process`; a tool using `auth.mode: transaction_token` lists only first-party hosts (`AEP_FIRST_PARTY_HOSTS`) |
 | SF9 | Policy file: package is `aep.packs.<pack id>`; defines only `deny` and `require_approval`; uses no network, runtime or crypto built-ins; `opa test` passes |
 | SF10 | Knowledge source with `loader.type: local_files`: `defaultAcl` non-empty; `classification` set; no `aclSync`; `parser` is `markdown` |
-| SF11 | Intent patterns and entity `mentionPatterns` compile and pass the backtracking check (no nested quantifiers over overlapping classes); at most 20 patterns per intent and 5 per entity type; every `mentionPatterns` entry has a named group `value`; an intent has at least one pattern or one example |
+| SF11 | Every regular expression a pack supplies — an intent's `patterns` and `excludePatterns`, an entity type's `mentionPatterns` and the `pattern` of a `regex` extractor — compiles with `aep.common.patterns.compile_pattern`, the engine that also runs it: **RE2**, whose matching time is linear in the text however the pattern is written (so a nested quantifier such as `(a+)+$` is harmless, and no heuristic is needed). RE2 syntax has no lookahead, lookbehind, backreferences, possessive quantifiers or atomic groups; a pattern with one is refused, the message naming what the engine found. A pattern is at most 500 characters; at most 20 patterns per intent and 5 per entity type; every `mentionPatterns` entry has a named group `value`; an intent has at least one pattern or one example |
 | SF12 | No manifest, prompt, template or fixture contains a string matching a secret pattern |
-| SF13 | Pack Python imports nothing from `aep` except `aep.sdk`, and none of `httpx`, `requests`, `urllib`, `socket`, `subprocess`, `os.system`, `eval`, `exec` |
+| SF13 | Pack Python — every `.py` file, tests included, parsed with `ast` and never imported — imports nothing from `aep` except `aep.sdk`, and none of `httpx`, `requests`, `urllib`, `socket`, `subprocess`, `os.system`, `eval`, `exec`. A file that does not parse is reported. Because they would otherwise be the way round the list, `importlib`, `__import__`, `os.popen`, `os.exec*`, `os.spawn*` and `os.fork` are refused too, and so is a relative import that leaves the pack's own package. This is a lint, not a sandbox: the boundary is the trust tier (§10) |
 | SF14 | An `EvaluationSuite` of type `retrieval` has at least one case with `forbidden_documents`; a pack with any routable capability has at least one `routing` suite |
 | SF15 | A `lookup` entity type names a capability that resolves (R1), is not side-effecting, has tier R0 or R1 and execution type `tool`; `queryArgument` is a string property of its input schema; `resultsPath` resolves to an array in its output schema whose items declare `valueField` and `labelField`; `maxOptions` is between 2 and 10 |
-| SF16 | A `semantic` tool: `modelRef` resolves (R1); `operation` is one of the three; it declares no schemas; `sideEffect` is false and `riskTier` is R0 or R1; `connector.auth.mode` is `transaction_token` with exactly the model's `audience` — a shared service credential is rejected, because the semantic layer must see the caller; `egress.allowedHosts` is exactly the host of the model's `baseUrl`; `dataClassification` is at least the model's `classification`. `connector.auth.groups` is accepted only with `transaction_token`; the tools of one model declare the same `groups` (all, or none), since what `describe` shows must be what `query` will be allowed; and when they declare it, every name in the model's `visibleTo` lists is one of its groups |
-| SF17 | A `SemanticModel`: `provider` is known; `baseUrl` has a literal first-party host; member names are unique and at most 60; `defaults.timeDimension`, every `valueAliases` owner and every member in a verified query is declared; `valueAliases` only on an `enumerate` dimension; an `untrusted` dimension is not `enumerate`, and when the model has one, its `values` and `query` tools declare `outputTrust: untrusted`; limits within the platform maxima; each verified query validates against the query input schema, has an id unique in the model, at least one question, `verifiedBy` and `verifiedAt`, and `parameters` naming only `date_range`, `compare_date_range` or a declared dimension; no two verified queries share a folded question; at most 100 verified queries |
+| SF16 | A `semantic` tool: `modelRef` resolves (R1); `operation` is one of the three; it declares no schemas; `sideEffect` is false and `riskTier` is R0 or R1; `connector.auth.mode` is `transaction_token` with exactly the model's `audience` — a shared service credential is rejected, because the semantic layer must see the caller; `egress.allowedHosts` is exactly the host of the model's `baseUrl`; `dataClassification` is at least the model's `classification`. `connector.auth.groups` is accepted only with `transaction_token`; the tools of one model declare the same `groups` (all, or none), since what `describe` shows must be what `query` will be allowed; and when they declare it, every name in the model's `visibleTo` lists is one of its groups (when the tools declare no `groups`, `visibleTo` names are the tenant's roles and are not checked) |
+| SF17 | A `SemanticModel`: `provider` is known; `baseUrl` has a literal first-party host; member names are unique and at most 60; `defaults.timeDimension`, every `valueAliases` owner and every member in a verified query is declared; `valueAliases` only on an `enumerate` dimension; an `untrusted` dimension is not `enumerate`, and when the model has one, its `values` and `query` tools declare `outputTrust: untrusted`; limits within the platform maxima; each verified query validates against the query input schema, has an id unique in the model, at least one question, `verifiedBy` and `verifiedAt`, and `parameters` naming only `date_range`, `compare_date_range` or a declared dimension (written qualified, `<view>.<dimension>`, as in §8.6; the bare name is accepted too); no two verified queries share a folded question; at most 100 verified queries |
 | SF18 | Knowledge source with `loader.type: push`: `aclSync` present with `maxAgeHours` between 1 and 168; no `defaultAcl` or `documentAcl`; every `principalMap.to` is a `role:` or `group:` principal and no `from` repeats; `classification` set. Any knowledge source: a `confidential` or `restricted` classification never appears with a `tenant:` principal in `defaultAcl` or a `documentAcl` rule; `contact` is at most 120 characters (it is shown to users, and SF12 applies to it as to any manifest string); `parser: docling` only with `loader.type: push` |
 | SF19 | Intent with `strategy: plan`: `capabilities` has 2 to 12 entries; each is `sideEffect: false`, tier R0 or R1, and not of type `workflow`. `planExamples` only with `strategy: plan` |
 | SF20 | A capability with `sideEffect: true` and tier R3 declares `risk.idempotent: true` or `reconcile`. An action that can neither be repeated safely nor looked up cannot be high-impact |
@@ -1430,7 +1514,7 @@ failure, each with a rule id, a file and a JSON path.
 | SF27 | A capability whose tool is external — `is_external` (02 §20.8) over its `egress.allowedHosts`, or over the host of its MCP server — declares `risk.externalCommunication: true`. The validator is given the deployment's internal hosts as a parameter; the rule is checked at validation with the author's list and again when the release is installed, with that deployment's |
 | SF28 | A knowledge source with `trusted: true` has a `trustBasis` of 20 to 300 characters. The report notes, for each such source whose loader is not `local_files`, that the declaration takes effect only in a tenant that lists the source in `guards.trusted_sources` (02 §20.7) |
 | SF29 | `risk.boundedOutput: true` only on a capability with `sideEffect: false` and execution type `tool` or `agent`, whose output schema is closed. Closed is defined by what is allowed, and everything else is refused: the root is `type: object` with `properties` and `additionalProperties: false`; each property is `type: boolean`; or has an `enum` of at most 50 scalar values or a `const`; or is `type: integer` with `minimum` and `maximum` and `maximum − minimum ≤ 100`; or is `type: array` with `uniqueItems: true` and `items` that is such an enum; or is another such object. Any other type (`string` without `enum`, `number`, `null`), any `format`, and any of `$ref`, `oneOf`, `anyOf`, `allOf`, `not`, `if`, `patternProperties`, a list of types, or an empty schema makes it not closed. For an agent, `cited_calls` is not judged: the runtime removes it from a bounded result |
-| SF30 | `dataProtection.identifiers`: at most 20; ids unique and matching `^[a-z][a-z0-9_]*$`; each `pattern` compiles, passes the backtracking check of SF11, has a minimum match width of at least 6 (as the regular-expression parser reports it), and matches each of its 1 to 5 `examples` in full; `label` and `owner` present. In text the pattern is searched for between word boundaries |
+| SF30 | `dataProtection.identifiers`: at most 20; ids unique and matching `^[a-z][a-z0-9_]*$`; each `pattern` compiles as in SF11, has a minimum match width of at least 6 (read from the pattern's parse tree; a pattern whose width cannot be read is refused), and matches each of its 1 to 5 `examples` in full; `label` and `owner` present. In text the pattern is searched for between word boundaries |
 | SF31 | A tool whose `connector.auth.mode` is `api_key` or `oauth_client_credentials` has a `sharedAccessBasis` of 20 to 300 characters; a tool with any other mode has none. The report lists every such tool with its basis and the capabilities over it, for the reviewer |
 
 **Coverage** — severity `warning`. These never fail validation; they are what a reviewer checks before a
@@ -1446,19 +1530,19 @@ release may serve real users (§9), and what the onboarding procedures in
 |---|---|
 | K1 | A routable intent has fewer than 8 examples, or has patterns but no examples |
 | K2 | A required entity has no `prompt` |
-| K3 | The pack's `routing` and `intent` suites together have fewer than 10 cases for a routable intent, or fewer than 10 cases expecting no intent |
+| K3 | The pack's `routing` and `intent` suites together have fewer than 10 cases for a routable intent — an `intent` case with `expected_intent` equal to its id, or a `routing` case whose `expected_capability` (or one of whose `expected_parts`) is in its `capabilities` — or fewer than 10 cases expecting no intent (`expected_intent: none`; a `routing` case with neither `expected_capability` nor `expected_parts`) |
 | K4 | A dataset case's text equals an intent example after folding; or two intents in the pack share a folded example; or a positive example of one intent matches a pattern of another |
 | K5 | A semantic model has fewer than 5 verified queries, or declares a member that no verified query uses (exposed, but nobody has checked an answer that depends on it) |
 | K6 | The pack's `semantic_query` suites whose `target.semanticModel` is a given model together have fewer than 30 cases, fewer than 5 cases expecting `cannot_answer`, or cases for only one user |
 | K7 | A `semantic_query` case's question equals a verified query's question after folding — that measures recall of an example, not the ability to answer |
 | K8 | For a retrieval capability, the pack's `retrieval` suites together have fewer than 20 cases, or its `grounding` suites fewer than 12 cases, fewer than 3 cases expecting `insufficient`, or cases for only one user — too few to calibrate the relevance gate or to notice an answer that should have been declined |
-| K9 | A `local_files` knowledge source contains an approved answer whose `validUntil` is within 30 days or already past |
-| K10 | A pack with two or more routable intents whose `routing` suites together have fewer than 5 compound cases (`expected_parts`), or fewer than 5 single-request cases whose text trips the compound hint (05 §3.5) — the look-alikes that show a request is not being split by mistake |
-| K11 | An intent with `strategy: plan` that has no plan example, or for which the pack's `planner` suites have fewer than 10 cases or fewer than 2 expecting `not_possible`; or whose capability list includes an agent with `mayPropose` — proposals are taken only from an agent that answers a request, never from one used as a step of a plan (02 §13.7), so there they would be dropped |
-| K12 | A capability with `sideEffect: true` and no `approval.summaryTemplate` (whoever confirms or approves sees only its title); a tier R3 capability used by a workflow step that declares no `approvalEvidence`, or that has no `approval.acknowledgements`; a tier R2 side-effecting capability with neither `risk.idempotent: true` nor `reconcile` — valid under SF1 only because it is compensated, and an unanswered call to it can only be settled by a person; an idempotent side-effecting capability with `retryPolicy: none` (the platform could settle an unanswered call by replaying it and is told not to) |
+| K9 | A `local_files` knowledge source contains an approved answer whose `validUntil` is within 30 days or already past, or that has no `validUntil` (it would not ingest, §8.3) |
+| K10 | A pack with two or more routable intents whose `routing` suites together have fewer than 5 compound cases (`expected_parts`), or fewer than 5 single-request cases — `routing` cases without `expected_parts` — whose text trips the compound hint (05 §3.5): the look-alikes that show a request is not being split by mistake |
+| K11 | An intent with `strategy: plan` that has no plan example, or for which the pack's `planner` suites have fewer than 10 cases or fewer than 2 expecting `not_possible` (a case counts for the intent when it is *plannable* — its `expected.capabilities` are all among the intent's — or, when the pack has exactly one plan intent, when it has no `expected` at all); or whose capability list includes an agent with `mayPropose` — proposals are taken only from an agent that answers a request, never from one used as a step of a plan (02 §13.7), so there they would be dropped |
+| K12 | A capability with `sideEffect: true` and no `approval.summaryTemplate` (whoever confirms or approves sees only its title); a tier R3 capability that a workflow step uses, where the step declares no `approvalEvidence` or the capability has no `approval.acknowledgements` (one issue each; a tier R3 capability no workflow uses is not asked for either); a tier R2 side-effecting capability with neither `risk.idempotent: true` nor `reconcile` — valid under SF1 only because it is compensated, and an unanswered call to it can only be settled by a person; an idempotent side-effecting capability with `retryPolicy: none` (the platform could settle an unanswered call by replaying it and is told not to) |
 | K13 | An agent whose `allowedCapabilities` or `context` hold both a capability that can return untrusted content — a retrieval over a source that is not `trusted` or is not loaded from the pack's own files (its trust is each tenant's to grant), a tool with `outputTrust: untrusted`, any MCP tool — and a capability with `externalCommunication: true`. Its outside calls are refused once it has read (02 §20.7); split the agent, or move the outside call to a workflow step |
 | K14 | A workflow step with a side effect takes an input bound to the output of a `boundedOutput` capability. Allowed — it is the pattern for unattended work — and the reviewer records, for each such step, which values content from outside can choose and that the record acted on comes from the workflow's input |
-| K15 | A gate with `>=` or `<=` and a threshold strictly between 0 and 1 — a share — in a suite whose dataset has fewer than 30 lines, and no `minCases`. (The validator counts every line of the dataset; a metric computed over a subset has fewer still, which `minCases` checks exactly at run time.) The validation report prints the 95 % interval of the weakest result that still meets the gate at that size: `wilson(k, n)` with `k = ceil(threshold · n − 1e-9)` for `>=` and `k = floor(threshold · n + 1e-9)` for `<=`; with no lines at all, the whole range. The gate still runs; the number of cases cannot carry what the threshold claims (06 §6.3) |
+| K15 | A gate with `>=` or `<=` and a threshold strictly between 0 and 1 — a share — in a suite whose dataset has fewer than 30 lines, and no `minCases`. (The validator counts every line of the dataset that parses as a JSON object — a line that does not is a V1 error and is not counted; a metric computed over a subset has fewer still, which `minCases` checks exactly at run time.) The validation report prints the 95 % interval of the weakest result that still meets the gate at that size: `wilson(k, n)` with `k = ceil(threshold · n − 1e-9)` for `>=` and `k = floor(threshold · n + 1e-9)` for `<=`; with no lines at all, the whole range. The gate still runs; the number of cases cannot carry what the threshold claims (06 §6.3) |
 | K16 | A routable capability of execution type `agent` or `retrieval` — one whose answer a model composes — with no entry in the pack's `quality.objectives`; or a pack that has such a capability and no `quality.owner`. Nobody has said what good is, or who answers for it. Other capabilities may be listed and need not be. Also: an objective for a capability that can execute a tool — execution type `tool` or `workflow`, or an `agent` whose `allowedCapabilities` include one of type `tool` — in a pack with no `quality.reviewPermission`: nobody could be offered its answers for review (02 §5.11) |
 | K17 | An `Evaluator` whose validation dataset has fewer than 30 `test` lines of either label; or a retrieval capability with `verify: quotes_and_judge` in a pack that has no evaluator with `prompt: platform.knowledge.judge@1` targeting it — the judge would remove statements from this pack's answers without ever having been compared with a person on this pack's documents |
 
@@ -1478,7 +1562,7 @@ For a new use case, in order:
    most need nothing built; a process becomes a workflow; the procedure and go-live criteria are in
    [deep dive 04 §6](../deep-dives/04-planning-and-execution.md).
 2. `aep pack new <pack_id>` scaffolds the directory.
-3. Write the **JSON Schemas** first. They are the contract everything else is checked against.
+3. Write the **JSON Schemas** first. They are the contract everything else is checked against. Their `pattern` and `patternProperties` are RE2 syntax, and the platform validates data against them with `aep.common.schemas.PackSchemaValidator` (RE2, linear time), never the stock `jsonschema` validator.
 4. Write the **tools** (or HTTP/MCP manifests) and their unit tests.
 5. Write the **capability manifests**: permission, tier, classification, response mode.
 6. Write **intents and entity types**: description, `notFor`, at least eight examples per intent,

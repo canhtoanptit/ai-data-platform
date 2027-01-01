@@ -270,21 +270,38 @@ groups of the organization (`/staff` carries `employee`, `/collections/analysts`
 `aep.auth.verifier.TokenVerifier.verify(token: str) -> VerifiedClaims`, using PyJWT with a cached JWKS client.
 Every check is mandatory and each has a unit test that tampers with exactly that property.
 
-1. The header `alg` is in `AEP_AUTH_ALGORITHMS` (never `none`, never a symmetric algorithm).
-2. The signature verifies against the key with the header's `kid`. Unknown `kid` → refetch the key set once
-   (rate-limited to one refetch per 30 seconds), then fail.
+1. The header `alg` is in `AEP_AUTH_ALGORITHMS` (never `none`, never a symmetric algorithm — the platform
+   refuses to start with one listed, 02 §19).
+2. The signature verifies against the key with the header's `kid`, published for that very algorithm. A
+   missing `kid` fails. Unknown `kid` → refetch the key set once (rate-limited: at most one fetch of the key
+   set per 30 seconds, whatever asked for it), then fail. A token that names a key URL or carries a key of
+   its own (`jku`, `x5u`, `jwk`, `x5c`), or declares a critical extension (`crit`), fails before any key is
+   looked up: only a key the provider published verifies anything. The set is cached for 10 minutes and an
+   older one is not used; while no usable set can be fetched, no token can be checked and every request that
+   needs one is answered `503 auth.unavailable` with `Retry-After` — the platform cannot verify, which is not
+   the same as the token being invalid. A failed fetch is not retried for 30 seconds. An unknown `kid` while a
+   fresh set is cached stays a `401` even when its refetch fails: the token names a key the platform has no
+   reason to believe exists. Encryption keys, symmetric keys and keys whose own `alg` is not allowed are
+   dropped from the set when it is read. The set is read as a stream and abandoned at 256 KiB.
 3. `iss` equals `AEP_AUTH_ISSUER` exactly.
 4. `aud` contains `AEP_AUTH_AUDIENCE`.
-5. `exp` is in the future and `iat` is not in the future, with `AEP_AUTH_LEEWAY_SECONDS` tolerance.
-6. `sub` is present and non-empty.
+5. `exp` is in the future and `iat` — and `nbf`, when present — is not in the future, with
+   `AEP_AUTH_LEEWAY_SECONDS` tolerance, by the platform's injected clock. Each must be a finite number.
+6. `sub` is present and non-empty, and the token is an access token: Keycloak's `typ` claim `Bearer`, or the
+   RFC 9068 header type `at+jwt`. An ID token, a refresh token or a transaction token (02 §18) fails even
+   where its audience would pass.
 7. The calling client is known: `azp` is in `AEP_AUTH_ALLOWED_CLIENTS` (the applications people sign in
    through), or `azp` is a registered service client and the token is that client's own (§3.8). Which of
    the two lists `azp` is on decides whether the caller is a person or a machine; a client cannot be on
-   both. The audience check says the token was meant for the platform; this one says which application
-   obtained it.
+   both, and a token whose client is found on both is refused until the configuration is fixed. The
+   audience check says the token was meant for the platform; this one says which application obtained it.
 
-Failure of any check → `401 auth.invalid_token` and an `auth.denied` audit event. The response body never says
-which check failed.
+A token is three non-empty base64url segments with no padding; anything else fails as malformed. A token is
+accepted only in the `Authorization` header — never in a query parameter or a body field.
+
+Failure of any check → `401 auth.invalid_token`, with `WWW-Authenticate: Bearer error="invalid_token"`
+(RFC 6750), and an `auth.denied` audit event whose reason code names the check. The response body and its
+headers never say which check failed.
 
 **Issuer versus key-set URL.** In Docker Compose the browser reaches Keycloak at `http://localhost:8180` while
 `aep-api` reaches it at `http://keycloak:8080`. Keycloak is started with `KC_HOSTNAME=http://localhost:8180` and
@@ -294,10 +311,11 @@ does not use OIDC discovery to find the key set.
 
 ### 3.2 Resolving the tenant
 
-`aep.auth.tenant.TenantResolver.resolve(claims) -> str`, for a person's token:
+`aep.auth.tenant.TenantResolver.resolve(claims, kind) -> str`, for a person's token (`kind = "user"`):
 
 1. Read the claim named by `AEP_AUTH_TENANT_CLAIM`.
-2. Normalise: an object → its keys; an array → its items; a string → a one-item list.
+2. Normalise: an object → its keys; an array → its items (an array holding anything but strings gives
+   none); a string → a one-item list; anything else → none.
 3. Exactly one alias must remain. Zero or more than one → `403 auth.tenant_unresolved`.
 4. The alias must match the tenant-id pattern and must not be `_platform`.
 5. Load `control.tenants` (60-second cache). Missing → `auth.tenant_unresolved`. Status not `active` →
@@ -448,7 +466,7 @@ A change made somewhere must stop something here. How soon:
 | Change | On a request | On work already running |
 |---|---|---|
 | A user is disabled, or signs out, at the identity provider | Within the access token's life: 300 s | Not seen (§3.5) — the reason for the lock |
-| **A subject is locked in the platform** | Within 30 s (`AEP_SUBJECT_LOCK_CACHE_S`); at once in the process that set the lock | At its next task, read from the lock itself: refused, nothing written. A task already inside a tool call finishes that call |
+| **A subject is locked in the platform** | Within 30 s (`AEP_SUBJECT_LOCK_CACHE_S`); at once in the process that set the lock. While the lock table cannot be read a process keeps the last set it loaded, for at most ten times the cache time — then it refuses every request of the tenant `503 auth.unavailable` until it can read the table again; a process that never loaded it refuses from the start | At its next task, read from the lock itself: refused, nothing written. A task already inside a tool call finishes that call |
 | A role or group is removed at the identity provider | At the next token | When the subject is next seen (§3.5 step 4), or at `authz_expires_at` |
 | A role binding is removed, or a pack's default suppressed | Within 5 s (the change moves the registry revision, which drops the permission cache) | At the next task |
 | A pack is disabled, or a capability switched off, for a tenant | Within 5 s (registry revision) | At the next task: `capability.unavailable` |
@@ -489,7 +507,10 @@ where it will be acted on: in the answer, in the tenant's trail, under `_platfor
 operator (06 §8). The lock and the count are made under the tenant's advisory lock, so two administrators
 locked at the same instant cannot each be counted as the one who remains. The way back is always outside
 the tenant: an operator can unlock in any tenant, and the identity team can put another person in the
-administrators' group. The command line's lock and unlock (§5.3) are the last resort when the API itself
+administrators' group. Nor does the rule that a binding change must leave someone who administers (02 §21.2,
+rule 5) freeze such a tenant: it refuses a change that takes the administrators from some to none, not one made
+when there are none already, so whoever can act there next is not blocked from cleaning up; the last binding of
+`platform.access.admin` is kept in every case, and in the operator tenant the last of `platform.tenants.manage`. The command line's lock and unlock (§5.3) are the last resort when the API itself
 cannot be used.
 
 What this report cannot cover is a tenant that loses its administrators without any lock — the group is
@@ -542,7 +563,12 @@ depend on it.
 - Its `Principal` has `subject_type = service`, the principal `service:<client id>` first in its list, and
   the roles of its service account from `AEP_AUTH_ROLES_CLAIM`. Those roles are realm-wide, and harmless for
   being so: the client can resolve to one tenant only. A tenant grants it permissions by binding
-  `service:<client id>` — or a role its account holds — in that tenant.
+  `service:<client id>` — or a role its account holds — in that tenant. Whichever binding gives it, a machine
+  holds only what a machine may: a pack's permissions and, of the platform's, `MACHINE_PERMISSIONS`
+  (02 §21.1). A role its account holds can give it `platform.knowledge.ingest` or a pack permission; it cannot
+  give it `platform.tenant.admin`, an approval, the restricted clearance, an operator permission or a wildcard
+  that reaches one — the permission resolver drops those for a service subject, so even a binding the rules
+  never saw (a row written by hand, a platform row) gives a machine nothing more.
 - **A machine does not administer.** Policy refuses a service subject every administrative action except
   five: submitting or reading a pack release — which, being operator actions, are open only to a client of
   the operator tenant, a release pipeline — writing to a knowledge source, reading audit events and locking
@@ -1177,6 +1203,10 @@ masking rule is checked against the pinned engine there.
 How the separation is enforced, three times over: the permission resolver drops an operator permission for a
 subject of any other tenant; the binding interface refuses to bind one there; and policy denies an operator
 action from there (`scope.operator_only`). A role named `platform_admin` in an ordinary tenant is a name.
+Inside the operator tenant, where operator permissions are grantable, granting or taking one away is itself an
+operator's act: a binding change that names an operator permission in any list is asked for only by an operator
+and confirmed only by another operator (02 §21.2) — two people who hold `platform.access.admin` there and
+nothing more cannot make a third an operator.
 
 A tenant id in an administrative path (`/v1/admin/tenants/{tenant_id}/…`) must be the caller's own. Any other
 id is `404`, exactly as a foreign request id is — except for an operator, on the operator actions above;
@@ -1210,7 +1240,7 @@ compares the declarations with this table, so a new endpoint cannot be added wit
 
 - a permission declared by a pack that is enabled for the tenant, or that pack's wildcard;
 - a tenant-plane platform permission (§2.3), or `data.clearance.restricted`;
-- in the operator tenant only, an operator permission.
+- in the operator tenant only, an operator permission — and then only by an operator, confirmed by another.
 
 There is nothing else to grant: not another pack's permissions, not `platform.*`.
 
@@ -1220,11 +1250,14 @@ is a wildcard; its pack marks it `sensitive: true` (08 §3); or — computed by 
 it gates a capability of tier R3 or of classification `restricted`. A sensitive permission:
 
 - cannot be bound to a principal the tenant lists as broad (`access.broad_principals`, default
-  `["role:employee"]`);
+  `["role:employee"]`). The rule is about names: a group everyone is in but the tenant has not listed is not
+  known to be broad, so a sensitive grant to it is held, not refused — the second person sees how many of the
+  people seen in thirty days would gain it, out of how many — and the access report lists it as broad in fact;
 - takes effect only when a second person confirms the grant.
 
 **Two people to open, one to stop.** A change that opens something is held in `control.admin_changes` until
-someone other than its requester confirms it: a holder of the same permission in the tenant, or an operator.
+someone other than its requester confirms it: a holder of the same permission in the tenant, or an operator —
+for a change that names an operator permission, another operator only.
 A change that closes something takes effect at once.
 
 | Held for a second person | Immediate |
@@ -2189,6 +2222,14 @@ different code.
 - Every authorization denial, every side effect, every approval and every control-plane change produces an
   audit event (catalogue: 02 §16.2) carrying the actor chain, the capability, the tool, the target, the
   outcome, and the policy decision and approval references.
+- A refused authentication is the one denial anyone can cause without an account, so the trail must not be its
+  amplifier. `auth.denied` is written after the response, by one supervised writer of the API process, and
+  repeats are folded: the first denial per (trail, reason, subject) is written at once, the repeats of the next
+  60 seconds become one event with `details.count`, and no more than about 1,000 such keys are open at once —
+  beyond that a denial folds into its reason's key. Nothing is lost from the account: every denial is counted
+  (`aep_auth_denied_total`) and logged with its request id, and the counts in the trail add up to the
+  denials. A dependency authentication cannot reach answers `503 auth.unavailable` and is not a denial: it is
+  counted by dependency and logged, not audited (§3.1).
 - The table accepts inserts only, and only the next link of a tenant's chain (a trigger refuses any other).
   The chain of hashes proves order and that no stored row was altered or removed from the middle. It is
   unkeyed, so it shows integrity, not origin: an event written with the request-path credentials looks like

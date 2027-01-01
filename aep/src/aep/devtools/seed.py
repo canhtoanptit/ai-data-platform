@@ -11,18 +11,29 @@ What it writes (WP-0.3):
 - in the operator tenant only, the operator roles' bindings;
 - in `globex`, a `role:platform_admin` binding of `platform.killswitch` that must have no effect, because
   `globex` is not the operator tenant (scenario S66);
-- the machine caller `kb-sync-acme`, registered to `acme` (04 §3.8).
+- the machine caller `kb-sync-acme`, registered to `acme` (04 §3.8);
+- the packs named in `AEP_PACKS_AUTOLOAD`, installed from `AEP_PACKS_DIR` and walked to `active` as
+  `system:autoload` (WP-1.3), then enabled for `acme` only — in that order, because `tenant_packs.pack_id`
+  has a foreign key to `domain_packs`. Enabling gives every default of the pack to its roles (`source =
+  'pack'`), which is right for a development stack and why this seed is refused elsewhere. A name with no
+  directory stops the seed, before anything is written. Once a pack is enabled for `acme` the seed leaves it
+  alone: a default a person suppressed stays suppressed, and a second run writes nothing.
 """
+
+from pathlib import Path
 
 from sqlalchemy import null, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from aep.common.clock import SystemClock
 from aep.common.settings import Settings
 from aep.common.types import ContractModel
+from aep.observability.audit import AuditEmitter
+from aep.registry.installer import PackAutoloadError, autoload_problem, build_registry
 from aep.storage.engine import Engines
 from aep.storage.session import control_session
-from aep.storage.tables import role_bindings, service_clients, tenants
+from aep.storage.tables import role_bindings, service_clients, tenant_packs, tenants
 
 SEED_ACTOR = "system:seed"
 DEV_TENANTS: tuple[tuple[str, str], ...] = (("acme", "Acme"), ("globex", "Globex"))
@@ -60,6 +71,11 @@ OPERATOR_BINDINGS: tuple[tuple[str, str], ...] = (
 # permission resolver must ignore an operator permission bound outside the operator tenant.
 IGNORED_OPERATOR_BINDING: tuple[str, str, str] = ("globex", "role:platform_admin", "platform.killswitch")
 
+# The one tenant the development packs are enabled for: `globex` stays without them, which is what the
+# discovery tests of two tenants look at.
+PACK_TENANT = "acme"
+PACK_ACTOR = "system:seed"
+
 SERVICE_CLIENT: tuple[str, str, str] = (
     "kb-sync-acme",
     "acme",
@@ -73,6 +89,8 @@ class SeedReport(ContractModel):
     tenants: int
     role_bindings: int
     service_clients: int
+    packs: int = 0  # releases installed by this run
+    pack_enablements: int = 0  # packs enabled for `acme` by this run
 
 
 def _bindings_for(tenant_id: str, operator_tenant: str) -> list[tuple[str, str]]:
@@ -155,24 +173,60 @@ async def _seed_service_client(conn: AsyncConnection) -> int:
     return len((await conn.execute(statement)).all())
 
 
+async def _seed_packs(engines: Engines, settings: Settings) -> tuple[int, int]:
+    """Install and enable the autoloaded packs. Returns (releases installed, packs enabled)."""
+    if not settings.packs_autoload:
+        return 0, 0
+    clock = SystemClock()
+    services = build_registry(engines, settings, clock, AuditEmitter(engines, clock=clock))
+    report = await services.installer.autoload(settings.packs_dir, settings.packs_autoload)
+    enabled = 0
+    for pack in report.packs:
+        if pack.outcome.startswith("skipped"):
+            continue
+        async with control_session(engines, PACK_TENANT) as conn:
+            already = (
+                await conn.execute(
+                    tenant_packs.select().where(
+                        tenant_packs.c.tenant_id == PACK_TENANT,
+                        tenant_packs.c.pack_id == pack.pack_id,
+                        tenant_packs.c.enabled.is_(True),
+                    )
+                )
+            ).first()
+        if already is None:
+            await services.installer.enable(PACK_TENANT, pack.pack_id, PACK_ACTOR)
+            enabled += 1
+    installed = sum(1 for pack in report.packs if pack.outcome == "installed")
+    return installed, enabled
+
+
 async def seed(engines: Engines, settings: Settings) -> SeedReport:
     if settings.env not in ("dev", "test"):
         raise ValueError(f"the development seed runs only when AEP_ENV is dev or test, not {settings.env}")
+    # Before any write: a typo in the list must leave the database as it was.
+    problem = autoload_problem(Path(settings.packs_dir), settings.packs_autoload)
+    if problem is not None:
+        raise PackAutoloadError(problem)
     operator = settings.operator_tenant or "acme"
     names = dict(DEV_TENANTS)
     names.setdefault(operator, operator)
 
-    # The list of tenants and the machine callers are global: no tenant setting.
-    async with control_session(engines) as conn:
-        added_tenants = 0
-        for tenant_id, display_name in names.items():
-            added_tenants += await _seed_tenant(conn, tenant_id, display_name)
-        added_clients = await _seed_service_client(conn)
-
-    # Role bindings are tenant rows under row security: one session per tenant.
-    added_bindings = 0
-    for tenant_id in names:
+    # A tenant's row, its bindings and its machine callers are written in that tenant's own session: the
+    # control role writes only the tenant its session names (03 §2.1, §3).
+    added_tenants = added_bindings = added_clients = 0
+    for tenant_id, display_name in names.items():
         async with control_session(engines, tenant_id) as conn:
+            added_tenants += await _seed_tenant(conn, tenant_id, display_name)
             added_bindings += await _seed_bindings(conn, tenant_id, _bindings_for(tenant_id, operator))
+            if tenant_id == SERVICE_CLIENT[1]:
+                added_clients += await _seed_service_client(conn)
 
-    return SeedReport(tenants=added_tenants, role_bindings=added_bindings, service_clients=added_clients)
+    packs, pack_enablements = await _seed_packs(engines, settings)
+    return SeedReport(
+        tenants=added_tenants,
+        role_bindings=added_bindings,
+        service_clients=added_clients,
+        packs=packs,
+        pack_enablements=pack_enablements,
+    )

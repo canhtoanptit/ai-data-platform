@@ -22,6 +22,8 @@ from aep.storage.session import (
 )
 from aep.storage.tenant_data import (
     POLICY_EXCEPTIONS,
+    PURGED_BY_CONTROL_PLANE,
+    PURGED_BY_CONTROL_PLANE_REASONS,
     RLS_EXEMPT,
     RLS_EXEMPT_REASONS,
     TENANT_DATA_MAP,
@@ -137,7 +139,10 @@ def test_map_is_well_formed() -> None:
     assert trail is not None and trail.on_purge == "export_then_delete"
     assert store("runtime.nothing") is None
     # The one table with a tenant_id and no tenant policy, as the pitfalls of WP-0.3 say.
-    assert RLS_EXEMPT == {"control.service_clients"}
+    assert RLS_EXEMPT == frozenset()
+    assert PURGED_BY_CONTROL_PLANE == {"control.service_clients"} == set(PURGED_BY_CONTROL_PLANE_REASONS)
+    assert all(PURGED_BY_CONTROL_PLANE_REASONS.values())
+    assert "control.service_clients" not in purge_order()
 
 
 def test_purge_order_and_grants_follow_the_map() -> None:
@@ -147,6 +152,8 @@ def test_purge_order_and_grants_follow_the_map() -> None:
         "runtime.subjects",
         "control.admin_changes",
         "control.subject_locks",
+        "control.tenant_capability_overrides",
+        "control.tenant_packs",
         "control.role_bindings",
     ]
     assert "control.tenants" not in order and "control.service_clients" not in order
@@ -155,14 +162,20 @@ def test_purge_order_and_grants_follow_the_map() -> None:
 
 
 def test_policy_exceptions_are_exactly_the_listed_ones() -> None:
-    tenant_admin = policy_exception("control.tenants", "tenant_admin")
-    assert (
-        tenant_admin is not None and tenant_admin.roles == {"aep_control"} and tenant_admin.command == "ALL"
-    )
+    # Reading is the exception; writing either table is held to the session's tenant (D10).
+    assert policy_exception("control.tenants", "tenant_admin") is None
+    read = policy_exception("control.tenants", "tenant_control_read")
+    assert read is not None and read.roles == {"aep_control"} and read.command == "SELECT"
+    lookup = policy_exception("control.service_clients", "service_client_lookup")
+    assert lookup is not None and lookup.roles == {"aep_app", "aep_control"} and lookup.command == "SELECT"
     auditor = policy_exception("audit.audit_events", "auditor_read")
     assert auditor is not None and auditor.roles == {"aep_auditor"} and auditor.command == "SELECT"
     assert policy_exception("runtime.subjects", "auditor_read") is None
-    assert {e.policy for e in POLICY_EXCEPTIONS} == {"tenant_admin", "auditor_read"}
+    assert {e.policy for e in POLICY_EXCEPTIONS} == {
+        "tenant_control_read",
+        "service_client_lookup",
+        "auditor_read",
+    }
     assert all(e.reason for e in POLICY_EXCEPTIONS)
     # 03 §12's auditor tables, each with the export role's read policy and nothing else.
     assert {e.table for e in POLICY_EXCEPTIONS if e.policy == "auditor_read"} == {

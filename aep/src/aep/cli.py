@@ -1,18 +1,25 @@
 """The `aep` command. Subcommands are added by the work packages that own them."""
 
 import asyncio
+import re
+from collections.abc import Awaitable, Callable
 from pathlib import Path
-from typing import Annotated
+from typing import TYPE_CHECKING, Annotated, Literal, TypeVar
 
 import typer
 
 from aep import __version__
 from aep.common.errors import PlatformError
 from aep.common.settings import Settings, SettingsError, load_settings
-from aep.devtools.seed import SeedReport, seed
+from aep.devtools.seed import PACK_TENANT, SeedReport, seed
 from aep.observability.audit import ChainAnchor, ChainVerification, verify_chain_report
 from aep.storage.engine import Engines
 from aep.storage.session import PLATFORM_TENANT, is_tenant_id, platform_session, tenant_session
+
+if TYPE_CHECKING:
+    from aep.runtime.container import Container
+
+T = TypeVar("T")
 
 app = typer.Typer(help="Agentic enterprise platform", no_args_is_help=True, add_completion=False)
 db_app = typer.Typer(help="The platform database.", no_args_is_help=True)
@@ -21,6 +28,18 @@ dev_app = typer.Typer(help="Local development: dev and test only.", no_args_is_h
 app.add_typer(db_app, name="db")
 app.add_typer(audit_app, name="audit")
 app.add_typer(dev_app, name="dev")
+registry_app = typer.Typer(help="Domain packs: validation and manifest schemas.", no_args_is_help=True)
+pack_app = typer.Typer(help="Writing a domain pack.", no_args_is_help=True)
+app.add_typer(registry_app, name="registry")
+app.add_typer(pack_app, name="pack")
+access_app = typer.Typer(help="Who may do what in a tenant.", no_args_is_help=True)
+subjects_app = typer.Typer(help="Locks: the operator's break-glass (04 §5.3).", no_args_is_help=True)
+tenants_app = typer.Typer(help="Tenants: their machine callers.", no_args_is_help=True)
+service_client_app = typer.Typer(help="A tenant's machine callers (02 §21.5).", no_args_is_help=True)
+app.add_typer(access_app, name="access")
+app.add_typer(subjects_app, name="subjects")
+app.add_typer(tenants_app, name="tenants")
+tenants_app.add_typer(service_client_app, name="service-client")
 
 
 @app.callback()
@@ -126,8 +145,256 @@ def dev_seed() -> None:
     if settings.env not in ("dev", "test"):
         typer.echo(f"refused: the development seed runs only in dev and test, not {settings.env}", err=True)
         raise typer.Exit(2)
-    report = asyncio.run(_seed(settings))
+    from aep.registry.installer import PackAutoloadError
+
+    try:
+        report = asyncio.run(_seed(settings))
+    except PackAutoloadError as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(2) from None
     typer.echo(
         f"seed applied: {report.tenants} tenants, {report.role_bindings} role bindings, "
-        f"{report.service_clients} service clients added or restored"
+        f"{report.service_clients} service clients added or restored; "
+        f"{report.packs} packs installed, {report.pack_enablements} enabled for {PACK_TENANT}"
     )
+
+
+@registry_app.command("validate")
+def registry_validate(
+    directory: Annotated[Path, typer.Argument(help="The pack's directory.")],
+    as_json: Annotated[bool, typer.Option("--json", help="Print the report as JSON.")] = False,
+) -> None:
+    """Validate a pack against every rule of 08 §12; exit 1 when there is an error. Warnings never fail it."""
+    # Imported here: the registry is needed by this command only.
+    from aep.registry.loader import load_pack
+    from aep.registry.validator import validate_pack
+
+    settings = _settings()
+    bundle = load_pack(directory)
+    pack = bundle.of_kind("DomainPack")
+    trusted = (
+        bool(pack) and pack[0].model is not None and pack[0].model.spec.trust_tier == "trusted_in_process"
+    )
+    requested: Literal["trusted_in_process", "isolated_remote"] = (
+        "trusted_in_process" if trusted else "isolated_remote"
+    )
+    report = validate_pack(
+        bundle,
+        platform_version=__version__,
+        granted_tier=requested,
+        existing={},
+        internal_hosts=settings,
+    )
+    if as_json:
+        typer.echo(report.model_dump_json(indent=2))
+    else:
+        word = "valid" if report.valid else "invalid"
+        typer.echo(f"{word}: {len(report.errors)} errors, {len(report.warnings)} warnings")
+        for issue in report.issues:
+            typer.echo(f"{issue.severity:7} {issue.rule:5} {issue.file} {issue.path}: {issue.message}")
+        for line in report.info:
+            typer.echo(f"info    {line}")
+    if not report.valid:
+        raise typer.Exit(1)
+
+
+@registry_app.command("export-schemas")
+def registry_export_schemas() -> None:
+    """Write aep/schemas/manifests/<Kind>.json from the manifest models. Deterministic."""
+    from aep.registry.schema_export import ReadOnlyPackageError, export_schemas
+
+    try:
+        written = export_schemas()
+    except ReadOnlyPackageError as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"wrote {len(written)} schemas")
+
+
+@pack_app.command("new")
+def pack_new(
+    pack_id: Annotated[str, typer.Argument(help="The pack id, e.g. collections_pack.")],
+    directory: Annotated[Path, typer.Option(help="Where packs live.")] = Path("../domain_packs"),
+) -> None:
+    """Scaffold the directory of 08 §2 with a pack.yaml and nothing that would pass for finished work."""
+    from aep.registry.scaffold import scaffold_pack
+
+    try:
+        target = scaffold_pack(directory, pack_id)
+    except ValueError as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(2) from None
+    typer.echo(f"created {target}")
+
+
+# --- administration: the operator's command line (WP-1.5) ------------------------------------------------
+# Run with the deployment's credentials, for when the API itself cannot be used (04 §5.3). The command line
+# records `--actor` as `cli:<name>` and `--reason` in the same audit events the API writes; a lock it sets is
+# an operator's (`source = operator`), and the one who set a lock — by this name — does not lift it.
+
+_ACTOR = re.compile(r"[A-Za-z0-9][A-Za-z0-9._@-]{0,99}")
+
+
+def _tenant_option(tenant: str) -> str:
+    if not is_tenant_id(tenant):
+        typer.echo(f"refused: {tenant!r} is not a tenant id", err=True)
+        raise typer.Exit(2)
+    return tenant
+
+
+def _actor_option(actor: str) -> str:
+    if _ACTOR.fullmatch(actor) is None:
+        typer.echo("refused: --actor is a name of letters, digits, '.', '_', '@' or '-'", err=True)
+        raise typer.Exit(2)
+    return actor
+
+
+async def _in_container(settings: Settings, work: "Callable[[Container], Awaitable[T]]") -> T:
+    from aep.runtime.container import build_container
+
+    container = build_container(settings)
+    try:
+        return await work(container)
+    finally:
+        await container.aclose()
+
+
+def _run(settings: Settings, work: "Callable[[Container], Awaitable[T]]") -> T:
+    try:
+        return asyncio.run(_in_container(settings, work))
+    except PlatformError as exc:
+        reason = exc.details.get("reason")
+        typer.echo(f"refused: {exc.message}" + (f" ({reason})" if isinstance(reason, str) else ""), err=True)
+        raise typer.Exit(2) from None
+
+
+@access_app.command("bindings")
+def access_bindings(tenant: Annotated[str, typer.Option(help="The tenant.")]) -> None:
+    """List a tenant's role bindings: principal, permission, source, pack, status, and whether sensitive."""
+    from aep.policies.scopes import is_sensitive
+
+    tenant_id = _tenant_option(tenant)
+
+    async def work(container: "Container") -> list[str]:
+        catalogue = (await container.registry.cache.refresh()).catalogue
+        async with container.admin.session(tenant_id) as conn:
+            versions = await container.admin.repo.tenant_versions(conn, tenant_id)
+            rows = await container.admin.repo.bindings(conn, tenant_id)
+        if versions is None:
+            raise PlatformError("resource.not_found", f"No tenant {tenant_id!r}.")
+        lines = [f"bindings of {tenant_id}: version {versions.bindings_version}, {len(rows)} rows"]
+        for row in rows:
+            flag = "sensitive" if is_sensitive(row.permission, catalogue, tenant_id) else "-"
+            lines.append(
+                f"{row.principal:40} {row.permission:36} {row.source:12} {row.pack_id or '-':20} "
+                f"{row.status:10} {flag}"
+            )
+        return lines
+
+    for line in _run(_settings(), work):
+        typer.echo(line)
+
+
+@subjects_app.command("lock")
+def subjects_lock(
+    tenant: Annotated[str, typer.Option(help="The subject's tenant.")],
+    subject: Annotated[str, typer.Option(help="The subject id (the token's `sub`).")],
+    actor: Annotated[str, typer.Option(help="Who runs this; recorded as cli:<actor>.")],
+    reason: Annotated[str, typer.Option(help="Why (10 to 500 characters); audited.")],
+    cancel_running: Annotated[
+        bool, typer.Option(help="Also cancel the subject's running workflows.")
+    ] = False,
+) -> None:
+    """Lock a subject of any tenant (break-glass). Never refused because of who would remain."""
+    from aep.auth.locks import AdminActor, LockResult
+
+    tenant_id, name = _tenant_option(tenant), _actor_option(actor)
+
+    async def work(container: "Container") -> LockResult:
+        return await container.lock_service.lock(
+            tenant_id, subject, reason, "operator", AdminActor.command_line(name), cancel_running
+        )
+
+    result = _run(_settings(), work)
+    if not result.created:
+        typer.echo(f"already locked: {subject} in {tenant_id} (lock {result.lock.lock_id})")
+        return
+    typer.echo(f"locked: {subject} in {tenant_id} (lock {result.lock.lock_id})")
+    if result.leaves_no_administrator:
+        typer.echo(
+            f"warning: {tenant_id} has no administrator on record now; an operator can unlock", err=True
+        )
+
+
+@subjects_app.command("unlock")
+def subjects_unlock(
+    tenant: Annotated[str, typer.Option(help="The subject's tenant.")],
+    subject: Annotated[str, typer.Option(help="The subject id (the token's `sub`).")],
+    actor: Annotated[str, typer.Option(help="Who runs this; recorded as cli:<actor>.")],
+    reason: Annotated[str, typer.Option(help="Why (10 to 500 characters); audited.")],
+) -> None:
+    """Lift a subject's lock (break-glass). Refused to whoever set it."""
+    from aep.auth.locks import AdminActor
+    from aep.storage.repositories.admin import LockRecord
+
+    tenant_id, name = _tenant_option(tenant), _actor_option(actor)
+
+    async def work(container: "Container") -> LockRecord:
+        return await container.lock_service.unlock(
+            tenant_id, subject, reason, AdminActor.command_line(name), operator=True
+        )
+
+    lifted = _run(_settings(), work)
+    typer.echo(f"unlocked: {subject} in {tenant_id} (lock {lifted.lock_id})")
+
+
+def _put_client(
+    tenant: str,
+    client: str,
+    purpose: str | None,
+    status: Literal["active", "disabled"],
+    actor: str,
+    reason: str,
+) -> None:
+    from aep.auth.locks import AdminActor
+    from aep.storage.repositories.admin import ServiceClientRecord
+
+    tenant_id, name = _tenant_option(tenant), _actor_option(actor)
+
+    async def work(container: "Container") -> tuple[ServiceClientRecord, bool]:
+        return await container.service_client_admin.put(
+            tenant_id,
+            client,
+            purpose=purpose,
+            status=status,
+            actor=AdminActor.command_line(name),
+            reason=reason,
+        )
+
+    row, created = _run(_settings(), work)
+    word = "registered" if created else "changed"
+    typer.echo(f"{word}: {row.client_id} of {row.tenant_id}, {row.status}")
+
+
+@service_client_app.command("add")
+def service_client_add(
+    tenant: Annotated[str, typer.Option(help="The one tenant the client belongs to.")],
+    client: Annotated[str, typer.Option(help="The identity provider's client id.")],
+    purpose: Annotated[str, typer.Option(help="What it is for (10 to 200 characters).")],
+    actor: Annotated[str, typer.Option(help="Who runs this; recorded as cli:<actor>.")],
+    reason: Annotated[str, typer.Option(help="Why (10 to 500 characters); recorded in the audit event.")],
+) -> None:
+    """Register a machine caller to its tenant, or make an existing one of that tenant active again."""
+    _put_client(tenant, client, purpose, "active", actor, reason)
+
+
+@service_client_app.command("disable")
+def service_client_disable(
+    tenant: Annotated[str, typer.Option(help="The tenant the client belongs to.")],
+    client: Annotated[str, typer.Option(help="The identity provider's client id.")],
+    actor: Annotated[str, typer.Option(help="Who runs this; recorded as cli:<actor>.")],
+    reason: Annotated[str, typer.Option(help="Why (10 to 500 characters); recorded in the audit event.")],
+    purpose: Annotated[str | None, typer.Option(help="A new purpose, if it changed.")] = None,
+) -> None:
+    """Disable a machine caller: its tokens are refused as a locked subject within the cache time."""
+    _put_client(tenant, client, purpose, "disabled", actor, reason)

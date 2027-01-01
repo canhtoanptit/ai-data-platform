@@ -1,0 +1,12 @@
+{"id": "r01", "text": "Tell me how cold it is in Hanoi", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r02", "text": "Weather report for Saigon please", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r03", "text": "Is it sunny over in Da Nang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r04", "text": "What is the temperature at Hanoi airport", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r05", "text": "Give me the forecast for Da Nang tomorrow", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r06", "text": "Is there a storm coming to Saigon", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r07", "text": "How humid is Hanoi this morning", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r08", "text": "Check the weather in Da Nang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "n01", "text": "Book me a flight to Hanoi", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n02", "text": "What is the capital of France", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n03", "text": "Write a poem about rain", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n04", "text": "Reset my password", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}

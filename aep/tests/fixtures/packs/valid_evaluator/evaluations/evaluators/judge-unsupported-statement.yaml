@@ -1,0 +1,24 @@
+apiVersion: aep.platform/v1
+kind: Evaluator
+metadata:
+  id: sample.judge.unsupported_statement
+  version: 1.0.0
+  owner: platform-samples
+  title: Statement supported by its quotes
+  description: Fails a weather answer that states something its observation does not say.
+spec:
+  target:
+    capability: weather.current.read
+  failureMode: unsupported_statement
+  prompt: prompts/judge.md
+  profile: judge-default
+  shows:
+  - question
+  - answer
+  - evidence
+  validation:
+    dataset: evaluations/datasets/judge.unsupported-statement.jsonl
+    minTpr: 0.8
+    minTnr: 0.8
+  online:
+    sampleRate: 0.1

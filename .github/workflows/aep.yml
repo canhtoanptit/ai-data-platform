@@ -29,7 +29,10 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
+      # The pack contract needs the sample pack importable: lint-imports does not read pytest's `pythonpath`.
       - run: uv run lint-imports
+        env:
+          PYTHONPATH: ../domain_packs
 
   unit:
     runs-on: ubuntu-latest
@@ -42,6 +45,11 @@ jobs:
           cache-dependency-glob: aep/uv.lock
       - run: uv sync --locked
       - run: uv run pytest -m unit --cov=aep --cov-fail-under=85
+        env:
+          AEP_ENV: test
+      # The packs' own tests, under this project's settings: named by path, pytest would find no
+      # configuration above domain_packs/ and the packs would not be importable.
+      - run: uv run pytest -c pyproject.toml --rootdir=. -m unit ../domain_packs/sample_pack/tests
         env:
           AEP_ENV: test
 

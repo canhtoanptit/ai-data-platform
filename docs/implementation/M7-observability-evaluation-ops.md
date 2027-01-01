@@ -637,7 +637,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `aep/src/aep/registry/killswitch.py` | `suspend(scope, id, reason, actor)`; `lift(scope, id, comment, actor)` — returns one item that was stopped on its own to the status its release has |
 | `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `POST /v1/admin/kill-switch/lift` (02 §6), `GET /v1/admin/audit-events` |
 | `aep/src/aep/api/routers/traces.py` | `GET /v1/traces/{trace_id}` |
-| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, and the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19); Valkey and Temporal reported but non-fatal |
+| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19) — and the two client lists: readiness fails, the report naming `service_clients`, while any row of `control.service_clients` has a `client_id` that is also in `AEP_AUTH_ALLOWED_CLIENTS` (02 §19, §21.5) — a client added to that list after it was registered would otherwise be refused on every request (WP-1.1's `ServiceClientRegistry.classify`), and the readiness probe is where an operator learns why. One read of the global table (`platform_session`), names only in the report, never a client id; Valkey and Temporal reported but non-fatal |
 | `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); for each tenant it writes, beside the exported lines, the anchor — `seq` and `event_hash` of the last event it exported (`ChainAnchor`, WP-0.3) — to storage with object lock in production. Daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), reads each tenant's latest anchor and passes it to `verify_chain(conn, tenant_id, anchor=…)`: without it the newest rows removed, or a rewrite, would go unnoticed (03 §9.1) |
 | `aep/src/aep/models/profiles.py`, `aep/src/aep/api/main.py` | `ProfileRepository.pin(name, provider_model, retires_on, actor) -> ModelProfile` (the repository is WP-2.1's): sets `provider_model` and `retires_on` (null when the flag is absent), bumps the profile's `version`, drops the 60-second profile cache, and audits `model.profile_pinned` under `_platform` with the profile, the old and new provider model, the dates and the new version — all in one transaction; an unknown profile is an error and nothing changes |
 | `aep/src/aep/worker/jobs/model_lifecycle.py` | Job `model_lifecycle_check`, daily. Lists profiles and, from the previous UTC day's `runtime.model_calls`, the calls across tenants through `ops_session("model_lifecycle_check")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3). Sets `aep_model_profile_retires_in_days{profile}` and counts `aep_model_served_mismatch_total{profile}` (WP-7.1 created both) |
@@ -648,6 +648,10 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `aep/src/aep/devtools/alert_rules.py`, `.github/workflows/aep.yml` | `check_rules(rules_path, routes_path) -> list[str]` — the pipeline check of 07 §6.2 ("Alert rules", blocks merge): every rule has a `receiver` label that is one of the five and that `routes.yaml` has an entry for (a `usecase` or `owner` entry may be a list; at least one element must be un-narrowed or the check reports the receiver as only partly routed), and every rule over a metric that carries `tenant` or `capability` labels keeps them in its labels. The workflow runs it as the "Alert rules" stage |
 
 ### Specification notes
+
+- **Readiness and in-process packs.** Readiness reports NOT READY while the loaded code of an in-process
+  pack enabled in this deployment does not match that pack's active release (08 §10.1): test
+  `test_readiness_fails_while_pack_code_and_release_disagree`.
 
 - **Kill switch.** Scope `capability`, `agent`, `tool` or `pack`. Sets the item — or, for `pack`, the pack's
   active release as a whole — to `suspended`, records the transition (for one item, with `item_kind` and
@@ -724,6 +728,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `test_kill_switch_refused_outside_operator_tenant` | `grace`, whose role is named `platform_admin` in `globex` → `policy.denied` with `scope.operator_only`; nothing suspended (S66) |
 | `test_kill_switch_refused_for_a_service_identity` | A service client of the operator tenant, with `platform.killswitch` written straight into its bindings → `policy.denied` with `service.not_permitted` (S72) |
 | `test_readiness_needs_the_operator_tenant` | With the operator tenant missing, and with it suspended: `503`, the report naming `operator_tenant` |
+| `test_readiness_fails_while_a_client_is_on_both_lists` | `kb-sync-acme` registered and added to `AEP_AUTH_ALLOWED_CLIENTS`: `503`, the report naming `service_clients` and not the client id; removed from the list: `200` |
 | `test_audited_under_platform_tenant` | |
 | `test_lift_refused_for_the_person_who_stopped_it_allowed_for_another_admin` | `carol` suspends `weather.current.read` alone; `carol`'s `POST /v1/admin/kill-switch/lift` → `403 policy.denied`; `frank`'s → `200`, the item is `active` again and discovery lists it within 5 s |
 | `test_lift_returns_the_item_to_its_releases_status_and_is_audited` | The transition row carries `item_kind` and `item_id`; audit `registry.transition` under `_platform`; the release itself was never `suspended`; `scope = pack` → `422` |
@@ -1020,7 +1025,9 @@ before it is released.
 - **What nobody decided comes first.** The report's opening section lists every active sensitive binding
   for which no applied held change is on record (`control.admin_changes`, kinds `role_bindings` and
   `pack_enable`) — bound before its permission became sensitive, or seeded by a release — and marks those
-  whose principal is in `access.broad_principals`. For a new tenant the same report is the evidence that at
+  whose principal is in `access.broad_principals`, and those whose principal is held by more than half of the
+  people on record (*broad in fact*: rule 4 is about names, so a group everyone is in but the tenant has not
+  listed is held, not refused, at grant time — 02 §21.2, §21.8). For a new tenant the same report is the evidence that at
   least two people hold `platform.access.admin`.
 - **The report.** From `role_bindings` (with `status` and `source`), the registry snapshot (permission →
   capabilities; tools with `sharedAccessBasis`), `runtime.subjects`, `control.service_clients`,
@@ -1061,7 +1068,9 @@ the command exits non-zero; with `--expect` it exits zero; `test_serving_sidecar
 `test_sensitive_section_lists_grantor_and_confirmer`; `test_dormant_subject_with_sensitive_permission`;
 `test_suppressed_default_is_shown_as_suppressed`; `test_shared_credential_capabilities_listed_with_basis`;
 `test_unused_binding`; `test_changes_section`; `test_unconfirmed_sensitive_bindings_come_first`;
-`test_sensitive_binding_on_a_broad_principal_is_marked`; `test_report_hash_ignores_the_time_it_was_built`;
+`test_sensitive_binding_on_a_broad_principal_is_marked`; `test_sensitive_binding_broad_in_fact_is_marked` (a
+sensitive binding on `group:/staff`, held by more than half of the people on record, is listed and marked
+although the tenant does not list the group as broad); `test_report_hash_ignores_the_time_it_was_built`;
 `test_report_is_tenant_scoped`;
 `test_report_holds_no_request_text` (sentinel); `test_reading_is_audited`;
 `test_review_attested_with_matching_hash`; `test_review_with_stale_hash_is_409`.
@@ -1490,7 +1499,7 @@ now bounds both collectors. This work package adds no settings row and no new se
   version, tokens, `content_ref`), `policy_decisions`, confirmations, approvals, `guard_findings` (counts and
   labels), `request_feedback` (rating and reason; the comment only for `inspector`), the implicit signals and,
   from WP-7.10, evaluator results; evidence through the two sources above. It carries `subject_ref`
-  (`sha256(tenant_id + subject_id)[:16]`, 02 §15) and **never** a subject id, username or e-mail address,
+  (`sha256(tenant_id + ":" + subject_id)[:16]`, 02 §15) and **never** a subject id, username or e-mail address,
   whichever audience asks. Nothing is copied into a table to make it. A part whose source has passed its
   retention is `{ "expired": true }`, not absent and not an error: `input` and `output` when `input_text` / `result`
   were nulled (90 days), a step's arguments when `args_redacted` was cleared, `evidence` when its task output is

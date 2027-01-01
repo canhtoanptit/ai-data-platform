@@ -32,6 +32,7 @@ from aep.storage.session import (
 from aep.storage.tables import audit_events, role_bindings, subjects, tenants
 from aep.storage.tenant_data import (
     POLICY_EXCEPTIONS,
+    PURGED_BY_CONTROL_PLANE,
     RLS_EXEMPT,
     TENANT_DATA_MAP,
     policy_exception,
@@ -433,7 +434,7 @@ async def test_every_tenant_table_is_isolated(db: object) -> None:
                     # Whatever reaches the purge role must also ask whether the tenant may be purged.
                     assert roles == {"aep_purge"}, f"{where}: a purge policy is for aep_purge alone"
                     assert PURGE_CONDITION in _conjuncts(using or ""), f"{where}: purge_allowed missing"
-            if entry.on_purge != "keep":
+            if entry.on_purge != "keep" and name not in PURGED_BY_CONTROL_PLANE:
                 assert "tenant_purge" in names or {"tenant_purge_select", "tenant_purge_delete"} <= names, (
                     f"{name}: no tenant_purge policy"
                 )
@@ -451,7 +452,11 @@ async def test_policy_exceptions_are_the_listed_ones(db: object) -> None:
             " where pg_get_expr(p.polqual, p.polrelid) = 'true'"
         )
         always_true = {(str(t), str(p)) for t, p, _ in await cursor.fetchall()}
-    assert always_true == {("control.tenants", "tenant_admin"), ("audit.audit_events", "auditor_read")}
+    assert always_true == {
+        ("control.tenants", "tenant_control_read"),
+        ("control.service_clients", "service_client_lookup"),
+        ("audit.audit_events", "auditor_read"),
+    }
 
 
 async def test_request_path_roles_cannot_bypass(db: object) -> None:
@@ -497,7 +502,11 @@ async def test_purge_role_matches_the_map(db: object) -> None:
             for name, secured, privileges in await cursor.fetchall()
         }
     deletable = {name for name, (_, privileges) in grants.items() if "DELETE" in privileges}
-    expected = {s.table for s in TENANT_DATA_MAP if s.on_purge != "keep" and s.table not in RLS_EXEMPT}
+    expected = {
+        s.table
+        for s in TENANT_DATA_MAP
+        if s.on_purge != "keep" and s.table not in RLS_EXEMPT | PURGED_BY_CONTROL_PLANE
+    }
     assert deletable == expected == set(purge_order())
     for name, (secured, privileges) in grants.items():
         assert not privileges & {"INSERT", "UPDATE", "TRUNCATE", "REFERENCES", "TRIGGER"}, name

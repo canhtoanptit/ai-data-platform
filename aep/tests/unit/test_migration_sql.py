@@ -11,7 +11,8 @@ from types import ModuleType
 
 import pytest
 
-from aep.storage.tenant_data import purge_grants
+from aep.storage import tables
+from aep.storage.tenant_data import TENANT_DATA_MAP, purge_grants
 from migrations import _helpers
 
 pytestmark = pytest.mark.unit
@@ -24,6 +25,17 @@ DATA_MODEL = AEP_DIR.parent / "docs" / "platform" / "03-data-model.md"
 def migration_0001() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "migration_0001", AEP_DIR / "migrations/versions/0001_base.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@cache
+def migration_0002() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "migration_0002", AEP_DIR / "migrations/versions/0002_registry.py"
     )
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
@@ -137,3 +149,31 @@ def test_every_grant_names_what_it_needs() -> None:
 def test_purge_grant_parser_refuses_anything_else() -> None:
     with pytest.raises(ValueError, match="unexpected purge grant"):
         _helpers._purge_table("grant all on runtime.subjects to aep_purge")
+
+
+def test_registry_is_section_4_verbatim() -> None:
+    (block,) = sql_blocks("## 4. Registry (`0002`)")
+    (views,) = sql_blocks("### 4.1 Readable views")
+    assert migration_0002().REGISTRY == block
+    assert migration_0002().VIEWS == views
+
+
+def test_registry_tenant_tables_are_the_two_the_document_names() -> None:
+    """03 §4: `tenant_packs` and `tenant_capability_overrides` carry a tenant and get the row policies; every
+    other table of the section is the platform's. A table of the block with a `tenant_id` column is in
+    `RLS_TABLES`, and no other is."""
+    (block,) = sql_blocks("## 4. Registry (`0002`)")
+    carriers = set()
+    for table, body in re.findall(r"create table (control\.\w+) \((.*?)\n\);", block, re.DOTALL):
+        if re.search(r"^\s*tenant_id\s", body, re.MULTILINE):
+            carriers.add(table)
+    assert carriers == set(migration_0002().RLS_TABLES)
+    assert migration_0002().down_revision == migration_0001().revision
+    mapped = {store.table for store in TENANT_DATA_MAP}
+    assert set(migration_0002().RLS_TABLES) <= mapped
+
+
+def test_every_table_of_the_registry_block_has_a_core_definition() -> None:
+    (block,) = sql_blocks("## 4. Registry (`0002`)")
+    created = set(re.findall(r"create table (control\.\w+)", block))
+    assert created <= set(tables.metadata.tables)

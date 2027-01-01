@@ -281,9 +281,9 @@ similarity to examples, then a small model choosing among retrieved candidates.
 | `aep/pyproject.toml` | Add `numpy` |
 | `aep/src/aep/intent/ports.py` | `IntentClassifier` protocol; `IntentResult` and friends (02 §8.1) |
 | `aep/src/aep/intent/text.py` | Re-export of `aep.common.text.fold` |
-| `aep/src/aep/intent/entities.py` | Extractors: gazetteer, regex, enum, number, quantity; mention capture; `extract(text, specs) -> (entities, unresolved)` |
+| `aep/src/aep/intent/entities.py` | Extractors: gazetteer, regex, enum, number, quantity; mention capture. A `regex` extractor's pattern and every `mentionPatterns` entry are compiled with `aep.common.patterns.compile_pattern`, never with `re`; test `test_pack_pattern_cannot_stall_the_classifier` covers the extractors too; `extract(text, specs) -> (entities, unresolved)` |
 | `aep/src/aep/intent/dates.py` | `parse_date_expression(text, now, tz, locale)` |
-| `aep/src/aep/intent/rules.py` | `RuleClassifier` — patterns and exact examples |
+| `aep/src/aep/intent/rules.py` | `RuleClassifier` — patterns and exact examples. Pack-supplied patterns are compiled with `aep.common.patterns.compile_pattern` (RE2, linear time; WP-1.2) and never with `re`; test `test_pack_pattern_cannot_stall_the_classifier` (a pattern like `(a+)+$` against 5,000 `a` and a `b` returns at once) |
 | `aep/src/aep/models/embedding_index.py` | `EmbeddingIndex` — generic: embeds `(key, text)` pairs, caches vectors, answers `nearest(text, k)` (05 §3.6) |
 | `aep/src/aep/intent/examples.py` | `ExampleIndex`, `Neighbour`, `NearestResult` — intent ids and polarity on top of `EmbeddingIndex` |
 | `aep/src/aep/intent/model_classifier.py` | `ModelClassifier` |

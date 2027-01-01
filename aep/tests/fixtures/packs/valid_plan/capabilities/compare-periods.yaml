@@ -1,0 +1,27 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: analytics.compare_periods
+  version: 1.0.0
+  owner: platform-samples
+  title: analytics.compare_periods
+  description: Capability analytics.compare_periods.
+spec:
+  domain: analytics
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: analytics_api.compare@1
+  inputSchema: schemas/compare-in.json
+  outputSchema: schemas/compare-out.json
+  authorization:
+    permission: analytics.compare
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough

@@ -52,7 +52,7 @@ def main(argv: Sequence[str] | None = None) -> None:
     parser.add_argument("--port", type=int, default=8090)
     parser.add_argument("--fixtures", type=Path, default=None, help="directory holding the domain packs")
     args = parser.parse_args(argv)
-    uvicorn.run(create_app(args.fixtures), host=args.host, port=args.port, log_level="info")
+    uvicorn.run(create_app(args.fixtures), host=args.host, port=args.port, log_level="info", access_log=False)
 
 
 if __name__ == "__main__":

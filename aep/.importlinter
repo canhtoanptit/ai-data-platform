@@ -5,7 +5,12 @@
 # `aep.tools.gateway`) are added by the work package that creates the module.
 
 [importlinter]
-root_package = aep
+# `sample_pack` is a root package too, so that the contract at the end can say what a pack may import.
+# lint-imports finds it only with ../domain_packs on the path: `PYTHONPATH=../domain_packs lint-imports`
+# (pytest's `pythonpath` setting does not reach this tool).
+root_packages =
+    aep
+    sample_pack
 include_external_packages = True
 
 [importlinter:contract:layers]
@@ -111,4 +116,38 @@ forbidden_modules =
 name = aep never imports a domain pack
 type = forbidden
 source_modules = aep
-forbidden_modules = domain_packs
+forbidden_modules =
+    domain_packs
+    sample_pack
+
+[importlinter:contract:a-pack-imports-only-the-sdk]
+name = a domain pack imports nothing from aep but aep.sdk (08 §1)
+type = forbidden
+source_modules = sample_pack
+forbidden_modules =
+    aep.common
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.orchestration
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli

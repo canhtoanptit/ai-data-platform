@@ -151,13 +151,18 @@ pipeline-down:   ## Stop Airflow (keeps its run history and the uploads volume)
 # that runs a platform process on the host names it, `dev` or `test`.
 
 aep-dev:         ## Run the platform API on the host with autoreload (http://localhost:8100/v1/health/live)
-	cd aep && AEP_ENV=dev uv run uvicorn aep.api.main:app --reload --port 8100
+	cd aep && AEP_ENV=dev uv run uvicorn aep.api.main:app --reload --port 8100 --no-access-log
 
-aep-lint:        ## ruff, mypy --strict and the import contracts on aep/
-	cd aep && uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src && uv run lint-imports
+# `PYTHONPATH=../domain_packs`: the pack contract names `sample_pack`, which lint-imports finds only on the path.
+aep-lint:        ## ruff, mypy --strict and the import contracts on aep/ (and ruff on the sample pack)
+	cd aep && uv run ruff check . ../domain_packs/sample_pack && uv run ruff format --check . ../domain_packs/sample_pack \
+	  && uv run mypy --strict src && PYTHONPATH=../domain_packs uv run lint-imports
 
-aep-test:        ## Run the aep unit tests with coverage (no services needed)
+# The packs' tests are named by path, so pytest would look for its settings above domain_packs/ and find none:
+# `-c pyproject.toml --rootdir=.` gives them this project's (pythonpath, asyncio mode, markers).
+aep-test:        ## Run the aep unit tests with coverage, and the sample pack's own tests (no services needed)
 	cd aep && AEP_ENV=test uv run pytest -m unit --cov=aep --cov-fail-under=85
+	cd aep && AEP_ENV=test uv run pytest -c pyproject.toml --rootdir=. -m unit ../domain_packs/sample_pack/tests
 
 # The database tests clean up through the Postgres superuser (02 §19). Without this variable they would all
 # skip and the run would look green, so the target supplies the Compose superuser's URL unless one is set.

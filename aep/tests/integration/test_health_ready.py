@@ -11,13 +11,12 @@ pytestmark = pytest.mark.integration
 
 async def _ready(settings: Settings) -> httpx.Response:
     app = create_app(settings=settings)
-    try:
+    # The lifespan disposes the container's pools on the way out.
+    async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(
             transport=httpx.ASGITransport(app=app), base_url="http://test"
         ) as client:
             return await client.get("/v1/health/ready")
-    finally:
-        await app.state.engines.dispose()
 
 
 async def test_ready_checks_the_runtime_database(db: Settings) -> None:

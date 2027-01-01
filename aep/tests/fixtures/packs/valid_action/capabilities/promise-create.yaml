@@ -1,0 +1,65 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.promise.create
+  version: 1.0.0
+  owner: platform-samples
+  title: Record a promise to pay
+  description: Record a promise to pay.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_api.promise_create@1
+  inputSchema: schemas/promise-create-input.json
+  outputSchema: schemas/promise-create-output.json
+  authorization:
+    permission: collections.promises.write
+    policyArguments:
+    - amount
+  risk:
+    tier: R3
+    sideEffect: true
+    reversible: true
+    idempotent: false
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/promise-summary.md.j2
+    consequences:
+    - The case leaves the dialling queue until {{ due_date }}
+    acknowledgements:
+    - The customer agreed to this amount on a recorded call
+    expirySeconds: 28800
+    routes:
+    - when:
+      - argument: amount
+        op: gt
+        value: 10000
+      approverPrincipals:
+      - role:collections_manager
+      minApprovals: 2
+    - when:
+      - argument: amount
+        op: gt
+        value: 1000
+      approverPrincipals:
+      - role:collections_manager
+    - approverPrincipals:
+      - role:collections_team_lead
+      escalation:
+        afterSeconds: 7200
+        principals:
+        - role:collections_manager
+  data:
+    classification: confidential
+  response:
+    mode: passthrough
+  confirmation:
+    mode: auto
+  reconcile:
+    capability: collections.promise.find
+    input:
+      case_id: $args.case_id
+      request_key: $ctx.idempotency_key

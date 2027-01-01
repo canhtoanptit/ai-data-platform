@@ -16,6 +16,14 @@ dependencies = [
     "asyncpg>=0.30",
     "alembic>=1.14",
     "psycopg[binary]>=3.2",
+    # 2.10.1 fixed an issuer check that matched a substring of the expected issuer (CVE-2024-53861).
+    "pyjwt[crypto]>=2.10.1",
+    "httpx>=0.27",
+    "pyyaml>=6",
+    "jsonschema>=4.23",
+    "jinja2>=3.1",
+    "packaging>=24",
+    "google-re2>=1.1.20261208",
 ]
 
 [project.scripts]
@@ -30,7 +38,8 @@ dev = [
     "ruff>=0.9",
     "mypy>=1.14",
     "import-linter>=2.1",
-    "httpx>=0.27",
+    "types-pyyaml>=6",
+    "types-jsonschema>=4.23",
 ]
 
 [build-system]

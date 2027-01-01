@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: kb.policies.search
+  version: 1.0.0
+  owner: platform-samples
+  title: Company policies
+  description: Answer questions from company policies.
+spec:
+  domain: kb
+  executionType: retrieval
+  routable: true
+  implementation:
+    knowledgeSources:
+    - kb.company_policies
+    topK: 8
+    verify: quotes
+  authorization:
+    permission: kb.general.read
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough
+    numericGrounding: false

@@ -1,0 +1,19 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: sample_pack
+  version: 1.0.0
+  owner: platform-samples
+  title: Platform sample pack
+  description: Mock capabilities that exercise every platform execution path.
+spec:
+  platformCompat: ">=1.0,<2.0"
+  trustTier: trusted_in_process
+  pythonPackage: sample_pack
+  dependsOn: []
+  permissions:
+    - id: weather.read
+      description: Read weather observations
+  roleBindings:
+    - principal: "role:employee"
+      permissions: [weather.read]

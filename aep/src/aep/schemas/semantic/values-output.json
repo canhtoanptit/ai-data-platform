@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "dimension": {
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "mode": {
+      "enum": [
+        "enumerate",
+        "search"
+      ]
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "values": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "dimension",
+    "mode",
+    "values",
+    "truncated"
+  ],
+  "type": "object"
+}

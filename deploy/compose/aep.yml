@@ -26,7 +26,7 @@ x-aep-env: &aep-env
   AEP_DURABLE_ENGINE: ${AEP_DURABLE_ENGINE:-none}
   AEP_TEMPORAL_ADDRESS: temporal:7233
   AEP_PACKS_DIR: /srv/domain_packs
-  AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}
+  AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}  # a name with no directory stops the seed
   AEP_TXN_SIGNING_KEY_FILE: /run/aep/txn_signing_key.pem
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-lgtm:4318
   OTEL_SERVICE_NAME: aep-api
@@ -170,11 +170,13 @@ services:
       AEP_DB_MIGRATIONS_URL: postgresql+psycopg://aep_migrator:aep_migrator@postgres:5432/aep
       # `aep dev seed` runs in this service after the migration (dev and test only) and needs what the
       # API needs to install and enable the autoloaded packs: the control and ops connections, the
-      # pack directory and the list — the same values as on aep-api, with service names, not localhost.
+      # pack directory and the list — the same values as on aep-api, with service names, not localhost. The
+      # runtime connection too: activating a release reads the registry's revision on the request-path role.
+      AEP_DB_RUNTIME_URL: postgresql+asyncpg://aep_app:aep_app@postgres:5432/aep
       AEP_DB_CONTROL_URL: postgresql+asyncpg://aep_control:aep_control@postgres:5432/aep
       AEP_DB_OPS_URL: postgresql+asyncpg://aep_ops:aep_ops@postgres:5432/aep
       AEP_PACKS_DIR: /srv/domain_packs
-      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}
+      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}  # a name with no directory stops the seed
       # Enabling a pack that ships a policy file compares it with the running bundle (04 §4.2), so the
       # seed must be able to ask OPA (WP-1.3).
       AEP_OPA_URL: http://opa:8181
@@ -188,7 +190,7 @@ services:
   aep-api:
     build: ./aep
     profiles: ["aep"]
-    command: ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100"]
+    command: ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
     environment: *aep-env
     volumes:
       - ./domain_packs:/srv/domain_packs:ro

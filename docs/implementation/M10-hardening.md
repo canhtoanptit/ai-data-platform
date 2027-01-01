@@ -97,6 +97,10 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 
 ### Specification
 
+- **Rolling updates and in-process packs.** The `aep-api` and `aep-worker` Deployments roll with surge and
+  `maxUnavailable: 0`, and the release pipeline has a step that activates the pack release once the new pods
+  are up (08 §10.1).
+
 - Pods run as non-root with a read-only root file system, drop all capabilities, and set resource requests and
   limits. Probes: liveness → `/v1/health/live`; readiness → `/v1/health/ready`; a startup probe sized for
   migrations to finish.
@@ -291,7 +295,10 @@ B: `test_disabled_user_is_locked_with_source_identity_provider`;
 `test_locked_users_waiting_workflow_does_not_write` (the T24 outcome, reached through the job);
 `test_provider_outage_locks_and_unlocks_nobody`; `test_reenabled_user_stays_locked_until_a_person_unlocks`;
 `test_only_recent_or_active_subjects_are_looked_up`; `test_service_subjects_are_skipped`;
-`test_job_runs_per_tenant_without_bypass_role`.
+`test_job_runs_per_tenant_without_bypass_role`;
+`test_lock_check_refreshes_a_tenant_with_fifty_thousand_active_locks_within_budget` (integration: 50,000 active
+rows in `control.subject_locks` for one tenant; one refresh of `LockCheck` under 250 ms, and `is_locked` for a
+subject that is not locked stays a lookup in memory).
 
 C: `test_extra_issuer_resolves_to_its_tenant`; `test_extra_issuer_token_claiming_another_tenant_is_ignored`;
 `test_tenant_of_an_extra_issuer_refused_through_primary`; `test_unknown_issuer_is_401`;
@@ -321,6 +328,12 @@ need, deep dive 07 §9); per-user delegated credentials for third-party systems 
 - Item B replaces an older design that asked the identity provider before each durable task. Do not bring it
   back: it couples every workflow to an administrative interface and still misses a role change, which the
   subject record already handles (04 §3.5).
+- The leaver job is what makes locks numerous. Nobody lifts a leaver's lock, so a tenant's set of active locks
+  only grows, and `LockCheck` loads the whole set for a tenant on every refresh (02 §21.4). That is the right
+  trade while the set is thousands of rows; the test above is the guard that says when it stops being so. If
+  it fails, do not lengthen the cache time — a lock that takes longer to bite is the wrong fix — load the
+  changes since the last refresh instead (`control.subject_locks` rows whose `locked_at` or `lifted_at` is
+  later than it).
 - In item C the tenant comes from the issuer registry and from nowhere else. A token from a tenant's own
   realm is written by that tenant's administrators; anything it says about which tenant it belongs to is
   their claim, not a fact.

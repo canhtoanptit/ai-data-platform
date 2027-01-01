@@ -1,0 +1,740 @@
+{
+  "$defs": {
+    "Approval": {
+      "additionalProperties": false,
+      "properties": {
+        "acknowledgements": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Acknowledgements",
+          "type": "array"
+        },
+        "approverPrincipals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Approverprincipals",
+          "type": "array"
+        },
+        "consequences": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Consequences",
+          "type": "array"
+        },
+        "escalation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Escalation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "expirySeconds": {
+          "anyOf": [
+            {
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Expiryseconds"
+        },
+        "mode": {
+          "default": "policy",
+          "enum": [
+            "none",
+            "policy",
+            "always"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "routes": {
+          "items": {
+            "$ref": "#/$defs/ApprovalRoute"
+          },
+          "title": "Routes",
+          "type": "array"
+        },
+        "summaryTemplate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summarytemplate"
+        }
+      },
+      "title": "Approval",
+      "type": "object"
+    },
+    "ApprovalRoute": {
+      "additionalProperties": false,
+      "properties": {
+        "approverPrincipals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Approverprincipals",
+          "type": "array"
+        },
+        "escalation": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Escalation"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "minApprovals": {
+          "default": 1,
+          "title": "Minapprovals",
+          "type": "integer"
+        },
+        "when": {
+          "items": {
+            "$ref": "#/$defs/ArgumentCondition"
+          },
+          "title": "When",
+          "type": "array"
+        }
+      },
+      "required": [
+        "approverPrincipals"
+      ],
+      "title": "ApprovalRoute",
+      "type": "object"
+    },
+    "ArgumentCondition": {
+      "additionalProperties": false,
+      "properties": {
+        "argument": {
+          "title": "Argument",
+          "type": "string"
+        },
+        "op": {
+          "enum": [
+            "equals",
+            "not_equals",
+            "in",
+            "exists",
+            "gt",
+            "lt"
+          ],
+          "title": "Op",
+          "type": "string"
+        },
+        "value": {
+          "$ref": "#/$defs/JsonValue",
+          "default": null
+        }
+      },
+      "required": [
+        "argument",
+        "op"
+      ],
+      "title": "ArgumentCondition",
+      "type": "object"
+    },
+    "Authorization": {
+      "additionalProperties": false,
+      "properties": {
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        },
+        "policyArguments": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Policyarguments",
+          "type": "array"
+        }
+      },
+      "required": [
+        "permission"
+      ],
+      "title": "Authorization",
+      "type": "object"
+    },
+    "Availability": {
+      "additionalProperties": false,
+      "properties": {
+        "channels": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Channels",
+          "type": "array"
+        }
+      },
+      "title": "Availability",
+      "type": "object"
+    },
+    "CapabilityImplementation": {
+      "additionalProperties": false,
+      "properties": {
+        "agentRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Agentref"
+        },
+        "candidates": {
+          "default": 50,
+          "maximum": 150,
+          "minimum": 10,
+          "title": "Candidates",
+          "type": "integer"
+        },
+        "contextMaxTokens": {
+          "default": 6000,
+          "maximum": 24000,
+          "minimum": 1000,
+          "title": "Contextmaxtokens",
+          "type": "integer"
+        },
+        "contextNeighbours": {
+          "default": 1,
+          "maximum": 3,
+          "minimum": 0,
+          "title": "Contextneighbours",
+          "type": "integer"
+        },
+        "knowledgeSources": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Knowledgesources"
+        },
+        "maxPerDocument": {
+          "default": 3,
+          "minimum": 1,
+          "title": "Maxperdocument",
+          "type": "integer"
+        },
+        "queryPlanning": {
+          "default": "followups",
+          "enum": [
+            "off",
+            "followups",
+            "always"
+          ],
+          "title": "Queryplanning",
+          "type": "string"
+        },
+        "rerank": {
+          "default": false,
+          "title": "Rerank",
+          "type": "boolean"
+        },
+        "toolRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Toolref"
+        },
+        "topK": {
+          "default": 8,
+          "maximum": 20,
+          "minimum": 1,
+          "title": "Topk",
+          "type": "integer"
+        },
+        "verify": {
+          "default": "quotes",
+          "enum": [
+            "quotes",
+            "quotes_and_judge"
+          ],
+          "title": "Verify",
+          "type": "string"
+        },
+        "workflowRef": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Workflowref"
+        }
+      },
+      "title": "CapabilityImplementation",
+      "type": "object"
+    },
+    "CapabilitySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "approval": {
+          "$ref": "#/$defs/Approval"
+        },
+        "authorization": {
+          "$ref": "#/$defs/Authorization"
+        },
+        "availability": {
+          "$ref": "#/$defs/Availability"
+        },
+        "confirmation": {
+          "$ref": "#/$defs/Confirmation"
+        },
+        "data": {
+          "$ref": "#/$defs/DataSpec"
+        },
+        "domain": {
+          "title": "Domain",
+          "type": "string"
+        },
+        "executionType": {
+          "enum": [
+            "tool",
+            "retrieval",
+            "agent",
+            "workflow"
+          ],
+          "title": "Executiontype",
+          "type": "string"
+        },
+        "implementation": {
+          "$ref": "#/$defs/CapabilityImplementation"
+        },
+        "inputDefaults": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Inputdefaults",
+          "type": "object"
+        },
+        "inputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inputschema"
+        },
+        "limits": {
+          "$ref": "#/$defs/Limits"
+        },
+        "outputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outputschema"
+        },
+        "planning": {
+          "$ref": "#/$defs/Planning"
+        },
+        "proposal": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Proposal"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "reconcile": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/Reconcile"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "response": {
+          "$ref": "#/$defs/Response"
+        },
+        "risk": {
+          "$ref": "#/$defs/Risk"
+        },
+        "routable": {
+          "default": true,
+          "title": "Routable",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "domain",
+        "executionType",
+        "implementation",
+        "authorization",
+        "risk"
+      ],
+      "title": "CapabilitySpec",
+      "type": "object"
+    },
+    "Confirmation": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "auto",
+          "enum": [
+            "auto",
+            "always",
+            "never"
+          ],
+          "title": "Mode",
+          "type": "string"
+        }
+      },
+      "title": "Confirmation",
+      "type": "object"
+    },
+    "DataSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "classification": {
+          "default": "internal",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "title": "Classification",
+          "type": "string"
+        },
+        "maxInputClassification": {
+          "default": "restricted",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "title": "Maxinputclassification",
+          "type": "string"
+        },
+        "redactInputFields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Redactinputfields",
+          "type": "array"
+        },
+        "redactOutputFields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Redactoutputfields",
+          "type": "array"
+        },
+        "residency": {
+          "default": "any",
+          "title": "Residency",
+          "type": "string"
+        }
+      },
+      "title": "DataSpec",
+      "type": "object"
+    },
+    "Escalation": {
+      "additionalProperties": false,
+      "properties": {
+        "afterSeconds": {
+          "title": "Afterseconds",
+          "type": "integer"
+        },
+        "principals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Principals",
+          "type": "array"
+        }
+      },
+      "required": [
+        "afterSeconds",
+        "principals"
+      ],
+      "title": "Escalation",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Limits": {
+      "additionalProperties": false,
+      "properties": {
+        "retryPolicy": {
+          "default": "transient-only",
+          "enum": [
+            "none",
+            "transient-only"
+          ],
+          "title": "Retrypolicy",
+          "type": "string"
+        },
+        "timeoutSeconds": {
+          "default": 10,
+          "title": "Timeoutseconds",
+          "type": "integer"
+        }
+      },
+      "title": "Limits",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "Planning": {
+      "additionalProperties": false,
+      "properties": {
+        "freeTextInputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Freetextinputs",
+          "type": "array"
+        }
+      },
+      "title": "Planning",
+      "type": "object"
+    },
+    "Proposal": {
+      "additionalProperties": false,
+      "properties": {
+        "summaryTemplate": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Summarytemplate"
+        }
+      },
+      "title": "Proposal",
+      "type": "object"
+    },
+    "Reconcile": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        },
+        "input": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Input",
+          "type": "object"
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "title": "Reconcile",
+      "type": "object"
+    },
+    "Response": {
+      "additionalProperties": false,
+      "properties": {
+        "mode": {
+          "default": "template",
+          "enum": [
+            "template",
+            "passthrough",
+            "llm_summary"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "numericGrounding": {
+          "default": false,
+          "title": "Numericgrounding",
+          "type": "boolean"
+        },
+        "template": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Template"
+        }
+      },
+      "title": "Response",
+      "type": "object"
+    },
+    "Risk": {
+      "additionalProperties": false,
+      "properties": {
+        "boundedOutput": {
+          "default": false,
+          "title": "Boundedoutput",
+          "type": "boolean"
+        },
+        "externalCommunication": {
+          "default": false,
+          "title": "Externalcommunication",
+          "type": "boolean"
+        },
+        "idempotent": {
+          "default": false,
+          "title": "Idempotent",
+          "type": "boolean"
+        },
+        "reversible": {
+          "default": true,
+          "title": "Reversible",
+          "type": "boolean"
+        },
+        "sideEffect": {
+          "default": false,
+          "title": "Sideeffect",
+          "type": "boolean"
+        },
+        "tier": {
+          "enum": [
+            "R0",
+            "R1",
+            "R2",
+            "R3",
+            "R4"
+          ],
+          "title": "Tier",
+          "type": "string"
+        },
+        "undoes": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Undoes",
+          "type": "array"
+        }
+      },
+      "required": [
+        "tier"
+      ],
+      "title": "Risk",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "Capability",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/CapabilitySpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "CapabilityManifest",
+  "type": "object"
+}

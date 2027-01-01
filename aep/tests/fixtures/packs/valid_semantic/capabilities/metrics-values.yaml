@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.metrics.values
+  version: 1.0.0
+  owner: platform-samples
+  title: Metrics values
+  description: The values operation of the metrics model.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_metrics.values@1
+  authorization:
+    permission: collections.metrics.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

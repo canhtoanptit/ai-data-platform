@@ -1,0 +1,30 @@
+apiVersion: aep.platform/v1
+kind: Agent
+metadata:
+  id: collections.metrics_analyst
+  version: 1.0.0
+  owner: platform-samples
+  title: Metrics analyst
+  description: Answers metric questions through the semantic model.
+spec:
+  purpose: Answer metric questions from the governed semantic model
+  modelProfile: general-reasoning
+  prompt: prompts/analyst.md
+  allowedCapabilities:
+  - collections.metrics.describe
+  - collections.metrics.values
+  - collections.metrics.query
+  context:
+  - capability: collections.metrics.describe
+    arguments:
+      question: $input.question
+  mayPropose: []
+  inputSchema: schemas/ask-input.json
+  outputSchema: schemas/ask-output.json
+  limits:
+    maxSteps: 8
+    maxToolCalls: 10
+    maxRuntimeSeconds: 90
+  memory:
+    sessionMemory: false
+    longTermMemory: false

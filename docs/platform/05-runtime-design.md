@@ -123,9 +123,11 @@ Files: `api/middleware.py`, `api/routers/requests.py`, `runtime/context.py`, `me
 
 ### 2.1 Middleware order
 
-Outermost first: (1) correlation — create `request_id`, continue or start the trace; (2) body size limit —
-64 KiB for JSON; (3) authentication and tenant resolution → `Principal`; (4) rate limit per user and tenant;
-(5) route handler.
+Outermost first: (1) correlation — create `request_id`, continue or start the trace, and write one structured
+access line per request (method, path **without** the query string, status, duration, request id, and the
+tenant once known; uvicorn's own access log is off); (2) body size limit — 64 KiB for JSON, counted on the bytes
+received whatever `Content-Length` says, which must be ASCII digits; (3) authentication and tenant resolution →
+`Principal`; (4) rate limit per user and tenant; (5) route handler.
 
 Step 3 in full, each failing closed before the next (04 §3.1, §3.2, §3.7, §3.8; 02 §21.4, §21.5):
 
@@ -138,10 +140,15 @@ Step 3 in full, each failing closed before the next (04 §3.1, §3.2, §3.7, §3
 4. Build the `Principal`: for a person, roles and groups from that organization's entry of the claim and
    attributes from those groups; for a machine, its account's roles and the principal `service:<client id>`.
 5. `LockCheck.is_locked` → `403 auth.subject_locked`. A disabled service client is a lock. A process that
-   has never been able to load the tenant's locks answers `503 policy.unavailable`: no list is not an empty
-   list.
+   has never been able to load the tenant's locks — or whose last set is older than ten times the cache time —
+   answers `503 auth.unavailable`: no list is not an empty list.
 6. Resolve permissions (02 §12.2), dropping operator permissions unless the tenant is the operator tenant.
 7. `SubjectRegistry.seen(principal)` — after the response is decided, never failing the request.
+
+When a step cannot reach what it needs — the key set (1), the service-client table (2), the tenant row (3),
+the lock table (5) — and has nothing fresh cached, the answer is `503 auth.unavailable` with `Retry-After`,
+not a refusal of the caller: counted by dependency, never audited (02 §4.2). A refusal is audited after the
+response, folded (02 §16.2).
 
 An administrative write adds one check in its dependency: `auth_time` present and within
 `AEP_ADMIN_MAX_AUTH_AGE_S` for a person (`require_recent_sign_in`), and the tenant in the path equal to the
@@ -299,8 +306,7 @@ Input: the tenant's enabled `Intent` manifests (08 §8.1). Two deterministic mat
 | Two or more | Each at **0.60** — deliberately below `T_HIGH`, so the model classifier or a clarification settles it |
 | None | No candidates |
 
-Patterns and the folded-example map are compiled once per registry revision. A pattern that fails to compile,
-or that the validator's catastrophic-backtracking check rejects, fails pack validation — never a request.
+Patterns and the folded-example map are compiled once per registry revision, with `aep.common.patterns.compile_pattern` (RE2: linear time, so a pack's pattern cannot stall the loop whatever it says) and never with `re`. A pattern that does not compile — RE2 has no lookaround or backreferences — fails pack validation (08 §12, SF11), never a request.
 
 ### 3.3 Entity extraction
 
@@ -310,7 +316,7 @@ argument the value fills; defaults to `name`). Extractor per entity type:
 | Extractor | Behaviour |
 |---|---|
 | `gazetteer` | Alias → canonical value from a pack file. Longest alias wins; word-boundary match on folded text. |
-| `regex` | Named group `value`; optional `normalize` (`upper`, `lower`, `int`, `decimal`). |
+| `regex` | RE2 pattern (08 §12, SF11) with a named group `value`; optional `normalize` (`upper`, `lower`, `int`, `decimal`). |
 | `enum` | Closed list with aliases. |
 | `number`, `quantity` | Locale-aware digits; quantity keeps the unit. |
 | `date_expression` | Built-in: `today`, `tomorrow`, `yesterday`, `this/next/last week|month|quarter|year`, `Q1`–`Q4` with optional year, and ISO dates. English only. Resolved against `ctx.received_at` in `ctx.timezone` to a date or a `{start, end}` range. |
@@ -1022,7 +1028,7 @@ class CapabilityInvoker:
    — from this step's bindings or handed down by the agent or workflow that is calling — and the capability
    being invoked is external (02 §20.8), turn taint on with the source `contained:<task id>`: a bounded value
    is not sent outside unseen, directly or by way of another step (02 §20.7).
-3. Validate the arguments against the input schema → `tool.input_invalid` on failure.
+3. Validate the arguments against the input schema → `tool.input_invalid` on failure. Every instance of a pack schema (here, the tool output, literal plan input and agent answers) is validated with `aep.common.schemas.PackSchemaValidator`, never the stock `jsonschema` validator: `pattern` and `patternProperties` run on RE2, so a pack cannot stall the loop.
 4. Build the policy input (subject or snapshot, actor chain, `acting_agent`, taint, origin, whether this is
    a compensation, the confirmation state and the approval if a record exists, `arguments_summary`) and
    evaluate `capability.invoke`. `resource.external_communication` is the capability's declaration or
@@ -1833,7 +1839,7 @@ lists `confirm.words.yes` and `confirm.words.no` live in the same file.
 |---|---|---|
 | Identity provider key set unreachable | JWKS fetch error | Cached keys are used until they expire; then `401`. Readiness reports it. |
 | A token carries no roles inside its organization's entry | `Principal.roles` is empty | The caller has no permissions; every capability is `404`. Closed — and the first thing to check after a change to the realm's mappers (04 §2.1) |
-| The lock list cannot be refreshed | Database error in `LockCheck` | The last known set of locks stays in force and the refresh is retried; a lock is never dropped because the list could not be read. A process with no last set — it has never loaded this tenant's locks — refuses the request with `503 policy.unavailable`. Durable steps read the lock directly and fail their task if they cannot |
+| The lock list cannot be refreshed | Database error in `LockCheck` | The last known set of locks stays in force and the refresh is retried; a lock is never dropped because the list could not be read. A process with no last set — it has never loaded this tenant's locks — or whose last set is older than ten times `AEP_SUBJECT_LOCK_CACHE_S` refuses the request with `503 auth.unavailable`. Durable steps read the lock directly and fail their task if they cannot |
 | The subject record cannot be written | Database or Valkey error in `SubjectRegistry.seen` | The request is served; the record is written on a later request. A mover's running work may keep an old role until it is |
 | A durable task starts for a locked subject, a suspended tenant or a closed window | `rebuild_context` | The task fails with `policy.denied` before any tool is called and the workflow fails. Steps that had already succeeded are reversed by their compensations, which these three refusals do not stop (§6.6); a step waiting on an unanswered write keeps `tool.outcome_unknown` (02 §10.2) |
 | A tenant is at its workflow ceiling | `TemporalEngine.start` | `429 rate_limit.exceeded` for that tenant; others unaffected |

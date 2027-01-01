@@ -1,0 +1,46 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: weather_provider.current
+  version: 1.0.0
+  owner: platform-samples
+  title: Weather provider
+  description: Returns the latest observation for a location.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: http://api:8000/weather/{location}
+    query:
+      units: '{units}'
+    headers:
+      Accept: application/json
+    responseMapping:
+      location: /location
+      temperature_c: /temperature_c
+      condition: /condition
+  inputSchema: schemas/weather-provider-input.json
+  outputSchema: schemas/weather-provider-output.json
+  permission: weather.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: public
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.weather
+    auth:
+      mode: none
+    egress:
+      allowedHosts:
+      - api
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

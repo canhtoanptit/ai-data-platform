@@ -41,6 +41,10 @@ at review, and evaluation evidence required for activation.
 
 ### Specification notes
 
+- **Activation of an in-process pack** also requires that its package is importable in the running image and
+  that the hash of its code matches the release (08 §10.1, which gives the order of a release). Not built by
+  WP-1.4, whose adapter only refuses a tool whose loaded id and version differ from the registry's.
+
 - **Bundle.** `tar.gz` of the pack directory with entries sorted by path, `mtime = 0`, `uid = gid = 0`, empty
   user and group names, mode `0644` (`0755` for directories), gzip header `mtime = 0`. Excluded: `tests/`,
   `scripts/`, `__pycache__/`, `.pytest_cache/`, dot-files. `content_hash` is the SHA-256 of the archive bytes. Two builds of

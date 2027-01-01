@@ -1,0 +1,51 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: weather.current.read
+  version: 1.0.0
+  owner: platform-samples
+  title: Current weather
+  description: Retrieve current weather for a supported location.
+  tags: [weather]
+spec:
+  domain: weather
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: weather_provider.current@1
+  inputSchema: schemas/weather-current-input.json
+  outputSchema: schemas/weather-current-output.json
+  inputDefaults:
+    units: metric
+    date: $ctx.today
+  authorization:
+    permission: weather.read
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+    boundedOutput: false
+    undoes: []
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: public
+    residency: any
+    maxInputClassification: restricted
+    redactInputFields: []
+    redactOutputFields: []
+  availability:
+    channels: ["*"]
+  limits:
+    timeoutSeconds: 10
+    retryPolicy: transient-only
+  response:
+    mode: template
+    template: templates/weather-current.md.j2
+  planning:
+    freeTextInputs: []

@@ -26,9 +26,12 @@ RUN uv sync --locked --no-dev --no-editable
 # --- stage 2: runtime --------------------------------------------------------
 FROM python:3.12-slim
 
+# PYTHONPATH: a pack's Python is found through the path, never installed (08 §2; the Python adapter imports
+# it by name). Compose mounts the packs read-only at /srv/domain_packs, hence no bytecode is written there.
 ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONDONTWRITEBYTECODE=1 \
-    PYTHONUNBUFFERED=1
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/srv/domain_packs
 
 COPY --from=builder /opt/venv /opt/venv
 # The migrations travel with the image that runs them: `aep-migrate` runs `alembic upgrade head` in /srv.
@@ -49,4 +52,4 @@ HEALTHCHECK --interval=10s --timeout=3s --start-period=5s --retries=5 \
 
 # Bind 0.0.0.0, not localhost: a container-local bind is unreachable from the
 # host even with a published port.
-CMD ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100"]
+CMD ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]

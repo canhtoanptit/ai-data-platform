@@ -7,8 +7,11 @@ goes through `admin_conn()`: a superuser connection to `aep_test` built from `AE
 variable the test suite reads and no process does (02 §19). Isolation tests themselves connect as the
 application roles, never as the owner or a superuser.
 
-Without the variable or the server, a database test skips and says why; in CI (`CI` set) it fails instead,
-because there the services are started and a skipped test fails the stage (07 §6.2).
+A database test never skips. A test that was asked for and could not run is a failure, on a laptop as in CI:
+a run in which every database test skipped looks green and proves nothing. Without the variable the helper
+uses the Compose stack's superuser (the same default `make aep-test-int` supplies), so a bare
+`pytest tests/integration/…` runs against the local stack; in CI (`CI` set) the variable must be set
+explicitly (07 §6.2). An unreachable server fails the test and says what to start.
 """
 
 import asyncio
@@ -39,7 +42,9 @@ UP = "run `make aep-up`, then `make aep-test-int`"
 # Rows the cleanup keeps; `reseed()` puts them back when a test changed one.
 SEED_TENANTS: tuple[str, ...] = (PLATFORM_TENANT, *(tenant for tenant, _ in DEV_TENANTS))
 SEED_SERVICE_CLIENT = SERVICE_CLIENT[0]
-_KEPT_TABLES = frozenset({"control.tenants", "control.role_bindings", "control.service_clients"})
+_KEPT_TABLES = frozenset(
+    {"control.tenants", "control.role_bindings", "control.service_clients", "control.registry_revision"}
+)
 
 
 class Server(NamedTuple):
@@ -50,18 +55,27 @@ class Server(NamedTuple):
 
 
 def unavailable(reason: str) -> NoReturn:
-    if os.environ.get("CI"):
-        pytest.fail(reason, pytrace=False)
-    pytest.skip(reason)
+    """Fail, never skip: a database test that cannot run has not passed."""
+    pytest.fail(reason, pytrace=False)
+
+
+def local_admin_url() -> str:
+    """The Compose stack's superuser, as `make aep-test-int` builds it (development values)."""
+    user = os.environ.get("POSTGRES_USER") or "platform"
+    password = os.environ.get("POSTGRES_PASSWORD") or "platform"
+    port = os.environ.get("POSTGRES_PORT") or "5432"
+    return f"postgresql://{user}:{password}@localhost:{port}/{TEST_DATABASE}"
 
 
 def admin_server() -> Server:
     raw = os.environ.get(ADMIN_URL_VAR, "").strip()
     if not raw:
-        unavailable(
-            f"{ADMIN_URL_VAR} is not set: the database tests need the Postgres superuser to clean up — "
-            "`make aep-test-int` sets it for the Compose stack"
-        )
+        if os.environ.get("CI"):
+            unavailable(
+                f"{ADMIN_URL_VAR} is not set: in CI the job names the Postgres service's superuser "
+                "explicitly (07 §6.2)"
+            )
+        raw = local_admin_url()
     url = urlsplit(raw)
     return Server(
         host=url.hostname or "localhost",
@@ -173,6 +187,8 @@ def clean() -> None:
             others = [table for table in tables if table not in _KEPT_TABLES]
             if others:
                 conn.execute(f"truncate {', '.join(others)}")
+            # One row, created by the migration: a test starts from revision 0, never from none.
+            conn.execute("update control.registry_revision set revision = 0, updated_at = now()")
             seed_tenants = [list(SEED_TENANTS)]
             # Children first: the foreign keys to control.tenants restrict (03 §3).
             conn.execute(

@@ -267,11 +267,13 @@ services:
       AEP_DB_MIGRATIONS_URL: postgresql+psycopg://aep_migrator:aep_migrator@postgres:5432/aep
       # `aep dev seed` runs in this service after the migration (dev and test only) and needs what the
       # API needs to install and enable the autoloaded packs: the control and ops connections, the
-      # pack directory and the list — the same values as on aep-api, with service names, not localhost.
+      # pack directory and the list — the same values as on aep-api, with service names, not localhost. The
+      # runtime connection too: activating a release reads the registry's revision on the request-path role.
+      AEP_DB_RUNTIME_URL: postgresql+asyncpg://aep_app:aep_app@postgres:5432/aep
       AEP_DB_CONTROL_URL: postgresql+asyncpg://aep_control:aep_control@postgres:5432/aep
       AEP_DB_OPS_URL: postgresql+asyncpg://aep_ops:aep_ops@postgres:5432/aep
       AEP_PACKS_DIR: /srv/domain_packs
-      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}
+      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}  # a name with no directory stops the seed
       # Enabling a pack that ships a policy file compares it with the running bundle (04 §4.2), so the
       # seed must be able to ask OPA. It waits up to 30 s for OPA to answer /health and to have loaded
       # the bundle that `make aep-up` built, before enabling anything.
@@ -286,7 +288,7 @@ services:
   aep-api:
     build: ./aep
     profiles: ["aep"]
-    command: ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100"]
+    command: ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
     environment:
       AEP_ENV: dev
       AEP_DB_RUNTIME_URL: postgresql+asyncpg://aep_app:aep_app@postgres:5432/aep
@@ -301,7 +303,7 @@ services:
       AEP_DURABLE_ENGINE: ${AEP_DURABLE_ENGINE:-none}
       AEP_TEMPORAL_ADDRESS: temporal:7233
       AEP_PACKS_DIR: /srv/domain_packs
-      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}
+      AEP_PACKS_AUTOLOAD: ${AEP_PACKS_AUTOLOAD:-sample_pack}  # a name with no directory stops the seed
       AEP_TXN_SIGNING_KEY_FILE: /run/aep/txn_signing_key.pem
       OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-lgtm:4318
       OTEL_SERVICE_NAME: aep-api
@@ -697,7 +699,7 @@ out in these documents for the host carries it — `AEP_ENV=dev uv run aep …` 
 | `aep-durable-up` | `AEP_DURABLE_ENGINE=temporal $(COMPOSE_AEP) --profile aep --profile durable up -d --wait` |
 | `aep-down` | Stops and removes the `aep` and `durable` services; keeps volumes and the base stack |
 | `aep-reset-identity` | Drops and recreates the `keycloak` database, restarts Keycloak (which imports `aep-realm.json` into the empty database), then runs `deploy/keycloak/bootstrap.py` |
-| `aep-dev` | Runs `uvicorn aep.api.main:app --reload --port 8100` with `AEP_ENV=dev` on the host, against the Compose dependencies |
+| `aep-dev` | Runs `uvicorn aep.api.main:app --reload --port 8100 --no-access-log` with `AEP_ENV=dev` on the host, against the Compose dependencies |
 | `console-dev` | Runs the console's server and the Vite development server on the host with reload, against the Compose dependencies (needs `aep-up`) |
 | `console-test` | The console's tests: `pytest` on `console/server`, Vitest on `console/web`, `lint-imports`, and the accessibility check with Playwright and `@axe-core/playwright` |
 | `console-types` | Generates `console/web/src/api/schema.d.ts` from the platform's OpenAPI document; never edited by hand |
@@ -747,6 +749,10 @@ Kubernetes, one cluster per environment, namespaces as in 01 §7.2.
 | Valkey | Managed or operator, primary + replica | — | Losing it degrades rate limiting and caches; nothing correctness-critical lives there |
 | Collector | DaemonSet or gateway Deployment | — | Tail sampling here |
 | Ingress | Gateway API implementation (Envoy Gateway) + WAF | — | TLS, request size limits, coarse rate limits, routes `/v1/*` |
+
+The load balancer, the ingress, the WAF and any proxy in front of the platform must not record query strings in
+their access logs — a token pasted into a URL by mistake would be stored there — just as the platform's own
+processes never do (uvicorn's access log is off; the API writes one access line with the path only, 05 §2.1).
 
 Network: default-deny NetworkPolicies; `aep-*` may reach only Postgres, Valkey, OPA (localhost), Keycloak,
 LiteLLM, Cube, Temporal, the collector and the egress proxy. Tools reach external hosts only through the
@@ -808,7 +814,7 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
 | Lint | `ruff`, `mypy --strict` on `aep/src`, `lint-imports`, `opa check --strict`, manifest validation of every pack | Yes |
 | Unit | `pytest -m unit` with coverage ≥ 85 % on `aep/src/aep` excluding `devtools` | Yes |
 | Policy | `opa test` | Yes |
-| Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers. The job sets `AEP_TEST_ADMIN_DB_URL` (02 §19), without which the isolation tests would be skipped — and a skipped test fails this stage | Yes |
+| Integration and security | `pytest -m "integration or security"` with Postgres, OPA and Valkey service containers. The job sets `AEP_TEST_ADMIN_DB_URL` (02 §19), without which the database tests fail: they never skip, here or on a laptop | Yes |
 | Evaluation (mock) | `aep eval run --all --mode mock --fail-on-gate` | Yes |
 | Build | Image build, SBOM, scan, sign | Yes on critical findings |
 | End-to-end | Compose stack, T01–T25, then `aep-isolation` | Yes on the main branch |
@@ -826,7 +832,9 @@ Nothing in the platform depends on AWS; each row is an adapter or a configuratio
   environment repository; database migrations run as a pre-sync job and are backward-compatible with the
   previous image (expand, then contract in a later release).
 - **Domain packs**: built by their own pipeline into a signed bundle, submitted to the registry API, and moved
-  through the lifecycle (08 §9). A pack release never requires a platform release.
+  through the lifecycle (08 §9). A release of a manifest-only pack never requires a platform release. A
+  release of a `trusted_in_process` pack whose Python changed does: its code is in the image, and the new
+  image is rolled out with surge before the release is activated (08 §10.1).
 - **Policies**: bundle built and signed in CI; a change to the platform's rules carries the output of
   `aep policies replay` over recent decisions and the security owner's approval of it (04 §4.8); OPA sidecars
   pull it and verify the signature — a deployment test proves an unsigned bundle is refused; the new revision
@@ -862,7 +870,7 @@ work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8, WP
 | Runbook | Trigger | First actions |
 |---|---|---|
 | Policy decision point down | `policy.unavailable` rate > 0; readiness failing | Requests are failing closed by design. Check the sidecar, the bundle download and its signature. Do **not** enable any bypass — none exists. |
-| Stop a misbehaving capability | Unexpected side effects, cost spike, abuse report | `POST /v1/admin/kill-switch`. Confirm the registry revision moved. Cancel in-flight workflows. Review audit events for the capability. |
+| Stop a misbehaving capability | Unexpected side effects, cost spike, abuse report | `POST /v1/admin/kill-switch`. Confirm the registry revision moved. Cancel in-flight workflows. Review audit events for the capability. If the cause is a whole pack release, suspend the release (`to: suspended`) and, to return to the previous one, reinstate it (`deprecated` → `active`, 08 §9, §10.1; roll the image back first for an in-process pack). |
 | Approval backlog | Pending approvals ageing, expiring unanswered, or notifications failing | Check that notifications are being delivered (`aep_notifications_total`, the tenant's `notifications` settings, `AEP_NOTIFY_ALLOWED_HOSTS`) and that the approver roles have enough members; run `aep approvals check --tenant <id>` — a route naming a role that cannot decide looks exactly like approvers who never answer; add an `escalation` to the capability; extend expiry per tenant setting. Expired approvals fail cleanly and can be re-requested. Never approve on someone's behalf. |
 | A write with an unknown outcome | `aep_tool_unknown_outcomes_open` above zero; a user reports "it may have happened" | Do **not** repeat the action and tell the requester not to. `GET /v1/admin/unknown-outcomes` gives the capability, the redacted arguments and the idempotency key. Look the action up in the system of record with its owner. Record what was found with `POST /v1/admin/tool-executions/{id}/resolution`. If it happened, complete or undo the workflow's remaining steps by hand, following the workflow manifest; if it did not, the requester may ask again. Then ask why the capability has neither an idempotency key nor a `reconcile` lookup. |
 | Model provider outage | `model.unavailable` rate rising | Same-policy fallbacks inside the profile engage automatically. Rules-only classification keeps simple reads working. Never remap a profile to a provider with a looser data policy under pressure. |

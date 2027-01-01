@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: EvaluationSuite
+metadata:
+  id: sample.routing
+  version: 1.0.0
+  owner: platform-samples
+  title: Routing
+  description: Capability selection for the sample pack.
+spec:
+  type: routing
+  dataset: evaluations/datasets/routing.jsonl
+  modes:
+    - mock
+  profiles:
+    - fast-classifier
+  requires: []
+  repeat: 1
+  gates:
+    - metric: capability_accuracy
+      op: ">="
+      threshold: 0.9
+      minCases: 10
+    - metric: planner_avoidance
+      op: ==
+      threshold: 1.0

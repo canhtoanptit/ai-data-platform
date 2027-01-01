@@ -251,9 +251,9 @@ security-critical, use the stronger one and have a second agent review.
 aep/
   pyproject.toml  uv.lock  Dockerfile  .importlinter  README.md  alembic.ini
   src/aep/                     # module map: 05 §1
+    schemas/{manifests,semantic}/   # package data: generated manifest schemas (committed) and the six fixed semantic ones
   migrations/versions/         # 0001 … 0014
   policies/platform/           # authz.rego, authz_test.rego
-  schemas/manifests/           # generated JSON Schemas, committed
   tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
 console/
   server/                      # package aep_console; its own pyproject.toml; imports nothing from aep
@@ -299,7 +299,14 @@ for this repository.
 ### 3.3 Code
 
 8. Python 3.12, fully type-annotated, `mypy --strict` clean. Pydantic v2 models at every boundary
-   (`extra="forbid"`). No untyped `dict` crossing a module boundary.
+   (`extra="forbid"`). No untyped `dict` crossing a module boundary. **A request body is never coerced**
+   (02 §5): every router is created with `route_class=StrictJsonRoute` and every body model derives from
+   `aep.api.body.StrictBody` — or, where a field's JSON form is a string and its Python type is not (a
+   timestamp, a decimal, an enumeration), stays an ordinary model whose every `bool`, `int` and `float` field
+   is declared strict (`StrictBool`, `StrictInt`, `StrictFloat`). Free text a person writes is trimmed before
+   its length is checked (`TrimmedReason`, `TrimmedComment` in `aep.common.types`). Two tests walk the routes
+   and fail for a router or a body model that does otherwise (`tests/unit/test_request_bodies.py`); do not
+   exempt a route from them.
 9. Asynchronous throughout (ADR-015). No blocking call on the event loop. No bare `asyncio.create_task`.
 10. Respect the layering in 05 §1; `lint-imports` must pass. Never import a domain pack from `aep`. Never import
     anything but `aep.sdk` from a domain pack.
@@ -356,13 +363,16 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `TokenFactory` | `aep/tests/support/tokens.py` | WP-1.1 | Mints RS256 tokens shaped like Keycloak's — roles and groups inside the organization's entry, nothing at the top (04 §2.2); presets `alice`, `bob`, `carol`, `erin`, `frank`, `dave`, `grace`, `heidi`, `olga` matching 04 §2.4 (`heidi` takes `org=`); `mint_service(client_id)` for a machine caller |
 | `as_admin`, `held`, `confirm` | `aep/tests/support/admin.py` | WP-1.5 | A token with a fresh sign-in for administrative writes; the change id of a held change; its confirmation by a second user — so a test that forgets the second person fails instead of passing |
 | `PermissionCatalogue`, `WorkflowCanceller`, `IsolationCheck` | `aep/src/aep/common/ports.py` | WP-1.3, WP-1.5, WP-7.8 | What `policies` needs to know about packs without importing `registry`; what `auth` needs to stop a locked subject's work; what provisioning needs from the isolation check without `runtime` importing `evaluation`. The canceller's placeholder cancels nothing until WP-5.2 — correctly: before then no durable work exists |
-| `enable_pack` | `aep/tests/support/registry.py` | WP-1.3 | Enables a pack through the installer with every default active — below the interface's two-person rule — for tests that are not about administration |
+| `enable_pack` | `aep/tests/support/registry.py`, fixture in `aep/tests/conftest.py` | WP-1.3 | `await enable_pack(tenant_id, pack_id)`: enables a pack through the installer with every default active — below the interface's two-person rule — for tests that are not about administration |
 | Scratch database and scratch roles | `aep/tests/security/test_isolation_checks.py` | WP-7.8 | A second, freshly migrated database and roles with the grants of the request path, that a test may break on purpose; created through `AEP_TEST_ADMIN_DB_URL`. No test alters `aep_app` or the shared test database's policies |
 | Canary tenants | `aep/src/aep/evaluation/isolation.py` (`ensure_canaries`) | WP-7.8 | `aep-canary-a` and `aep-canary-b`, with one row of each kind, for every test that asks whether one tenant can reach another |
 | `make_ctx(user="alice", origin="invoke")` | `aep/tests/support/context.py` | WP-1.1 | A `RequestContext` without HTTP. Its origin defaults to `invoke`; pass `origin="text"` to exercise the requester's confirmation |
 | `client` fixture | `aep/tests/conftest.py` | WP-1.1 | `httpx.AsyncClient` on the ASGI app with a test container |
 | `pack_builder` | `aep/tests/support/packs.py` | WP-1.2 | Builds a valid minimal pack in a temp directory and lets a test mutate it |
-| `registry_with(pack…)` | `aep/tests/support/registry.py` | WP-1.3 | An installed, active registry snapshot |
+| `registry_with(pack…, enabled=, switched_off=, trust_tier=)` | `aep/tests/support/registry.py` | WP-1.3 (`trust_tier`: WP-1.4) | An active registry snapshot of fixture packs, in memory — no database, no HTTP; also `install_packs` (the real installer and lifecycle, from a temporary packs directory), `bump_versions` (a second release of a pack needs new item versions) and `copy_packs` |
+| `valid_python` pack | `aep/tests/fixtures/packs/valid_python/` | WP-1.4 | A clean pack with one Python tool, the base of the mutation cases for rules C1–C3 and SF13 (`aep/tests/unit/rules_cases_python.py`). Its Python is read by the validator, never imported by a rule test |
+| `temp_pack`, `TempPack.view(…)` | `aep/tests/support/pytools.py` (the fixture is imported in `aep/tests/conftest.py`) | WP-1.4 | A Python package in a temporary packs directory under a name of its own, removed from `sys.modules` afterwards, and the registry's `ToolView` of one of its tools — for the adapter's tests |
+| `FakeToolContext`, `assert_tool_contract`, `load_manifest` | `aep/src/aep/sdk/testing.py` | WP-1.4 | What a pack's own tests use (08 §11.2). Also the context every platform test of a tool uses until the gateway builds a real one |
 | `FakeModelGateway` | `aep/src/aep/models/fake.py` | WP-2.2 | Scripted model responses |
 | `FakeEntityResolver` | `aep/tests/support/entities.py` | WP-2.4 | An `EntityResolver` scripted per (entity type, mention) — routing tests need no backing system |
 | `StaticPolicyDecisionPoint` | `aep/src/aep/policies/static.py` | WP-3.1 | Role-based decisions in Python for unit tests; refused outside `AEP_ENV=test` |

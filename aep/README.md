@@ -14,7 +14,7 @@ the root project and does not import `api/`.
 cd aep
 uv sync                                          # Python 3.12, from .python-version
 uv run aep version
-AEP_ENV=dev uv run uvicorn aep.api.main:app --port 8100 --reload
+AEP_ENV=dev uv run uvicorn aep.api.main:app --port 8100 --reload --no-access-log
 curl localhost:8100/v1/health/live               # {"status":"ok"}
 ```
 

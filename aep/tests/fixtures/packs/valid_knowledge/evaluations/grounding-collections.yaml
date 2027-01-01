@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: EvaluationSuite
+metadata:
+  id: kb.collections_grounding
+  version: 1.0.0
+  owner: platform-samples
+  title: Collections grounding
+  description: Collections grounding for kb.collections.search.
+spec:
+  type: grounding
+  dataset: evaluations/datasets/grounding-collections.jsonl
+  modes:
+  - mock
+  profiles:
+  - fast-classifier
+  repeat: 1
+  gates:
+  - metric: citation_validity
+    op: ==
+    threshold: 1.0
+  - metric: faithfulness
+    op: '>='
+    threshold: 0.9
+    minCases: 12
+  target:
+    capability: kb.collections.search

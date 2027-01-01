@@ -1,0 +1,87 @@
+{
+  "alice": {
+    "aud": [
+      "string"
+    ],
+    "auth_time": "integer",
+    "azp": "string",
+    "email": "string",
+    "email_verified": "boolean",
+    "exp": "integer",
+    "family_name": "string",
+    "given_name": "string",
+    "iat": "integer",
+    "iss": "string",
+    "jti": "string",
+    "name": "string",
+    "organization": {
+      "acme": {
+        "groups": [
+          "string"
+        ],
+        "id": "string",
+        "realm_access": {
+          "roles": [
+            "string"
+          ]
+        }
+      }
+    },
+    "preferred_username": "string",
+    "scope": "string",
+    "sid": "string",
+    "sub": "string",
+    "typ": "string"
+  },
+  "heidi": {
+    "aud": [
+      "string"
+    ],
+    "auth_time": "integer",
+    "azp": "string",
+    "email": "string",
+    "email_verified": "boolean",
+    "exp": "integer",
+    "family_name": "string",
+    "given_name": "string",
+    "iat": "integer",
+    "iss": "string",
+    "jti": "string",
+    "name": "string",
+    "organization": {
+      "globex": {
+        "groups": [
+          "string"
+        ],
+        "id": "string",
+        "realm_access": {
+          "roles": [
+            "string"
+          ]
+        }
+      }
+    },
+    "preferred_username": "string",
+    "scope": "string",
+    "sid": "string",
+    "sub": "string",
+    "typ": "string"
+  },
+  "service": {
+    "aud": "string",
+    "azp": "string",
+    "clientAddress": "string",
+    "clientHost": "string",
+    "client_id": "string",
+    "exp": "integer",
+    "iat": "integer",
+    "iss": "string",
+    "jti": "string",
+    "roles": [
+      "string"
+    ],
+    "scope": "string",
+    "sub": "string",
+    "typ": "string"
+  }
+}

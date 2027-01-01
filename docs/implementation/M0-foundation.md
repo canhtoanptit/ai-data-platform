@@ -85,7 +85,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 cd aep && uv sync && uv run ruff check . && uv run ruff format --check . \
   && uv run mypy --strict src && uv run lint-imports && uv run pytest -m unit --cov=aep --cov-fail-under=85
 docker build -t aep:dev aep
-docker run -d --name aep-check -e AEP_ENV=dev -p 8100:8100 aep:dev uvicorn aep.api.main:app --host 0.0.0.0 --port 8100
+docker run -d --name aep-check -e AEP_ENV=dev -p 8100:8100 aep:dev uvicorn aep.api.main:app --host 0.0.0.0 --port 8100 --no-access-log
 for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS localhost:8100/v1/health/live && break; sleep 1; done   # {"status":"ok"}
 docker rm -f aep-check
 ```
@@ -389,8 +389,11 @@ cd aep && AEP_ENV=dev uv run aep audit verify --tenant acme  # "chain ok: 0 even
 curl -fsS localhost:8100/v1/health/ready         # the runtime database in the dependency report
 ```
 
-A bare `pytest -m integration` without `AEP_TEST_ADMIN_DB_URL` skips the database tests locally (and fails
-them in CI, where `CI` is set); `make aep-test-int` supplies the variable.
+A database test never skips: one that was asked for and could not run is a failure, because a run in which
+every database test skipped looks green and proves nothing. Without `AEP_TEST_ADMIN_DB_URL` the test helper
+uses the Compose stack's superuser — the default `make aep-test-int` supplies — so a bare
+`pytest tests/integration/…` runs against the local stack; in CI (`CI` set) the variable must be set, and an
+unreachable server fails the test with the command that starts it.
 
 ### As built
 

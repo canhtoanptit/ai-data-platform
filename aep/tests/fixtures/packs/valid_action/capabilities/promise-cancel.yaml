@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.promise.cancel
+  version: 1.0.0
+  owner: platform-samples
+  title: Cancel a promise
+  description: Cancel a promise.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_api.promise_cancel@1
+  inputSchema: schemas/promise-cancel-input.json
+  outputSchema: schemas/promise-cancel-output.json
+  authorization:
+    permission: collections.promises.write
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: true
+    idempotent: true
+    undoes:
+    - collections.promise.create
+  approval:
+    mode: policy
+    summaryTemplate: templates/promise-cancel-summary.md.j2
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

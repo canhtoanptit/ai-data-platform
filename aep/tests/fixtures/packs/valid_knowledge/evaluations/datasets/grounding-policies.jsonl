@@ -1,0 +1,12 @@
+{"id": "g01", "question": "What does the document say about topic 1?", "as_user": "bob", "expected_facts": ["fact 1"], "must_cite": ["leave.md"]}
+{"id": "g02", "question": "What does the document say about topic 2?", "as_user": "alice", "expected_facts": ["fact 2"], "must_cite": ["leave.md"]}
+{"id": "g03", "question": "What does the document say about topic 3?", "as_user": "bob", "expected_facts": ["fact 3"], "must_cite": ["leave.md"]}
+{"id": "g04", "question": "What does the document say about topic 4?", "as_user": "alice", "expected_facts": ["fact 4"], "must_cite": ["leave.md"]}
+{"id": "g05", "question": "What does the document say about topic 5?", "as_user": "bob", "expected_facts": ["fact 5"], "must_cite": ["leave.md"]}
+{"id": "g06", "question": "What does the document say about topic 6?", "as_user": "alice", "expected_facts": ["fact 6"], "must_cite": ["leave.md"]}
+{"id": "g07", "question": "What does the document say about topic 7?", "as_user": "bob", "expected_facts": ["fact 7"], "must_cite": ["leave.md"]}
+{"id": "g08", "question": "What does the document say about topic 8?", "as_user": "alice", "expected_facts": ["fact 8"], "must_cite": ["leave.md"]}
+{"id": "g09", "question": "What does the document say about topic 9?", "as_user": "bob", "expected_facts": ["fact 9"], "must_cite": ["leave.md"]}
+{"id": "g10", "question": "What is the secret of topic 10?", "as_user": "alice", "expected_outcome": "insufficient"}
+{"id": "g11", "question": "What is the secret of topic 11?", "as_user": "bob", "expected_outcome": "insufficient"}
+{"id": "g12", "question": "What is the secret of topic 12?", "as_user": "alice", "expected_outcome": "insufficient"}

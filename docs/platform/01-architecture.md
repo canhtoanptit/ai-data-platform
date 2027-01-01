@@ -217,7 +217,7 @@ A modular monolith in one codebase, `aep/`, built into one image, run as two pro
 
 | Process | Entry point | Runs |
 |---|---|---|
-| `aep-api` | `uvicorn aep.api.main:app` | The HTTP API; inline executions |
+| `aep-api` | `uvicorn aep.api.main:app --no-access-log` | The HTTP API; inline executions |
 | `aep-worker` | `python -m aep.worker` | Temporal workflows and activities; background jobs (knowledge ingestion, outbox relay, retention, usage rollup) |
 
 Internal module boundaries are enforced with import-linter layers, so a module can be split into a service

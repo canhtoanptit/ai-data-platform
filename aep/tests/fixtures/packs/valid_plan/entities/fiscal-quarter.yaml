@@ -1,0 +1,16 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: sales.fiscal_quarter
+  version: 1.0.0
+  owner: platform-samples
+  title: Fiscal quarter
+  description: A quarter such as Q2.
+spec:
+  extractor: regex
+  pattern: \bq(?P<value>[1-4])\b
+  normalize: upper
+  mentionPatterns:
+  - \b(?P<value>q[1-4])\b
+  label:
+    en: quarter

@@ -24,9 +24,11 @@ REQUIRED_EXTENSIONS = ("vector", "pg_trgm")
 # 16.5 fixed a row-security defect in plans reused across roles; the policies here differ by role (03 §2.1).
 MIN_SERVER_VERSION_NUM = 160005
 
-# The tenant tables of this revision that get the policies of 03 §2.1. control.tenants carries its own
-# policies inside TENANCY, control.service_clients has none (RLS_EXEMPT), and audit.audit_events has its
-# own variant, AUDIT_POLICIES.
+# The tenant tables of this revision that get the policies of 03 §2.1. control.tenants and
+# control.service_clients carry their own inside TENANCY — every row readable by the control plane (and, for
+# service clients, by the request path, which looks a machine up before it knows the tenant), a row written
+# only in the session of the tenant it belongs to — and audit.audit_events has its own variant,
+# AUDIT_POLICIES.
 RLS_TABLES = ("control.role_bindings", "control.subject_locks", "control.admin_changes", "runtime.subjects")
 
 # 03 §3
@@ -81,9 +83,17 @@ alter table control.tenants force  row level security;
 create policy tenant_self on control.tenants
     for select to aep_app
     using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
--- The control-plane role administers all tenants.
-create policy tenant_admin on control.tenants
-    for all to aep_control using (true) with check (true);
+-- The control-plane role reads the list of tenants, and writes only the row of the
+-- tenant its session names: creating a tenant is done in that tenant's own session.
+create policy tenant_control_read on control.tenants
+    for select to aep_control using (true);
+create policy tenant_control_insert on control.tenants
+    for insert to aep_control
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy tenant_control_update on control.tenants
+    for update to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''))
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 -- The purge role reads the one row of its own session, to learn whether it may delete (§2.1).
 create policy tenant_purge_read on control.tenants
     for select to aep_purge
@@ -112,7 +122,8 @@ create index role_bindings_lookup on control.role_bindings (tenant_id, principal
 
 -- Machine callers. A service token is accepted only for a client registered here,
 -- and only for the one tenant it is registered to (04 §3.8). Looked up before a
--- tenant is known, so the table is global: no row policy, SELECT only for aep_app.
+-- tenant is known, so every row is readable; written only in the session of the
+-- tenant it belongs to, so a client never moves to another tenant.
 create table control.service_clients (
     client_id   text primary key check (client_id ~ '^[a-z0-9][a-z0-9_-]{1,62}$'),
     tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
@@ -123,6 +134,20 @@ create table control.service_clients (
     created_at  timestamptz not null default now()
 );
 create index service_clients_tenant on control.service_clients (tenant_id);
+alter table control.service_clients enable row level security;
+alter table control.service_clients force  row level security;
+create policy service_client_lookup on control.service_clients
+    for select to aep_app, aep_control using (true);
+create policy service_client_write on control.service_clients
+    for insert to aep_control
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy service_client_update on control.service_clients
+    for update to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''))
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy service_client_delete on control.service_clients
+    for delete to aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 
 -- An account stopped inside the platform. Checked on every request and before
 -- every durable task; needs nothing from the identity provider (04 §3.7).
@@ -149,7 +174,7 @@ create table control.admin_changes (
     change_id    text primary key,                       -- chg_<ulid>
     tenant_id    text not null references control.tenants (tenant_id) on delete restrict,
     kind         text not null check (kind in ('role_bindings', 'settings', 'pack_enable', 'tenant_purge')),
-    change       jsonb not null,                         -- the change as requested
+    change       jsonb not null,                         -- the change as requested; masked when closed (02 §21.3)
     summary      jsonb not null,                         -- what a confirmer is shown, computed by the platform
     payload_hash text not null,
     base_version int  not null,

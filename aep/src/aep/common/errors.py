@@ -118,6 +118,14 @@ _SPECS: tuple[ErrorSpec, ...] = (
         "This operation needs a more recent sign-in.",
     ),
     _spec(
+        "auth.unavailable",
+        503,
+        "unavailable",
+        True,
+        "Identity cannot be verified",
+        "The platform cannot verify identity right now.",
+    ),
+    _spec(
         "policy.denied",
         403,
         "policy",

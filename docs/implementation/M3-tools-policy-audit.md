@@ -250,6 +250,7 @@ egress control, rate limiting, idempotency and redaction.
 | `aep/src/aep/common/tools.py` | `ToolCall`, `ToolResult` (02 §11.3–§11.4). In `common`, because the `ApprovalVerifier` port in `aep.common.ports` names `ToolCall` and `common` may import nothing above it; `aep/src/aep/tools/models.py` re-exports both |
 | `aep/src/aep/tools/idempotency.py` | `derive_idempotency_key` (02 §11.5) |
 | `aep/src/aep/tools/gateway.py` | `ToolGateway.execute(call, ctx)` |
+| `aep/src/aep/tools/gateway.py` (input and output validation) | Arguments (step 2) and output (step 11) are validated with `aep.common.schemas.PackSchemaValidator`, never the stock `jsonschema` validator: a pack schema's `pattern` runs on RE2, so no pack can stall the gateway |
 | `aep/src/aep/tools/context.py` | `PlatformToolContext` — the concrete `ToolContext` |
 | `aep/src/aep/tools/adapters/base.py` | `ToolAdapter` protocol: `async def run(tool, arguments, tool_ctx) -> dict[str, JsonValue]` |
 | `aep/src/aep/tools/adapters/python.py` | Add `run` to the adapter from WP-1.4 |
@@ -403,6 +404,7 @@ segment); `test_host_cannot_come_from_argument`; `test_response_mapping`; one ca
 | `test_replay_finishing_after_late_answer_returns_winners_output` | The unknown row's late answer is completed first (`succeeded`); the replay then finishes → its row is `timeout` with `resolution = 'replayed'`, the result is `deduplicated` with the winner's output, exactly one `succeeded` row, no unique-violation reaches the caller |
 | `test_definite_answer_settles_earlier_unknown_rows` | After `test_write_timeout…`, a second call with the same key succeeds → the first row is `timeout` with `resolution = replayed`; exactly one `succeeded` row |
 | `test_malformed_output` | `tool.output_invalid`; row `failed`; `LEAK-MARKER-7` appears in no row, log line or audit detail (T11, S20) |
+| `test_schema_pattern_cannot_stall_the_gateway` | A tool whose input schema has `^(a+)+$` and a call with 5,000 `a` and a `b` returns `tool.input_invalid` in under a second; the same for an output schema |
 | `test_unknown_exception_is_upstream_error_without_message` | |
 | `test_rate_limited` · `test_rate_limiter_fails_open` | |
 | `test_tool_call_budget` | 21st call in one scope → `budget.exhausted` |

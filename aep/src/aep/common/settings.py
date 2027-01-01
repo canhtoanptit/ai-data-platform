@@ -11,11 +11,20 @@ from urllib.parse import urlsplit
 from pydantic import AliasChoices, Field, ValidationError, field_validator, model_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
+from aep.common.hosts import is_internal, is_too_broad
+
 _NON_PRODUCTION_ENVS = ("dev", "test")
 
 # Passwords of the local compose stack. A deployment that still carries one has not been configured.
 _DEV_DB_PASSWORDS = frozenset({"aep_app", "aep_control", "aep_ops", "aep_migrator", "aep_purge"})
 _DEV_GATEWAY_KEY = "sk-aep-dev-master"
+# The signature algorithms a token may be verified with. Asymmetric only: with a symmetric algorithm allowed,
+# the identity provider's *public* key could be used as an HMAC secret by anyone who has read it (04 §3.1).
+ASYMMETRIC_ALGORITHMS = frozenset(
+    {"RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"}
+)
+# 02 §3.4: the order of `content_capture`, least content first.
+CONTENT_CAPTURE_ORDER: tuple[str, ...] = ("metadata_only", "reference", "full")
 _DEV_MODEL_KEY_SECRET = "dev-only-model-key-secret"
 
 
@@ -127,7 +136,7 @@ class Settings(BaseSettings):
     semantic_values_ttl_seconds: int = 600
 
     packs_dir: str = "../domain_packs"
-    packs_autoload: CommaList = ["sample_pack"]
+    packs_autoload: CommaList = []  # `sample_pack` when AEP_ENV=dev, else empty; see `_fill_env_defaults`
     registry_auto_approve: bool = True  # `true` in dev/test, else `false`; see `_fill_env_defaults`
 
     txn_issuer: str = "aep-tts"
@@ -173,6 +182,8 @@ class Settings(BaseSettings):
         if relaxed:
             filled.setdefault("operator_tenant", "acme")
             filled.setdefault("db_purge_url", "postgresql+asyncpg://aep_purge:aep_purge@localhost:5432/aep")
+        # The development stack gets the sample pack; test, staging and production get none unless told.
+        filled.setdefault("packs_autoload", "sample_pack" if str(filled.get("env")) == "dev" else "")
         filled.setdefault("registry_auto_approve", relaxed)
         filled.setdefault("eval_gate_mode", "mock" if relaxed else "live")
         return filled
@@ -241,10 +252,13 @@ class Settings(BaseSettings):
             raise ValueError(f"AEP_MODEL_KEY_SECRET is the development secret; refused when AEP_ENV={env}")
         if self.content_capture == "full":
             raise ValueError(f"AEP_CONTENT_CAPTURE=full is refused when AEP_ENV={env}")
-        for host in self.internal_hosts:
-            # `*.com` would make every host of a public suffix "inside the enterprise".
-            if host == "*" or (host.startswith("*.") and host[2:].count(".") < 1):
-                raise ValueError(f"AEP_INTERNAL_HOSTS entry {host!r} is too broad")
+        for name, hosts in (
+            ("AEP_FIRST_PARTY_HOSTS", self.first_party_hosts),
+            ("AEP_INTERNAL_HOSTS", self.internal_hosts),
+        ):
+            for host in hosts:
+                if is_too_broad(host):
+                    raise ValueError(f"{name} entry {host!r} is too broad")
         if not self.admin_two_person:
             raise ValueError(f"AEP_ADMIN_TWO_PERSON=false is refused when AEP_ENV={env}")
         if not self.auth_allowed_clients:
@@ -259,20 +273,28 @@ class Settings(BaseSettings):
             raise ValueError(f"AEP_TENANT_PURGE_GRACE_DAYS below 7 is refused when AEP_ENV={env}")
 
     def _refuse_everywhere(self) -> None:
+        if not self.auth_algorithms or not set(self.auth_algorithms) <= ASYMMETRIC_ALGORITHMS:
+            raise ValueError(
+                "AEP_AUTH_ALGORITHMS must list asymmetric signature algorithms only "
+                f"({', '.join(sorted(ASYMMETRIC_ALGORITHMS))})"
+            )
         if self.guard_detector_url:
             host = urlsplit(self.guard_detector_url).hostname or ""
-            if not (self._is_first_party(host) or self._is_internal(host)):
+            if not is_internal(host, self):
                 # Text sent to a detector is the tenant's content; it does not leave the boundary.
                 raise ValueError("AEP_GUARD_DETECTOR_URL must name a first-party or internal host")
 
-    def _is_first_party(self, host: str) -> bool:
-        return host in self.first_party_hosts
 
-    def _is_internal(self, host: str) -> bool:
-        return any(
-            host == pattern or (pattern.startswith("*.") and host.endswith(pattern[1:]))
-            for pattern in self.internal_hosts
-        )
+def effective_content_capture(platform: str, tenant: str) -> str:
+    """The lower of the platform ceiling `AEP_CONTENT_CAPTURE` and a tenant's `content_capture` (02 §3.4).
+
+    The one place the two are compared: WP-1.5's tightening check and WP-7.1's capture level both call it. An
+    unknown value is a `ValueError`, never mapped to a level.
+    """
+    for value in (platform, tenant):
+        if value not in CONTENT_CAPTURE_ORDER:
+            raise ValueError(f"{value!r} is not a content capture level ({', '.join(CONTENT_CAPTURE_ORDER)})")
+    return min(platform, tenant, key=CONTENT_CAPTURE_ORDER.index)
 
 
 class SettingsError(ValueError):

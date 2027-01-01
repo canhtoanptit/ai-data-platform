@@ -1,3 +1,4 @@
+import functools
 import re
 from collections.abc import Callable
 from pathlib import Path
@@ -23,7 +24,6 @@ def _prod(**override: Any) -> Settings:
         "db_migrations_url": "postgresql+psycopg://migrator:s3cret-d@db.internal:5432/aep",
         "model_gateway_key": "sk-live-1",
         "model_key_secret": "a-real-secret",
-        "packs_autoload": "",
         "operator_tenant": "operations",
         "cell_region": "eu",
         "auth_allowed_clients": "aep-portal,aep-console",
@@ -44,7 +44,7 @@ def test_defaults_load_with_only_the_environment_named(settings: Settings) -> No
         "region": "/regions",
     }
     assert settings.reconcile_delays_s == [5, 30, 120]
-    assert settings.packs_autoload == ["sample_pack"]
+    assert settings.packs_autoload == []  # `test` autoloads nothing
     assert settings.registry_auto_approve is True
     assert settings.operator_tenant == "acme"
     assert settings.eval_gate_mode == "mock"
@@ -132,11 +132,61 @@ def test_prod_refuses(settings: Settings, override: dict[str, Any], variable: st
         _prod(**override).validate_for_env()
 
 
+@pytest.mark.parametrize("env", ["staging", "prod"])
+def test_prod_refuses_two_person_off(settings: Settings, env: str) -> None:
+    """Without a second person a sensitive grant is one person's act; only development may (02 §21.3)."""
+    with pytest.raises(ValueError, match="AEP_ADMIN_TWO_PERSON=false is refused when AEP_ENV=" + env):
+        _prod(env=env, admin_two_person=False).validate_for_env()
+    _prod(env=env).validate_for_env()  # on, the default
+    for development in ("dev", "test"):
+        Settings(env=development, admin_two_person=False).validate_for_env()
+
+
 def test_prod_refuses_unset_operator_tenant(settings: Settings) -> None:
     values = _prod().model_dump()
     values["operator_tenant"] = None
     with pytest.raises(ValueError, match="AEP_OPERATOR_TENANT"):
         Settings(**values).validate_for_env()
+
+
+def test_prod_refuses_empty_allowed_clients(settings: Settings) -> None:
+    for empty in ("", " , "):
+        with pytest.raises(ValueError, match="AEP_AUTH_ALLOWED_CLIENTS"):
+            _prod(auth_allowed_clients=empty).validate_for_env()
+
+
+def test_prod_refuses_dev_cli_client(settings: Settings) -> None:
+    # The development client signs in with a redirect where nothing listens; it exists in the dev realm only.
+    with pytest.raises(ValueError, match="AEP_AUTH_ALLOWED_CLIENTS"):
+        _prod(auth_allowed_clients="aep-portal,aep-dev-cli").validate_for_env()
+    with pytest.raises(ValueError, match="AEP_AUTH_ALLOWED_CLIENTS"):
+        _prod(auth_allowed_clients="aep-dev-cli").validate_for_env()
+    Settings(env="dev", auth_allowed_clients="aep-portal,aep-dev-cli").validate_for_env()
+
+
+def test_dev_defaults_operator_tenant_to_acme(settings: Settings) -> None:
+    for env in ("dev", "test"):
+        assert Settings(env=env).operator_tenant == "acme"
+        assert Settings(env=env, operator_tenant="operations").operator_tenant == "operations"
+    assert Settings(env="staging").operator_tenant is None
+
+
+def test_prod_refuses_cell_region_any(settings: Settings) -> None:
+    with pytest.raises(ValueError, match="AEP_CELL_REGION"):
+        _prod(cell_region="any").validate_for_env()
+    with pytest.raises(ValueError, match="AEP_CELL_REGION"):
+        _prod(cell_region="any", env="staging").validate_for_env()
+    _prod(cell_region="eu").validate_for_env()
+
+
+def test_refuses_an_algorithm_list_that_is_not_asymmetric_everywhere(settings: Settings) -> None:
+    # With HS256 allowed, the identity provider's public key would work as an HMAC secret (04 §3.1 check 1).
+    for env in ("dev", "test", "prod"):
+        build: Callable[..., Settings] = _prod if env == "prod" else functools.partial(Settings, env=env)
+        for algorithms in ("RS256,HS256", "none", "HS512", " "):
+            with pytest.raises(ValueError, match="AEP_AUTH_ALGORITHMS"):
+                build(auth_algorithms=algorithms).validate_for_env()
+        build(auth_algorithms="RS256,PS256,ES256").validate_for_env()
 
 
 def test_prod_refuses_static_policy(settings: Settings) -> None:
@@ -225,7 +275,8 @@ def test_dev_allows_what_prod_refuses(settings: Settings) -> None:
 
 def test_staging_is_not_a_development_environment(settings: Settings) -> None:
     with pytest.raises(ValueError, match="AEP_PACKS_AUTOLOAD"):
-        Settings(env="staging").validate_for_env()
+        # Staging has no autoload by default, so the test names one: staging refuses what dev allows.
+        Settings(env="staging", packs_autoload="sample_pack").validate_for_env()
 
 
 def test_detector_host_must_be_first_party_or_internal_everywhere(settings: Settings) -> None:
@@ -273,3 +324,37 @@ def test_every_documented_variable_has_a_field() -> None:
 
     assert documented - fields - set(_NOT_SETTINGS_FIELDS) == set(), "documented, but no field"
     assert fields - documented == set(), "a field with no row in the table"
+
+
+@pytest.mark.parametrize("pattern", ["*", "*.com"])
+def test_prod_refuses_broad_first_party_pattern(pattern: str) -> None:
+    with pytest.raises(ValueError, match="AEP_FIRST_PARTY_HOSTS"):
+        _prod(first_party_hosts=pattern).validate_for_env()
+    Settings(first_party_hosts=pattern).validate_for_env()  # dev and test keep their latitude
+
+
+def test_a_first_party_pattern_counts_for_the_detector_host() -> None:
+    _prod(
+        first_party_hosts="*.svc.corp.example", guard_detector_url="http://det.svc.corp.example/x"
+    ).validate_for_env()
+    with pytest.raises(ValueError, match="AEP_GUARD_DETECTOR_URL"):
+        _prod(
+            first_party_hosts="*.svc.corp.example", guard_detector_url="http://det.other.example/x"
+        ).validate_for_env()
+
+
+def test_autoload_default_follows_the_environment(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Only the development stack installs the sample pack by default; a deployment that never mentions
+    the variable starts with none, so production is not refused for a default it did not choose (02 §19)."""
+    assert Settings(env="dev").packs_autoload == ["sample_pack"]
+    for env in ("test", "staging", "prod"):
+        assert Settings(env=env).packs_autoload == []
+    assert Settings(env="dev", packs_autoload="").packs_autoload == []  # a value given always wins
+    monkeypatch.setenv("AEP_ENV", "dev")
+    monkeypatch.setenv("AEP_PACKS_AUTOLOAD", "")
+    assert Settings().packs_autoload == []
+    monkeypatch.delenv("AEP_PACKS_AUTOLOAD")
+    assert Settings().packs_autoload == ["sample_pack"]
+    _prod().validate_for_env()  # never names the variable, and is not refused

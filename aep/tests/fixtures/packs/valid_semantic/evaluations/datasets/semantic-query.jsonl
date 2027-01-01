@@ -1,0 +1,30 @@
+{"id": "q01", "question": "Show metric view number 1 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 1"}
+{"id": "q02", "question": "Show metric view number 2 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 2"}
+{"id": "q03", "question": "Show metric view number 3 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 3"}
+{"id": "q04", "question": "Show metric view number 4 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 4"}
+{"id": "q05", "question": "Show metric view number 5 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 5"}
+{"id": "q06", "question": "Show metric view number 6 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 6"}
+{"id": "q07", "question": "Show metric view number 7 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 7"}
+{"id": "q08", "question": "Show metric view number 8 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 8"}
+{"id": "q09", "question": "Show metric view number 9 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 9"}
+{"id": "q10", "question": "Show metric view number 10 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 10"}
+{"id": "q11", "question": "Show metric view number 11 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 11"}
+{"id": "q12", "question": "Show metric view number 12 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 12"}
+{"id": "q13", "question": "Show metric view number 13 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 13"}
+{"id": "q14", "question": "Show metric view number 14 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 14"}
+{"id": "q15", "question": "Show metric view number 15 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 15"}
+{"id": "q16", "question": "Show metric view number 16 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 16"}
+{"id": "q17", "question": "Show metric view number 17 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 17"}
+{"id": "q18", "question": "Show metric view number 18 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 18"}
+{"id": "q19", "question": "Show metric view number 19 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 19"}
+{"id": "q20", "question": "Show metric view number 20 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 20"}
+{"id": "q21", "question": "Show metric view number 21 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 21"}
+{"id": "q22", "question": "Show metric view number 22 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 22"}
+{"id": "q23", "question": "Show metric view number 23 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 23"}
+{"id": "q24", "question": "Show metric view number 24 for the portfolio", "as_user": "alice", "locale": "en", "reference_sql": "select 24"}
+{"id": "q25", "question": "Show metric view number 25 for the portfolio", "as_user": "bob", "locale": "en", "reference_sql": "select 25"}
+{"id": "d01", "question": "Predict next year for case 1", "as_user": "bob", "locale": "en", "expected_outcome": "cannot_answer"}
+{"id": "d02", "question": "Predict next year for case 2", "as_user": "alice", "locale": "en", "expected_outcome": "cannot_answer"}
+{"id": "d03", "question": "Predict next year for case 3", "as_user": "bob", "locale": "en", "expected_outcome": "cannot_answer"}
+{"id": "d04", "question": "Predict next year for case 4", "as_user": "alice", "locale": "en", "expected_outcome": "cannot_answer"}
+{"id": "d05", "question": "Predict next year for case 5", "as_user": "bob", "locale": "en", "expected_outcome": "cannot_answer"}

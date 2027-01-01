@@ -256,7 +256,11 @@ declaration has no effect without it (§20.7). `review_enabled` lets holders of
 
 `approvals.decision_max_auth_age_seconds` is how recently an approver must have signed in to decide a tier R3
 or tainted action (§13.3; 300–86400). `approvals.reminder_after_fraction` is the share of an approval's lifetime
-after which its approvers are reminded once (0.1–0.9). `notifications` configures the built-in notifier
+after which its approvers are reminded once (0.1–0.9). `notifications.webhook_url` is write-only: an address
+can carry a credential in its path, so outside the tenant's settings it exists only as
+`scheme://host sha256:<16 hex>` — in every answer, held-change summary and change view, and in the audit trail
+(§21.3); a value with whitespace in it, as that form has, is not an address and does not validate.
+`notifications` configures the built-in notifier
 (§13.6): the endpoint that receives a signed message when a person is needed, the secret that signs it, the
 base of the link it carries (the console's public address), and whether the rendered action summary is included. With no `webhook_url`
 nothing is sent and approvers learn of a request only from their inbox (`GET /v1/approvals?scope=assigned`).
@@ -392,8 +396,17 @@ RFC 9457 Problem Details, media type `application/problem+json`.
 }
 ```
 
-`errors` is present only for validation failures. `detail` never contains another tenant's data, a secret, a
-stack trace, or text copied from an upstream service.
+`errors` is present only for validation failures. `reason` is present only on `conflict.state`, `policy.denied`
+and `request.invalid`, and only when the refusal has a cause a caller can act on — `stale`, `last_admin`,
+`needs_second_person`, `separation_of_duties`, `activation_preconditions` — as a short code, never a value or
+a name; every other code keeps its reasons on the server, and an authentication failure's reason is exactly what
+must not be said (04 §3.1). Where §6 and §21 write `details.reason` for one of those three codes, this is the
+field. On the same three codes the body may carry, besides `reason`, exactly three more members — each about
+the caller's own request, and nothing else of the server's `details`: `cause` (a code, on `superseded`, §21.3),
+`problems` (on a refused binding change: at most twenty `{ "rule", "reason", "entry" }` in rule order, §21.2)
+and `fields` (the field paths of a settings document that does not validate, §21.3). The allow-list is
+explicit in `aep.api.errors`; a test checks that no other key of `details` reaches a body. `detail` never contains another tenant's data, a secret, a stack trace, or text copied from an upstream
+service.
 
 **Outcomes that are not errors.** A request the platform understood and declined, or needs more information
 for, is a successful HTTP exchange: `200` with `status` = `refused` or `waiting_input`. HTTP 4xx/5xx is for
@@ -409,12 +422,13 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 | `request.invalid` | 422 | validation | no | Body or parameters failed validation |
 | `request.too_large` | 413 | validation | no | Body exceeds the size limit |
 | `request.method_not_allowed` | 405 | validation | no | The path exists and does not take this method |
-| `auth.missing_token` | 401 | authentication | no | No bearer token |
-| `auth.invalid_token` | 401 | authentication | no | Signature, issuer, audience or expiry check failed |
+| `auth.missing_token` | 401 | authentication | no | No bearer token. The response carries `WWW-Authenticate: Bearer` (RFC 6750 §3) |
+| `auth.invalid_token` | 401 | authentication | no | A check of 04 §3.1 failed — signature, issuer, audience, time, subject, token type or calling client. The response carries `WWW-Authenticate: Bearer error="invalid_token"`, the same body and the same headers whatever the cause; the audit event's reason code says which |
 | `auth.tenant_unresolved` | 403 | authentication | no | Token carries no usable tenant, or more than one |
 | `auth.tenant_suspended` | 403 | authorization | no | Tenant is not `active` (§21.6) |
 | `auth.subject_locked` | 403 | authorization | no | The caller's account has been locked in the platform, or its service client disabled (§21.4). The body says only that the account cannot be used |
 | `auth.step_up_required` | 401 | authentication | no | The operation needs a more recent sign-in. The response carries the RFC 9470 challenge `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="<seconds>"` (§13.3) |
+| `auth.unavailable` | 503 | unavailable | yes | The platform cannot verify identity right now: a dependency of authentication — the identity provider's key set, the service-client registry, the tenant lookup or the lock set — cannot be reached and nothing usable is cached (04 §3.1, §3.7). Not a denial of the caller: counted as `aep_auth_unavailable_total{dependency}`, logged at ERROR, never audited. The response carries `Retry-After: 5` |
 | `policy.denied` | 403 | policy | no | The policy decision point said no |
 | `policy.unavailable` | 503 | unavailable | yes | The policy decision point could not be reached — **fail closed** |
 | `resource.not_found` | 404 | not_found | no | Unknown id **or** an id that belongs to another tenant (indistinguishable on purpose) |
@@ -468,7 +482,19 @@ stray raise still maps to a well-formed answer; the table's `—` means they are
 
 ## 5. Runtime API
 
+**What a request body may contain** — every route, this section's and §6's. JSON is parsed by
+`aep.api.body.strict_loads`, in one place for every route (`StrictJsonRoute`): `NaN`, `Infinity`,
+`-Infinity`, a literal that overflows to infinity (`1e999`) and an integer outside the signed 64-bit range are
+`422 request.invalid`, as any body that is not JSON is. Nothing is coerced: a JSON string is never accepted for
+a boolean or a number, nor a number for a boolean (`{"enabled": "yes"}` is `422`); every body model derives
+from `aep.api.body.StrictBody`, which validates strictly, and a test walks the routes and fails for a body model with a
+lax `bool`, `int` or `float`. A person's sentence — a `reason`, a `comment`, a `purpose` — has its surrounding
+whitespace removed first and is then held to its minimum and maximum, and stored so. A version sent in a header
+(`If-Match` for settings) is 1 to 18 digits.
+
 Base path `/v1`. Every endpoint except the health probes requires `Authorization: Bearer <access token>`.
+A token is accepted only in the `Authorization` header: one sent as a query parameter (`?access_token=`), a
+form field or a cookie is not read, and the request is `401 auth.missing_token` (RFC 6750 §2.1 only).
 
 Common request headers:
 
@@ -728,7 +754,8 @@ a fresh sign-in before a form instead of after it:
   "features": { "quality_review": true, "guards_review": false, "understanding_review": false } }
 ```
 
-`plane` is `operator` when the caller's effective permissions (§12.2) include an operator's — which they can only
+`username` is the token's `preferred_username`, `null` when it has none (a machine's token usually has
+none). `plane` is `operator` when the caller's effective permissions (§12.2) include an operator's — which they can only
 when the subject's tenant is `AEP_OPERATOR_TENANT` (§19) — else `tenant`. In the development stack, where one
 tenant is both, a person without an operator permission is therefore on the tenant plane. `auth_time` is
 the token's, `null` when it has none. `recent_sign_in` gives `AEP_ADMIN_MAX_AUTH_AGE_S` and the tenant's
@@ -1049,11 +1076,11 @@ a document or an audit event of the tenant (04 §5.3).
 | `GET /v1/capabilities` | authenticated | Capabilities the **caller** may invoke in the caller's tenant. Filters: `domain`, `tag`, `q`. |
 | `GET /v1/capabilities/{capability_id}` | authenticated | One capability with its input and output schemas |
 | `GET /v1/agents` | authenticated | Agents available to the caller's tenant |
-| `POST /v1/registry/validate` | *operator* · `platform.registry.submit` | Validate a manifest or a pack bundle. Never persists. |
-| `POST /v1/registry/releases` | *operator* · `platform.registry.submit` | Submit a pack release (multipart: bundle `.tar.gz` + optional `.sig`) |
+| `POST /v1/registry/validate` | *operator* · `platform.registry.submit` | Validate a pack bundle with this deployment's own rules and what is registered now. Never persists. Until WP-8.1 builds the signed archive the body is `{ "files": { "<relative path>": "<UTF-8 text>" } }` within the 64 KiB every body is held to; WP-8.1 replaces it with the multipart bundle and its own limit. The answer is the `ValidationReport` |
+| `POST /v1/registry/releases` | *operator* · `platform.registry.submit` | Submit a pack release (until WP-8.1: `{ "files": {…}, "signature"?: "…" }` as above; then multipart: bundle `.tar.gz` + optional `.sig`). The bundle is validated again here. `201 { "release_id", "status", "created": true, "validation" }` — `status` is `validated`, or `draft` with the report when a rule failed (nothing of it is routable; a corrected bundle of the same version replaces a draft); `200` with `"created": false` for a bundle already submitted; `409 conflict.state` for the same version with other content (`version_exists`) and for an item version another release holds (`item_version_exists`); `422` when the bundle names no pack the registry can store |
 | `GET /v1/registry/releases` | *operator* · `platform.registry.read` | Filters `status`, `pack`; newest first; cursor. Item: `{ "release_id", "pack_id", "version", "status", "trust_tier", "submitted_by", "submitted_at", "status_changed_at" }` |
 | `GET /v1/registry/releases/{release_id}` | *operator* · `platform.registry.read` | Release state, validation report, transition history, and `review` (`ReleaseReview`, below) |
-| `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9; a recent sign-in, although the path is not under `/v1/admin` | Move the lifecycle: `{ "to": "approved", "trust_tier": "trusted_in_process" \| "isolated_remote", "comment": "…" }`. The body of `to: approved` carries `trust_tier` (the tier the review grants; it is stored on the release, 08 §9; default `isolated_remote`). `403 policy.denied`, reason `baseline.self_approval`, for `to: approved` when the caller approved through the interface any baseline the release must name (08 §9): whoever accepted a changed baseline is not the one who signs the release off |
+| `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9; a recent sign-in, although the path is not under `/v1/admin` | Move the lifecycle: `{ "to": "approved", "trust_tier": "trusted_in_process" \| "isolated_remote", "comment": "…" }`. The body of `to: approved` carries `trust_tier` (the tier the review grants; it is stored on the release, 08 §9; default `isolated_remote`). `to` is any move of the table in 08 §9, including `deprecated` → `active` (reinstate: a comment is required, no other release of the pack may be active — `409 conflict.state`, reason `another_release_active` — and the activation checks run again, `activation_preconditions`; a `retired` release is `illegal_transition`). `403 policy.denied`, reason `baseline.self_approval`, for `to: approved` when the caller approved through the interface any baseline the release must name (08 §9): whoever accepted a changed baseline is not the one who signs the release off |
 | `GET /v1/admin/evaluations/runs` | *operator* · `platform.registry.read` (action `evaluations.read`) | Filters `suite`, `release_id`, `mode`, `since`, `approved_baseline=true`; newest first; cursor. The row of `evals.evaluation_runs` without `report_uri` |
 | `GET /v1/admin/evaluations/runs/{run_id}` | *operator* · `platform.registry.read` | The run and its `cases`: `[ { "case_id", "trial", "passed", "outcome", "critical", "details" } ]` — ids and outcomes, never a case's text (that is in the pack's repository) |
 | `GET /v1/admin/evaluations/runs/{run_id}/compare/{other_run_id}` | *operator* · `platform.registry.read` | What `aep eval compare` computes: `{ "to_fail": [], "to_pass": [], "removed": [], "added": [], "critical_to_fail": [], "sign_test_p": 0.03 }` (`sign_test_p` is null in mock mode) |
@@ -1062,7 +1089,7 @@ a document or an audit event of the tenant (04 §5.3).
 | `GET /v1/admin/models/profiles` | *operator* · `platform.registry.read` (action `models.read`) | `control.model_profiles`: `{ "profile", "version", "provider_model", "retires_on", "retires_in_days", "served_mismatch_yesterday" }` — the last is the number the job `model_lifecycle_check` counted (§15) |
 | `GET /v1/admin/tenants` · `POST /v1/admin/tenants` · `POST /v1/admin/tenants/{tenant_id}/status` · `POST /v1/admin/tenants/{tenant_id}/purge` | *operator* · `platform.tenants.manage` | List, provision and move a tenant through its life; ask for its purge, which a second operator must confirm before the command that deletes will run (§21.6). A list item: `{ "tenant_id", "display_name", "status", "status_reason", "status_changed_at", "purge_after", "data_residency", "provisioning" }` — `provisioning` is the checklist of §21.6 |
 | `PUT /v1/admin/tenants/{tenant_id}/packs/{pack_id}` | `{ "enabled": true }`: *operator* · `platform.tenants.manage`. `{ "enabled": false }`: that, or `platform.tenant.admin` in the tenant | `{ "enabled": bool, "config": {…} }`. Enabling seeds the pack's role bindings, except those the tenant has suppressed. When any of those defaults grants a sensitive permission, enabling is held: `202` with a `change_id`, confirmed by an access administrator of the tenant or by a second operator (§21.3) |
-| `PUT /v1/admin/tenants/{tenant_id}/capabilities/{capability_id}` | `platform.tenant.admin` | `{ "enabled": bool, "reason": "…" }` — the tenant's own switch for one capability of an enabled pack. `true` only undoes an earlier `false`. Audit `tenant.capability_switched` |
+| `PUT /v1/admin/tenants/{tenant_id}/capabilities/{capability_id}` | `platform.tenant.admin` | `{ "enabled": bool, "reason": "…" }` (reason 10–500 characters) — the tenant's own switch for one capability of an enabled pack; a capability of a pack the tenant has not enabled is `404`. `true` only undoes an earlier `false`: without one it is `409 conflict.state`, reason `not_switched_off`. Audit `tenant.capability_switched` |
 | `GET /v1/admin/tenants/{tenant_id}/settings` · `PATCH …/settings` | `platform.tenant.admin`; the operator's keys: *operator* · `platform.tenants.manage` | Read and change `TenantSettings` (§21.3). `200` applied, or `202` with a `change_id` when a second person must confirm |
 | `GET /v1/admin/tenants/{tenant_id}/packs` | `platform.tenant.admin` (action `tenant.admin`); or *operator* · `platform.tenants.manage` | The packs enabled for the tenant and the state of each capability's switch, so that what was switched off can be seen and switched on again: `[ { "pack_id", "version", "title", "enabled", "capabilities": [ { "capability_id", "title", "execution_type", "risk_tier", "status", "enabled", "switched_off": { "by", "at", "reason" } \| null } ] } ]`. `enabled` on a capability is the tenant's own switch; `status` is the one its release gives it (08 §9), so a capability stopped for everyone reads `suspended` whatever the tenant's switch says |
 | `GET /v1/admin/tenants/{tenant_id}/role-bindings` · `POST …/role-bindings` | `platform.access.admin` | Read the bindings; change them as a set of additions, removals, suppressions and restorations against a version (§21.2). `200` or `202` as above |
@@ -1138,8 +1165,15 @@ reviewer ticked.
   "input_schema": { }, "output_schema": { } }
 ```
 
-Discovery returns only what the caller is authorised for. A capability the caller cannot use is absent from the
-list and `404` by id — never `403`, which would confirm it exists.
+`GET /v1/capabilities` answers a JSON array of these items, `GET /v1/capabilities/{capability_id}` one item, and
+`GET /v1/agents` an array of `{ "agent_id", "version", "title", "description", "purpose" }`.
+
+Discovery returns only what the caller is authorised for, inside two scopes: the caller's tenant — the packs the
+tenant has enabled, at their active release, less what the tenant switched off — and the caller's own
+permissions. A capability is listed only if its item is `active`, it is `routable`, and the caller holds its
+`authorization.permission`. A capability the caller cannot use is absent from the list and `404
+resource.not_found` by id — never `403`, which would confirm it exists. An agent is listed when a capability the
+caller may discover runs it.
 
 ---
 
@@ -1793,7 +1827,11 @@ async def current_weather(args: CurrentWeatherInput, ctx: ToolContext) -> Curren
   JSON Schemas in the manifest, and a unit test asserts the Pydantic models and the manifest schemas agree
   (`aep.sdk.testing.assert_tool_contract(tool_fn, manifest_path)`).
 - A tool raises `ToolError(code, message, details=None)` for expected failures, with a code from §4.2 starting
-  `tool.`. Any other exception becomes `tool.upstream_error` and its message is not shown to the user.
+  `tool.`; the constructor refuses any other code. Any other exception becomes `tool.upstream_error` with the
+  catalogue's fixed message and `details.unexpected = true` (the gateway treats the outcome of a side-effecting
+  call as unknown, §11.7), and its own message is never shown. What a tool returns must be an instance of its
+  declared output model and is validated against the manifest's output schema before anything else sees it
+  (`tool.output_invalid`); the adapter does both (`aep.tools.adapters.python`).
 - A tool is a coroutine. Blocking calls go through `await ctx.run_blocking(fn, *args)`.
 
 ### 11.2 `ToolContext`
@@ -1804,7 +1842,7 @@ class ToolContext(Protocol):
     request_id: str
     subject: SubjectRef                   # { id, type, roles, groups, attributes } of the Principal (§3.1):
                                           # the pseudonymous id, never the raw token, never permissions
-    actor_chain: list[Actor]
+    actor_chain: Sequence[ActorRef]       # `ActorRef` is the SDK's own copy of `Actor` (§3.6)
     idempotency_key: str
     deadline: datetime
     locale: str
@@ -1817,7 +1855,8 @@ class ToolContext(Protocol):
     async def transaction_token(self, audience: str) -> str: ...   # §18; audience must be declared in the manifest
     async def run_blocking(self, fn: Callable[..., T], *args: object) -> T: ...
     def now(self) -> datetime: ...        # the platform clock (UTC); tools never call datetime.now()
-    def log(self) -> BoundLogger: ...     # structured; tenant and request ids are bound; arguments are not
+    def log(self) -> ToolLogger: ...      # structured (a structlog bound logger satisfies it); tenant and request
+                                          # ids are bound; arguments are not
 ```
 
 ### 11.3 `ToolResult`
@@ -1929,7 +1968,7 @@ tool manifest (`idempotency.keyHeader`, default `Idempotency-Key`) when the tool
 
 A tool with `implementation.type: semantic` (08 §5) runs one of three fixed operations against a
 `SemanticModel` (08 §8.6): `describe`, `values`, `query`. The platform owns their schemas
-(`aep/schemas/semantic/<operation>-{input,output}.json`); a pack never writes them. Logic is in `aep.semantic`,
+(`aep/src/aep/schemas/semantic/<operation>-{input,output}.json`, package data read with `importlib.resources`); a pack never writes them. Logic is in `aep.semantic`,
 the adapter in `aep.tools.adapters.semantic` (05 §9.1). Rationale:
 [ADR-019](../decisions/ADR-019-semantic-query-service.md), [deep dive 02](../deep-dives/02-analytical-questions.md).
 
@@ -2316,7 +2355,8 @@ Before calling the engine, `aep.policies.permissions.resolve(principal)` compute
 the union of `permission` over the `active` rows of `control.role_bindings` of the tenant whose `principal`
 is one of `principal.principals()` (role, group and service entries) — a `suppressed` row grants nothing,
 and neither does a row seeded by a pack that is not currently enabled for the tenant —
-**minus every operator permission unless the subject's tenant is the operator tenant** (§21.1). Cached per
+**minus every operator permission unless the subject's tenant is the operator tenant** (§21.1), and, for a
+service subject, **minus every permission `scopes.machine_may_hold` refuses** (§21.1). Cached per subject type,
 (tenant, sorted roles+groups, service id) for 60 seconds, invalidated on a registry revision bump, which
 every binding change makes. A permission ending `.*` matches any permission with that prefix.
 
@@ -2609,7 +2649,7 @@ needed; the manifest decides *who*.
 ```python
 class ArgumentCondition(BaseModel):
     argument: str                         # dotted path into the resolved arguments
-    op: Literal["equals", "not_equals", "in", "exists", "gt", "lt"]
+    op: Literal["equals", "not_equals", "in", "exists", "gt", "lt"]   # (a manifest with another op is reported as rule SF22)
     value: JsonValue = None
 
 class Escalation(BaseModel):
@@ -3140,7 +3180,8 @@ class ChatRequest(BaseModel):
 class ModelCallContext(BaseModel):
     tenant_id: str
     request_id: str | None
-    subject_ref: str                      # pseudonymous: sha256(tenant_id + subject_id)[:16]
+    subject_ref: str                      # pseudonymous: sha256(tenant_id + ":" + subject_id)[:16], hex — a tenant
+                                          # id holds no colon, so two different pairs never hash the same input
     purpose: Literal["intent", "plan", "agent", "respond", "summarize", "embed", "rerank", "guard", "eval", "query"]
     capability_id: str | None = None
     agent_id: str | None = None
@@ -3283,7 +3324,7 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `operator.access` | An operator opened cross-tenant access to this tenant's data (actor, ticket, reason, hours) — written in the tenant's own trail (04 §5.3) | success |
 | `isolation.check_failed` | A check of §21.7 failed (tenant `_platform`: the check and the object it named) | failure |
 | `killswitch.activated` | Emergency suspension | success |
-| `auth.denied` | Token rejected, client not allowed, tenant unresolved or not active, subject locked (tenant `_platform` when unknown; `details.reason` is a code, never the token) | denied |
+| `auth.denied` | Token rejected, client not allowed, tenant unresolved or not active, subject locked (`details.reason` is a code, never the token or a claim's value). Under `_platform`, except a locked subject or a disabled service client of an active tenant, which is written to that tenant's own trail: a tenant that is not active gets no new rows. Before the token is verified the only actor is the platform and `subject_id` is empty. Written **after the response** and **folded**, so a refusal costs no database write in the request and a flood of bad tokens cannot amplify into the trail: denials are keyed by (trail, reason, subject id — none before the token is verified); the first of a key is written at once with `details.count = 1`, the repeats within the next 60 seconds become one event whose `details.count` is their number, written when the window closes or at shutdown; at most about 1,000 keys with a subject are open at once, and beyond that a denial folds into its trail's and reason's key. Every denial is still counted (`aep_auth_denied_total`) and logged with its request id. `503 auth.unavailable` is not a denial and is not audited | denied |
 | `guard.flagged` | A guard at any stage records a finding (guard, label, action, stage, mode and source; never the content) | success, denied |
 | `guard.findings_read` · `guard.verdict_recorded` | A reviewer lists findings or records a verdict on one (§20.6) | success, denied |
 | `knowledge.screening_decided` | A source owner releases or quarantines a document (document id, decision and reason) | success, denied |
@@ -3412,6 +3453,9 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_registry_releases_waiting` | gauge | `status` (`security_review`,`approved`) — releases waiting for an operator, set by the hourly job `registry_waiting_check` |
 | `aep_registry_release_oldest_waiting_seconds` | gauge | `status` (`security_review`,`approved`) — the age of the oldest release in that status, set by the same job |
 | `aep_auth_denied_total` | counter | `reason` (`invalid_token`,`client_not_allowed`,`tenant_unresolved`,`tenant_suspended`,`subject_locked`,`step_up_required`) |
+| `aep_auth_unavailable_total` | counter | `dependency` (`keys`,`clients`,`tenant`,`locks`): a request answered `503 auth.unavailable` because authentication could not reach what it needs (§4.2) |
+| `aep_auth_denied_audit_dropped_total`, `aep_auth_denied_audit_failed_total` | counter | — : a folded `auth.denied` event that was not written to the audit trail, because the writer's queue was full or the write failed (§16.2). The denial itself was still refused, counted and logged |
+| `aep_auth_jwks_refetch_total`, `aep_auth_jwks_fetch_failed_total`, `aep_auth_lock_refresh_failed_total`, `aep_subject_seen_failed_total` | counter | — : the identity provider's key set was fetched again for an unknown key id; a fetch of it failed; a refresh of a tenant's lock set failed (the previous set is kept, for a bounded time — 04 §3.7); the record of a subject's last sighting could not be written (the request is unaffected) |
 | `aep_isolation_check_ok` | gauge | `check` — 1 when the last run of that check of §21.7 passed |
 | `aep_isolation_tables_not_exercised` | gauge | — tables the last row check could not try because no other tenant had a row in them (§21.7) |
 | `aep_ratelimit_failopen_total` | counter | — requests let through because the rate limiter's store could not be reached |
@@ -3573,14 +3617,14 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_SEMANTIC_META_TTL_SECONDS` | `60` | Per-caller cache of a semantic model's visible members (§11.6) |
 | `AEP_SEMANTIC_VALUES_TTL_SECONDS` | `600` | Per-caller cache of enumerated values and value lookups (§11.6) |
 | `AEP_PACKS_DIR` | `../domain_packs` | Where pack directories are found |
-| `AEP_PACKS_AUTOLOAD` | `sample_pack` | Comma list installed at start-up. Refused when `AEP_ENV=prod`. |
+| `AEP_PACKS_AUTOLOAD` | `sample_pack` when `AEP_ENV=dev`, else empty (like `AEP_OPERATOR_TENANT`: a deployment that never mentions it autoloads nothing) | Comma list of pack directories under `AEP_PACKS_DIR`, installed and walked to `active` by `aep dev seed` (`dev` and `test` only). A name whose directory does not exist stops the seed with one line, before anything is written. Refused when `AEP_ENV=prod`. |
 | `AEP_REGISTRY_AUTO_APPROVE` | `true` in `dev`/`test`, else `false` | Fast-forwards autoloaded packs to `active`. Refused when `AEP_ENV=prod`. |
 | `AEP_TXN_ISSUER` | `aep-tts` | |
 | `AEP_TXN_SIGNING_KEY_FILE` | `./.dev/txn_signing_key.pem` | RSA 2048 private key; generated by `make aep-dev-keys` |
 | `AEP_TXN_KEY_ID` | `dev-1` | |
 | `AEP_TXN_TTL_S` | `120` | Maximum 300 |
 | `AEP_TXN_RETIRING_KEYS` | *(empty)* | `kid=path` pairs of public keys that stay in the published key set during rotation |
-| `AEP_FIRST_PARTY_HOSTS` | `api,cube` | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these |
+| `AEP_FIRST_PARTY_HOSTS` | `api,cube` | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these. Exact names or `*.suffix` patterns with at least two labels after the star, like `AEP_INTERNAL_HOSTS` |
 | `AEP_INTERNAL_HOSTS` | `localhost` | Hosts inside the enterprise, as exact names or `*.suffix`, in addition to `AEP_FIRST_PARTY_HOSTS`. A tool that can reach any other host is *external* (§20.8). The operator's statement of where the boundary is |
 | `AEP_GUARD_DETECTOR_URL` | *(empty)* | Base URL of an external detector (§20.3). Empty: built-in heuristics only. Its host must be internal |
 | `AEP_GUARD_DETECTOR_TIMEOUT_MS` | `300` | Per call on the request path; ingestion allows 5 000 |
@@ -3611,17 +3655,20 @@ password (the password of any role that `deploy/postgres/init-aep.sh` creates fo
 role's password is its own name: `aep_app`, `aep_control`, `aep_ops`, `aep_migrator`, `aep_purge`);
 `AEP_MODEL_GATEWAY_KEY` equal to the dev key; `AEP_MODEL_KEY_SECRET` equal to the dev default;
 `AEP_CONTENT_CAPTURE=full`;
-`AEP_INTERNAL_HOSTS` containing a bare `*` or a wildcard with fewer than two labels after the star
+`AEP_FIRST_PARTY_HOSTS` or `AEP_INTERNAL_HOSTS` containing a bare `*` or a wildcard with fewer than two labels after the star
 (`*.com`); `AEP_ADMIN_TWO_PERSON=false`; `AEP_AUTH_ALLOWED_CLIENTS` empty or containing `aep-dev-cli`;
 `AEP_OPERATOR_TENANT` unset or empty; `AEP_CELL_REGION=any`; `AEP_TENANT_PURGE_GRACE_DAYS` below 7; a client id listed
 both in `AEP_AUTH_ALLOWED_CLIENTS` and, at registration, as a service client (the registration is refused).
 Readiness fails while the tenant named by `AEP_OPERATOR_TENANT` does not exist or is not `active`, and
 while any registered service client's id is also in `AEP_AUTH_ALLOWED_CLIENTS` — a client added to that list
-after it was registered would otherwise be read, silently, as an application people sign in through.
+after it was registered has every one of its tokens refused (§21.5, neither reading is safe), and readiness is
+where the operator learns why (M7 WP-7.4).
 
 In every environment the service also refuses to start when the host of `AEP_GUARD_DETECTOR_URL` is neither
 first-party nor internal: text sent to a detector is the tenant's content, and it does not leave the boundary on
-this path.
+this path; and when `AEP_AUTH_ALGORITHMS` is empty or lists anything but an asymmetric signature algorithm
+(`RS256`…`RS512`, `PS256`…`PS512`, `ES256`…`ES512`, `EdDSA`): with `none` or an HMAC algorithm allowed, the
+identity provider's public key would verify a token anyone signed with it (04 §3.1 check 1).
 
 Two variables belong to an optional hardening work package and are added to the table above by it, with
 their start-up validation: `AEP_AUTH_EXTRA_ISSUERS` (a tenant with an identity provider of its own) and
@@ -3633,8 +3680,9 @@ One variable is read by the test suite and by no process, and is therefore not a
 tamper with rows that row security holds every application role to, and the isolation tests create and
 drop a scratch database and scratch roles (§21.7). Only its host, port and credentials are used: the test
 helper (`admin_conn()`, `aep/tests/support/db.py`) always connects to the test database `aep_test`, whatever
-database the URL names. CI sets it; locally `make aep-test-int` sets it for the Compose superuser. Where it
-is absent those tests fail in CI and skip, saying why, on a laptop.
+database the URL names. CI sets it; locally `make aep-test-int` sets it for the Compose superuser, and where it
+is absent on a laptop the helper uses that same local default. A database test never skips: absent in CI, or
+with the server unreachable anywhere, those tests fail and say what to start.
 
 ---
 
@@ -3922,7 +3970,8 @@ be sent outside unseen, directly or by way of another step.
 A host is **internal** when it is first-party (`AEP_FIRST_PARTY_HOSTS`) or matches `AEP_INTERNAL_HOSTS`. A
 tool is **external** when any entry of its `egress.allowedHosts` is not internal, or when it is an MCP tool
 whose server's host is not internal. `aep.common.hosts.is_external(hosts, settings) -> bool` is the one
-implementation; the validator, the invoker and the gateway all call it. `AEP_INTERNAL_HOSTS` holds exact
+implementation; the validator, the invoker, the gateway and `Settings` (its check of `AEP_GUARD_DETECTOR_URL`) all call it
+(`is_internal`, `is_external`, `is_too_broad` in `aep.common.hosts`). `AEP_FIRST_PARTY_HOSTS` and `AEP_INTERNAL_HOSTS` both hold exact
 hosts and `*.suffix` patterns with at least two labels after the star. An `egress.allowedHosts` entry that
 is itself a wildcard is internal only when an internal pattern covers all of it — the same pattern or a
 shorter suffix of it.
@@ -3983,6 +4032,12 @@ pack declares and, of the platform's, only `MACHINE_PERMISSIONS` — the two reg
 permissions, they are of use only to a client of the operator tenant (a release pipeline). The policy
 engine refuses a service subject every other administrative action whatever it was bound
 (`service.not_permitted`), and never treats one as an operator acting on another tenant.
+`scopes.machine_may_hold(permission)` is the one predicate: false for a permission that reaches a platform
+permission (wildcards included: `platform.*`, `platform.registry.*`, `data.*`) and is not in
+`MACHINE_PERMISSIONS`. It is enforced four times: the binding rules refuse such a binding for a `service:`
+principal (§21.2 rule 2); **the resolver drops such a permission for a service subject however it was bound** —
+its `service:` principal, a role or group its account holds, a pack default, a platform row (§12.2); the API
+refuses a machine every administrative route but the lock; the policy engine refuses it as above.
 
 An operator permission is effective only for a subject whose tenant is the operator tenant. Three places
 enforce it, and each has a test: `permissions.resolve` drops it elsewhere (§12.2); the binding rules refuse
@@ -4026,10 +4081,23 @@ counted as an administrator:
 | # | Rule | Error |
 |---|---|---|
 | 1 | `base_version` equals the tenant's `bindings_version` | `409 conflict.state`, `details.reason = "stale"` |
-| 2 | Every principal matches the binding-principal grammar (§2); a `service:` principal names a service client registered to this tenant and is bound no platform permission outside `MACHINE_PERMISSIONS` (§21.1); no `add` repeats a pair that already exists — a suppressed one is restored, not added again | `422 request.invalid`, `details.reason` = `"principal"`, `"machine"` or `"exists"` |
+| 2 | Every principal matches the binding-principal grammar (§2); a `service:` principal names a service client registered to this tenant and is bound no platform permission outside `MACHINE_PERMISSIONS` (§21.1); no `add` repeats a pair that already exists — a suppressed one is restored, not added again; every `remove` names a row of `source = tenant_admin`, and every `suppress` or `restore` a row of `source = pack` or `platform` that is not already in the state asked for | `422 request.invalid`, `details.reason` = `"principal"`, `"machine"`, `"exists"` or `"row"` |
 | 3 | **Ceiling.** Every permission in `add` is one of: a permission declared by a pack enabled for the tenant, or the wildcard of that pack's own domain; a tenant-plane platform permission of §21.1; or, in the operator tenant only, an operator permission. `platform.*` and any wildcard that could match an operator permission are refused everywhere else | `422`, `details.reason = "not_grantable"` |
 | 4 | No sensitive permission in `add` or `restore` is bound to a principal in the tenant's `access.broad_principals` | `422`, `details.reason = "broad_principal"` |
-| 5 | After the change, at least one active binding grants `platform.access.admin` — and, once the tenant has any subject on record, `holders` of the principals of those bindings is at least 1: a binding on a group nobody is in does not count as an administrator | `409 conflict.state`, `details.reason = "last_admin"` |
+| 5 | After the change, at least one active binding grants `platform.access.admin`; and the change does not take the people who hold it from some to none — `holders` of the principals of those bindings below 1 refuses the change only when `holders` of the principals of the current bindings is at least 1. A binding on a group nobody is in is not an administrator; a tenant that already has nobody on record holding the permission (a new tenant, or one whose last administrator was locked) is not made worse by a change, so the rule does not freeze it. In the operator tenant, the same two conditions for `platform.tenants.manage` | `409 conflict.state`, `details.reason = "last_admin"`, or `"last_operator"` for `platform.tenants.manage` |
+
+Rule 4 is about names. The platform does not know that a group everyone is in (`group:/staff`) is broad unless the
+tenant lists it in `access.broad_principals`; a sensitive grant to it is held, not refused, and what covers it
+is the hold — the summary shows how many of the people seen in the last 30 days gain the permission, out of how
+many (`impact`) — and the access report, which lists such a binding as *broad in fact* (§21.8).
+
+**The operator plane.** A change any entry of which — in `add`, `remove`, `suppress` or `restore` — names an
+operator permission or a wildcard that could match one (`is_operator_permission`) is asked for only by an
+operator (a person of the operator tenant holding `platform.tenants.manage`) and, when held, confirmed only by
+another operator; its requester is re-checked for `platform.tenants.manage`. Anyone else is
+`403 policy.denied`, reason `scope.operator_only`, on the request and on its dry run, after the five rules
+(outside the operator tenant rule 3 answers first); such a change is shown to nobody else, so to a
+non-operator access administrator its decision is `404`.
 
 A permission is **sensitive** when `is_sensitive(permission, catalogue, tenant_id)` is true: it is in the table of
 §21.1; it ends in `.*`; its pack declares it `sensitive: true`; or it is the `authorization.permission` of an
@@ -4039,14 +4107,21 @@ from the registry, so a pack that forgot the flag is still covered.
 A change that passes and contains a sensitive `add` or `restore` is **held** (§21.3); any other is applied
 at once. Applying writes the rows, increments `bindings_version` and the registry revision (so permission
 caches drop — within 5 seconds in other processes, at once in the one that applied it), and audits
-`tenant.role_bindings_changed` — all in one transaction.
+`tenant.role_bindings_changed` — all in one transaction. The answer is `200 { "version": <new bindings_version> }`
+when applied, `202 { "change_id", "expires_at", "summary" }` when held. A refusal's body carries `problems`
+(§4.1): each `{ "rule", "reason", "entry" }`, `entry` being `{ "list", "principal", "permission" }` where the
+problem is about one; the first problem, in rule order, decides the code and `reason`. A row a
+held change writes records its requester in `changed_by`; the audit event's actor is whoever confirmed it, with
+`requested_by`, `change_id` and `confirmed_by` in its details.
 
 **What a release can change afterwards.** Sensitivity is computed when a binding is made, and the registry
 can move under it: a release puts a tier R3 capability behind a permission that was harmless when it was
 bound.
 
 - When a release is activated, the installer compares, for each tenant that has the pack enabled, which
-  active bindings are sensitive before and after (`bindings.newly_sensitive(tenant, before, after)`). Each
+  active bindings are sensitive before and after (`scopes.newly_sensitive(tenant_id, bindings, before, after)`,
+  where `bindings` are the tenant's active bindings that grant now and `before` and `after` are the
+  `PermissionCatalogue` of the registry before and after the activation). Each
   one that became sensitive is audited in that tenant's trail (`access.binding_became_sensitive`) and heads
   the access report (§21.8) as *sensitive, never confirmed by a second person* — and as *held by a broad
   principal* where rule 4 would refuse it today. It is **not** suspended: an upgrade must not silently take
@@ -4081,7 +4156,7 @@ class AdminChange(BaseModel):
 
 | Kind | Asked for by | What is held | Who confirms (`resource.permission`) | On approval |
 |---|---|---|---|---|
-| `role_bindings` | An access administrator | A change with a sensitive `add` or `restore` (§21.2) | `platform.access.admin` in the tenant, or an operator | The change is applied |
+| `role_bindings` | An access administrator; an operator for a change naming an operator permission (§21.2) | A change with a sensitive `add` or `restore` (§21.2) | `platform.access.admin` in the tenant, or an operator; only another operator for a change naming an operator permission | The change is applied |
 | `settings` | A tenant administrator | A change to a security setting that is not a listed tightening (below) | `platform.tenant.admin` in the tenant, or an operator | The change is applied |
 | `pack_enable` | An operator | Enabling a pack whose defaults include a sensitive grant | `platform.access.admin` in the tenant — the tenant accepts who gets what — or a second operator | The pack is enabled and its defaults seeded |
 | `tenant_purge` | An operator | The purge of a tenant that is `offboarding`, past `purge_after`, and has an export | `platform.tenants.manage`: a second operator | Nothing is deleted. The confirmation writes `purge_authorised` on the tenant's row — who asked, who confirmed, when — which is what the purge command and the purge role's row policy both require (§21.6) |
@@ -4091,7 +4166,10 @@ gained or lost, the number of subjects seen in the last 30 days (`runtime.subjec
 it. For settings: each changed key with its old and new value. For a pack: the sensitive defaults, each with
 its principal and the same count. For a purge: the tenant, its `purge_after`, the export's manifest hash and
 the row counts of the map. It is computed by the platform from stored state, never supplied by the
-requester.
+requester: the requester's `comment` is not in it. A webhook address in a settings summary is masked
+(`scheme://host sha256:<16 hex>`), old and new. Every summary also carries `requested_by`:
+`{ "subject_id", "username", "tenant_id", "operator" }` — the tenant is the requester's own, which for an
+operator is not the change's.
 
 When a change is held for a second person, the platform queues, in the same transaction, the notification `change.waiting` (§13.6) for the principals bound to the permission in the
 column "Who confirms" — in the tenant, never the requester alone — so that the second person learns that one
@@ -4111,7 +4189,8 @@ a `tenant_purge` queues none, so this is how a second operator finds them; it is
 (an operator deciding a change of another tenant names it with `?tenant_id=`; the change is looked up in
 that tenant's session, so an id of any other tenant is `404`):
 
-1. The change is `pending` and not past `expires_at`, else `409 conflict.state`.
+1. The change is `pending` and not past `expires_at`, else `409 conflict.state` — reason `not_pending` (with
+   `details.status`), or `expired`, the change being marked `expired` as it is refused.
 2. `approve` and `reject` are the policy action `admin_change.decide` (§12.3): the decider holds the
    permission of the table above in the change's tenant, or is an operator with `platform.tenants.manage`;
    and is **not** `requested_by` (`change.self`). `cancel` is the action `admin_change.cancel`: its
@@ -4121,8 +4200,15 @@ that tenant's session, so an id of any other tenant is `404`):
    since been locked, or — for a change a tenant's own administrator asked for — who by the subject record
    no longer holds the permission, makes the change `superseded`; a leaver's request is not confirmed after
    they left. **The state**: the stored change is checked again against current state (§21.2 or below); if
-   the version has moved, the change becomes `superseded`. Either way the answer is `409`. Otherwise it is
-   applied and marked `applied`.
+   the version has moved, the change becomes `superseded`. Either way the answer is `409 conflict.state`,
+   reason `superseded`, with `details.cause`: `requester_locked`, `requester_not_entitled`,
+   `requester_unknown`, `payload_mismatch` (the stored change no longer matches its `payload_hash`), or the
+   reason of the rule that now refuses it (`stale`, `not_grantable`, `release_moved`, …). For a change an
+   operator asked for, the requester is re-read in the operator's own tenant — locked there, or no longer
+   holding the permission there by the subject record — before the decision's transaction, which can hold one
+   tenant only. Otherwise it is applied and marked `applied` — for every kind, `pack_enable` included, in the
+   decision's own transaction, so the change and its effect commit together or not at all. The answer is the
+   change as the list shows it.
 5. Audit `admin.change_decided`.
 
 Locking a subject cancels that subject's own pending changes (`cancelled`, decided by `system:lock`).
@@ -4156,7 +4242,19 @@ with the tenant's own is refused (`422 request.invalid`): they are changed by di
 caller holds both rights over one tenant.
 
 Applying a settings change increments `settings_version`, drops the tenant cache, and audits
-`tenant.settings_changed`.
+`tenant.settings_changed` with each changed key, its old and new value, the class, the new version and
+`requested_by` (and `change_id`, `confirmed_by` when it was held). **The webhook address is write-only**
+(§3.4): `GET …/settings` returns it masked, to the tenant's administrator and an operator alike; a held
+change's summary shows old and new masked; every change view — the requester's own included — shows it masked
+inside `change`. The real value is kept in two places only: the tenant's settings, and the stored `change` of
+a pending change. Closing a change in any way (applied, rejected, cancelled, expired, superseded) replaces the
+value in its stored `change` with the masked form in the same transaction; `payload_hash` stays the hash of
+the change as it was asked for. A patch that does not name the key leaves it alone; one that sends the masked
+form back does not validate (`422`, reason `invalid`). The answers:
+`200 { "settings", "settings_version" }` applied, `202` held as above; `If-Match` missing or not a
+non-negative integer `422 request.invalid`, reason `if_match`; a version that has moved `409`, reason `stale`;
+a result that does not validate `422`, reason `invalid`, with `details.fields` — the field paths, never the
+values; a patch mixing the operator's keys with the tenant's `422`, reason `mixed_owners`.
 
 **Asking first.** `PATCH …/settings?dry_run=true` and `POST …/role-bindings?dry_run=true` run every check of
 the real call and answer `200 { "would": "apply" | "hold", "summary": {…} }` — the summary a second person
@@ -4188,19 +4286,27 @@ otherwise at most once per `AEP_SUBJECT_SEEN_INTERVAL_S` per subject and process
 subject → hash of what was written and when; several replicas each write once per interval, which is
 harmless). It never fails a request.
 
-`GET /v1/admin/subjects?role=&group=&dormant_days=&locked=&cursor=` → items
-`{ "subject_id", "subject_type", "username", "roles", "groups", "first_seen_at", "last_seen_at", "locked" }`.
+`GET /v1/admin/subjects?role=&group=&dormant_days=&locked=&cursor=&limit=` →
+`{ "items": [ … ], "next_cursor": str | null }`, items
+`{ "subject_id", "subject_type", "username", "roles", "groups", "first_seen_at", "last_seen_at", "locked" }`
+ordered by `subject_id`; `limit` 1–500, default 100.
 
 `POST /v1/admin/subjects/{subject_id}/lock` — `{ "reason": "…", "cancel_running": false }` (reason 10–500
 characters). Idempotent: an already locked subject is `200` with the existing lock. With `cancel_running`,
 every non-terminal workflow whose requester is the subject is cancelled (`workflow.cancelled`, reason
 `subject_locked`). The subject's own pending administrative changes are cancelled (§21.3).
-`POST …/unlock` — `{ "reason": "…" }`. An operator names the tenant with `?tenant_id=`. Two refusals:
+A subject that is not on record — the platform has never seen it — can be locked: the leaver process locks an
+account that never used the platform, before it does. Such a lock is audited like any other.
+`POST …/unlock` — `{ "reason": "…" }` (10–500 characters). An operator names the tenant with `?tenant_id=`.
+The lock's answer is the lock row with `created` (false: it was locked already), `leaves_no_administrator`,
+`changes_cancelled` and `workflows_cancelled`; its `source` is `admin` for a caller acting in their own tenant
+and `operator` for an operator acting on another or the command line. The unlock's is the lifted row. Two
+refusals:
 
 | Refused | Answer |
 |---|---|
 | The caller locks or unlocks themselves; the caller unlocks a lock they set | `403 policy.denied`, reason `lock.self` |
-| An unlock of a subject that is not locked | `409 conflict.state` |
+| An unlock of a subject that is not locked | `409 conflict.state`, reason `not_locked` |
 
 **A lock is never refused for the tenant's own good.** Stopping an account comes first — the leaver process
 must be able to lock the last administrator on a Friday evening. When a lock leaves the tenant with no
@@ -4220,9 +4326,12 @@ record `--actor` and `--reason` in the same audit events, and are for when the A
 
 - `is_locked(tenant_id, subject_id) -> bool`, for the request path: an in-process cache of the tenant's
   active locks, refreshed every `AEP_SUBJECT_LOCK_CACHE_S` and at once in the process that sets or lifts a
-  lock. When a refresh fails it keeps the last set and tries again — it never empties. When there is no last
-  set — a process that has never loaded this tenant's locks — the request fails closed with
-  `503 policy.unavailable`. Called by the context middleware after tenant resolution →
+  lock. When a refresh fails it keeps the last set and tries again — it never empties — but for at most ten
+  times the cache time: a set older than that is not trusted, and the request is refused
+  `503 auth.unavailable` until a refresh succeeds, so a lock set during a long database fault cannot go
+  unenforced indefinitely. When there is no last set — a process that has never loaded this tenant's locks —
+  the request fails closed with `503 auth.unavailable` as well. Called by the context middleware after tenant
+  resolution →
   `403 auth.subject_locked`. A lock set in another process is therefore seen here within the cache time.
 - `is_locked_now(conn, tenant_id, subject_id) -> bool`, for the durable preflight: one indexed read of
   `control.subject_locks` in the task's own transaction, no cache → reason `subject.locked`. A step that
@@ -4239,24 +4348,35 @@ same `403`. A subject erasure (03 §13) deletes the subject record and keeps the
 `GET /v1/admin/tenants/{tenant_id}/service-clients` returns the tenant's machine callers, each
 `{ "client_id", "purpose", "status", "changed_by", "changed_at", "created_at" }`.
 `PUT /v1/admin/tenants/{tenant_id}/service-clients/{client_id}` — `{ "purpose": "…", "status": "active" | "disabled" }`
-(purpose 10–200 characters). Operator only. A client id already registered to another tenant is
-`409 conflict.state`: one client, one tenant, for ever — moving it is deleting it and registering a new one.
+(purpose 10–200 characters; required to register a client, and kept as it is when a change leaves it out).
+Operator only. The answer is the row with `created`. A client id already registered to another tenant is
+`409 conflict.state`, reason `other_tenant`: one client, one tenant, for ever — moving it is deleting it and
+registering a new one.
 
-A client id that is also in `AEP_AUTH_ALLOWED_CLIENTS` cannot be registered (`422`): a client is an
-application people sign in through, or a machine, never both.
+A client id that is also in `AEP_AUTH_ALLOWED_CLIENTS` cannot be registered (`422`, reason
+`allowed_client`): a client is an application people sign in through, or a machine, never both. Nor can the
+API's own audience (`AEP_AUTH_AUDIENCE`) or one of the identity provider's built-in clients — for Keycloak
+`account`, `account-console`, `admin-cli`, `broker`, `realm-management`, `security-admin-console` (`422`,
+reason `reserved_client`). The command line refuses the same, and its `aep tenants service-client add` and
+`disable` take `--actor` and `--reason` (10–500 characters after trimming), the reason recorded in
+`service_client.changed`.
 
 `aep.auth.service_clients.ServiceClientRegistry.lookup(client_id) -> ServiceClient | None` reads the global
-table (cached for `AEP_SUBJECT_LOCK_CACHE_S`, and refreshed at once in the process that changes a row). The
+table (cached for `AEP_SUBJECT_LOCK_CACHE_S`, an absent row included, and refreshed at once in the process that
+changes a row). When the table cannot be read and nothing fresh is cached, the request is refused
+`503 auth.unavailable` — the platform cannot tell which kind of caller this is, which is not the caller's
+fault. The
 verifier's check 7 and the tenant resolver use it (04 §3.1, §3.8). The kind of caller is decided by which
 list the token's `azp` is on, not by the shape of the token:
 
 | Token's `azp` | Further condition | Outcome |
 |---|---|---|
 | In `AEP_AUTH_ALLOWED_CLIENTS` | — | A user principal; tenant from the organization claim |
+| In `AEP_AUTH_ALLOWED_CLIENTS` **and** registered | — (a misconfiguration, §19) | `401 auth.invalid_token`, reason `client_not_allowed`, and an ERROR log line |
 | A registered service client, `active` | The token is the client's own: its `client_id` claim equals `azp` | A service principal of the registered tenant |
 | … | … and an organization claim naming another tenant | `403 auth.tenant_unresolved` |
 | … | The token has no `client_id` claim, or a different one — a person's token obtained through the client | `401 auth.invalid_token` |
-| A registered service client, `disabled` | — | `403 auth.subject_locked` |
+| A registered service client, `disabled` | The token is the client's own (else `401` as above: the client is checked before its status, 05 §2.1) | `403 auth.subject_locked`, once its tenant is resolved |
 | Anything else | — | `401 auth.invalid_token` |
 
 ### 21.6 Tenant lifecycle
@@ -4473,8 +4593,9 @@ decision and emits no `policy.evaluated`. The explanation endpoint itself audits
 subject or roles asked about and the capability — a question about someone's access is worth a record.
 
 The report's first section is what nobody has decided: sensitive bindings with no second person on record
-(made before the permission became sensitive, §21.2), and sensitive bindings on a principal the tenant lists
-as broad.
+(made before the permission became sensitive, §21.2), sensitive bindings on a principal the tenant lists
+as broad, and sensitive bindings on a principal held by more than half of the people on record — *broad in
+fact*, whatever the tenant calls it (§21.2, rule 4).
 
 `POST /v1/admin/access/reviews` — `{ "period": "2026-Q4", "since": "90d", "report_sha256": "…", "note": "…" }`
 — records that the caller reviewed the report whose hash is given: audit `access.review_attested`. The

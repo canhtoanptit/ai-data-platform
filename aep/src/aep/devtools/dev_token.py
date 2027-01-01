@@ -7,7 +7,9 @@ follows it. The password grant is off for every client of the realm (04 §2.1): 
 without `auth_time`, which the platform counts as a sign-in too old. A machine's token comes from the
 client-credentials grant.
 
-Standard library only: it imports in the production image, where no HTTP client library is installed.
+Standard library only, on purpose: a developer or a CI job can run it with any Python 3.12 — from a checkout
+whose dependencies are not installed, or in a container that has only the interpreter — and a tool that
+obtains tokens has no business adding to the platform's dependencies or depending on their versions.
 
     python -m aep.devtools.dev_token --user alice [--org acme] [--claims]
     python -m aep.devtools.dev_token --client kb-sync-acme [--claims]

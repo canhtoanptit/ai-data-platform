@@ -68,10 +68,11 @@ async def test_a_check_that_hangs_is_not_ready(settings: Settings, monkeypatch: 
 
 
 def test_the_default_check_is_the_runtime_database(settings: Settings) -> None:
-    # Built once from the application's settings; making the pools opens no connection.
+    # Built once, on the container's pools — the ones requests use; making the pools opens no connection.
     application = create_app(settings=settings)
     checks = health._checks(application)
     assert list(checks) == ["database"]
     assert health._checks(application) is checks
-    assert isinstance(application.state.engines, Engines)
-    assert application.state.engines.runtime.url.username == "aep_app"
+    engines = application.state.container.engines
+    assert isinstance(engines, Engines)
+    assert engines.runtime.url.username == "aep_app"

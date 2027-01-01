@@ -930,7 +930,7 @@ and `maxAge` read from `WWW-Authenticate` (`max_age="…"`), and the step-up sto
 any other non-2xx → `ApiError { status, code, detail, requestId, errors, details, retryAfterSeconds }` from `parseError`
 (`details` is the body's `details` member, such as `{ "reason": "stale" }`; `retryAfterSeconds` is read from `Retry-After`), which accepts both the
 Problem Details body and the console's `{ "error": "…" }`. Nothing is replayed automatically. `403 csrf.failed` is an
-`ApiError`. `make console-types` runs `uv run --project ../aep python -c 'import json; from aep.api.main import app;
+`ApiError`. `make console-types` runs `AEP_ENV=dev uv run --project ../aep python -c 'import json; from aep.api.main import app;
 print(json.dumps(app.openapi()))' > console/web/openapi.json` and `openapi-typescript openapi.json -o src/api/schema.d.ts`;
 both files are committed and CI fails when regenerating changes them. `schema.d.ts` is never edited by hand: a work package regenerates it when it starts, and a merge conflict in it is resolved by regenerating.
 
@@ -1146,7 +1146,7 @@ forwarded with the new token; the IdP delays 200 ms so the second waits on the l
 `/console/config`, errors; no response body or header — `Set-Cookie` apart — contains the access token's or the refresh
 token's value, and the ID token appears only in the `redirect` field of `POST /auth/logout`); the autouse
 `no_token_in_any_body` fixture repeats the grep over every response body recorded in **every** test of the suite;
-`test_tokens_never_appear_in_logs` (capture the log records of a whole login, call and logout);
+`test_tokens_never_appear_in_logs` (capture the log records of a whole login, call and logout); `test_access_log_never_carries_the_query_string`;
 `test_dev_secret_matches_the_realm`; `test_aep_console_does_not_import_or_depend_on_aep`; `test_dev_users_match_the_realm_and_the_documents`;
 `test_fake_api_answers_me_for_the_user_of_the_token`; `test_fake_idp_signs_the_same_user_in_again_with_fresh_auth_time_on_max_age`;
 `test_fake_api_without_a_fixture_is_404_not_found` (in `console/server/tests/unit/test_fakes.py`).
@@ -1228,6 +1228,11 @@ layout; refusing decisions from tokens issued to a browser-only client; anything
   no proxy in front (the Vite development proxy and a production ingress) that buffers `text/event-stream`.
 - Never log a token, a cookie or an authorization header, not even at `DEBUG`; log the session's hash prefix and the
   subject. The `Authorization` header you build must not reach an exception message.
+- Never log a query string. The sign-in callback carries the authorization `code` and `state` in its query, and a
+  call a client gets wrong can carry a token there: the server's own access log is off (`--no-access-log`, or
+  `access_log=False` where the server is started from Python) and the one access line the console writes holds the
+  method, the path without its query, the status and the duration — the rule the platform's API follows since
+  WP-1.1 (02 §5). `test_access_log_never_carries_the_query_string` covers a login, a callback and a proxied call.
 - The policy has no `'unsafe-inline'` and no `'unsafe-eval'`. A component that writes a `<style>` element or a `style="…"`
   string, or uses `eval`, is replaced. React's `style={{ … }}` prop sets properties through the CSSOM and is allowed.
   With `require-trusted-types-for 'script'`, any library that assigns a string to `innerHTML` fails in the browser, which
@@ -2092,7 +2097,9 @@ Every file named `<area>` below was created empty by WP-11.3 (`src/api/<area>.ts
   `obligations` as key-values, `granted_by` and `would_be_granted_by` as lists of `principal`, `source`, `status` ("Binding <principal> would grant
   it"). No step-up is needed (an exempt call). `404 resource.not_found` for an unknown capability or subject: "Nothing found".
 - **Settings** (`/settings`). `getSettings` once: the body is `{ "settings", "settings_version" }` (02 §21.3); `settings_version` is held and sent back as
-  `If-Match` exactly as received. The page shows `settings` as the platform returns it, one section per member (`default_locale`, `default_timezone`,
+  `If-Match` exactly as received. The page shows `settings` as the platform returns it — `notifications.webhook_url` arrives masked
+  (`scheme://host sha256:<16 hex>`, 02 §21.3) and is shown as such with a "Replace" action that asks for a new address; the page never
+  sends the masked value back (the platform refuses it, `422 invalid`), and a patch that does not replace it leaves the key out — one section per member (`default_locale`, `default_timezone`,
   `budget`, `rate_limits`, `retention`, `approvals`, `notifications`, `planning`, `content_capture`, `model_policy`, `guards`, `routing`,
   `understanding`, `quality`, `access`), each leaf with its label and current value and a control of the kind its value has. The page holds no copy of the
   platform's rules: no class of a setting, no range, no ceiling, no list of tightenings. It does not say which keys wait for a second person (the dry
@@ -2326,10 +2333,10 @@ Every file named `<area>` below was created empty by WP-11.3 (`src/api/<area>.ts
 - **Releases — transitions.** `TransitionButtons` shows only the moves the caller's permissions allow from the release's status, each a button:
   `draft`→`validated` is automatic (no button); `validated`→`security_review` ("Submit for review", `platform.registry.submit`, only for the
   submitter); `security_review`→`approved` and →`rejected` (the composer above; `platform.registry.review`); `approved`→`active`,
-  `active`→`deprecated`, `deprecated`→`retired`, `suspended`→`active` (`platform.registry.activate`; the person who suspended may not lift it: the
+  `active`→`deprecated`, `deprecated`→`retired`, `suspended`→`active`, `deprecated`→`active` ("Reinstate", offered only when the release's pack has no active release; comment required; the same recent-sign-in rule as any transition) (`platform.registry.activate`; the person who suspended may not lift it: the
   platform says so and the page shows it); `active` or `deprecated`→`suspended` (`platform.killswitch`, reason required). A move that exists but is
   not allowed to this caller is shown disabled with the reason ("You need platform.registry.activate"). A button posts `{ "to", "comment" }`, and for `to: "approved"` also `"trust_tier"` — the tier the reviewer chose in the composer (the body of the approving transition, M8 WP-8.1 "Trust tier"; the comment still carries the line `Trust tier decided: <tier>`); moves
-  other than approve and reject take a comment field (required for `rejected`, `suspended`, `retired`, `suspended`→`active`). The `approved`→`active`
+  other than approve and reject take a comment field (required for `rejected`, `suspended`, `retired`, `suspended`→`active`, `deprecated`→`active`). The `approved`→`active`
   button states the platform's preconditions in a sentence (signature, a passing run recorded for this release, a stored containment report with no
   failed check, no collision, the policy file); the platform checks them and the page shows what it answers. Errors: `409 conflict.state` (`details`
   in words), `403 policy.denied` ("You submitted this release", "You set this stop"), `403 permission.missing`, `422 request.invalid`,

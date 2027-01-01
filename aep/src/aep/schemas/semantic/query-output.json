@@ -1,0 +1,127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "properties": {
+    "columns": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "derived": {
+            "enum": [
+              "previous",
+              "change",
+              "change_pct",
+              "share_pct"
+            ]
+          },
+          "format": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "of": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "type"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "interpretation": {
+      "type": "string"
+    },
+    "last_refresh_time": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "normalised": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "given": {
+            "type": "string"
+          },
+          "member": {
+            "type": "string"
+          },
+          "used": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "member",
+          "given",
+          "used"
+        ],
+        "type": "object"
+      },
+      "type": "array"
+    },
+    "query": {
+      "additionalProperties": true,
+      "type": "object"
+    },
+    "row_count": {
+      "minimum": 0,
+      "type": "integer"
+    },
+    "rows": {
+      "items": {
+        "type": "array"
+      },
+      "type": "array"
+    },
+    "truncated": {
+      "type": "boolean"
+    },
+    "verified": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "type": "string"
+        },
+        "verified_at": {
+          "type": "string"
+        },
+        "verified_by": {
+          "type": "string"
+        }
+      },
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "warnings": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    }
+  },
+  "required": [
+    "columns",
+    "rows",
+    "row_count",
+    "truncated",
+    "query",
+    "interpretation",
+    "normalised",
+    "verified",
+    "warnings"
+  ],
+  "type": "object"
+}

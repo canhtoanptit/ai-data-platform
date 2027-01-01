@@ -1,0 +1,30 @@
+apiVersion: aep.platform/v1
+kind: KnowledgeSource
+metadata:
+  id: kb.collections_policy
+  version: 1.0.0
+  owner: platform-samples
+  title: Collections policy
+  description: Policy documents pushed from the document store.
+spec:
+  loader:
+    type: push
+  parser: docling
+  classification: internal
+  chunking:
+    strategy: markdown_headings
+    maxTokens: 400
+    overlapTokens: 40
+  embeddingProfile: embedding-default
+  trusted: false
+  permission: kb.collections.read
+  aclSync:
+    maxAgeHours: 24
+    principalMap:
+    - from: SP-Collections-All
+      to: role:collections_analyst
+    - from: SP-Collections-Managers
+      to: role:collections_manager
+    broadPrincipals:
+    - Everyone
+    - All Staff

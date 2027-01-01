@@ -1,0 +1,27 @@
+apiVersion: aep.platform/v1
+kind: EvaluationSuite
+metadata:
+  id: collections.semantic_query
+  version: 1.0.0
+  owner: platform-samples
+  title: Semantic questions
+  description: Metric questions against the model.
+spec:
+  type: semantic_query
+  dataset: evaluations/datasets/semantic-query.jsonl
+  modes:
+  - mock
+  profiles:
+  - general-reasoning
+  repeat: 1
+  gates:
+  - metric: execution_rate
+    op: '>='
+    threshold: 0.95
+    minCases: 30
+  - metric: wrong_answer_rate
+    op: ==
+    threshold: 0
+  target:
+    capability: collections.metrics.ask
+    semanticModel: collections.metrics

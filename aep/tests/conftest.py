@@ -3,23 +3,35 @@ that this file imports."""
 
 import functools
 import os
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
 from contextlib import AbstractAsyncContextManager
+from typing import Any
 
 # AEP_ENV has no default (02 §19), and `aep.api.main` builds the application when it is imported: the suite
 # says what it is before anything of the platform is loaded, whatever the developer's shell has set.
 os.environ["AEP_ENV"] = "test"
 
+import httpx
 import pytest
+from fastapi import FastAPI
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from aep.api.main import create_app
+from aep.auth.jwks import StaticJwksProvider
 from aep.common.settings import Settings
 from aep.devtools.seed import SeedReport
+from aep.runtime.container import Container, build_container
 from aep.storage import session
 from aep.storage.engine import Engines
 from tests.support import db as test_db
+from tests.support.determinism import FixedClock
+from tests.support.pytools import temp_pack  # noqa: F401 - a fixture, found by name
+from tests.support.registry import EnablePack, make_enable_pack
+from tests.support.tokens import TokenFactory, bearer
 
 TenantSession = Callable[[str], AbstractAsyncContextManager[AsyncConnection]]
+TokenHeaders = Callable[..., dict[str, str]]
+AuditWritten = Callable[[], Awaitable[None]]
 
 
 @pytest.fixture
@@ -65,3 +77,70 @@ def tenant_session(engines: Engines) -> TenantSession:
 def reseed(db: Settings) -> Callable[[], Awaitable[SeedReport]]:
     """`await reseed()` after a test changed a seed row."""
     return functools.partial(test_db.reseed, db)
+
+
+# --- authentication and the HTTP client (WP-1.1) ------------------------------------------------------------
+
+
+@pytest.fixture
+def clock() -> FixedClock:
+    """The one clock of a test: the container's, and the token factory's — a token is minted at its now."""
+    return FixedClock()
+
+
+@pytest.fixture
+def tokens(clock: FixedClock) -> TokenFactory:
+    return TokenFactory(clock)
+
+
+@pytest.fixture
+async def container(clean_db: Settings, clock: FixedClock) -> AsyncIterator[Container]:
+    """The composition root on `aep_test`, verifying tokens against `TokenFactory.jwks()`."""
+    built = build_container(clean_db, clock=clock, keys=StaticJwksProvider(TokenFactory.jwks()))
+    yield built
+    await built.aclose()  # the application's lifespan has usually done it; closing twice is harmless
+
+
+@pytest.fixture
+async def app(container: Container) -> AsyncIterator[FastAPI]:
+    """The application around the test container, inside its lifespan — an ASGI transport sends no lifespan
+    events, and from WP-3.3 on the lifespan holds the task group every inline run starts in."""
+    application = create_app(container)
+    async with application.router.lifespan_context(application):
+        yield application
+
+
+@pytest.fixture
+async def client(app: FastAPI) -> AsyncIterator[httpx.AsyncClient]:
+    """`httpx.AsyncClient` on the ASGI app, no network: `client.get("/v1/me", headers=token_headers())`."""
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as http:
+        yield http
+
+
+@pytest.fixture
+def audit_written(container: Container) -> AuditWritten:
+    """`await audit_written()`: the `auth.denied` events queued so far are in the database. They are written
+    after the response by the lifespan's writer (`aep.auth.denials`); a repeat still inside its folding window
+    is not queued yet — move `clock` past the window and call `container.denials.flush_due()` for those."""
+    return container.denials.drain
+
+
+@pytest.fixture
+def token_headers(tokens: TokenFactory) -> TokenHeaders:
+    """`token_headers(user, org=None, **overrides)`: the `Authorization` header of a freshly minted token."""
+
+    def headers(
+        user: str = "alice", org: str | Sequence[str] | None = None, **overrides: Any
+    ) -> dict[str, str]:
+        return bearer(tokens.mint(user, org, **overrides))
+
+    return headers
+
+
+# --- the registry (WP-1.3, tests/support/registry.py) -------------------------------------------------------
+
+
+@pytest.fixture
+def enable_pack(container: Container) -> EnablePack:
+    """`await enable_pack("acme", "valid_minimal")`: the installer, below the interface's two-person rule."""
+    return make_enable_pack(container.registry)

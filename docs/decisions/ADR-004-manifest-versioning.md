@@ -11,7 +11,7 @@ versioned, and evolvable without breaking in-flight work or other packs.
 
 - **Envelope:** `apiVersion: aep.platform/v1`, `kind`, `metadata` (`id`, `version`, `owner`, `title`,
   `description`, `tags`), `spec`. YAML with camelCase keys.
-- **One JSON Schema per kind** in `aep/schemas/manifests/`, generated from the Pydantic manifest models and
+- **One JSON Schema per kind** in `aep/src/aep/schemas/manifests/` (package data, so the installed wheel carries them), generated from the Pydantic manifest models and
   committed, so packs can validate offline and reviewers can diff schema changes.
 - **Identity** is `(kind, id, version)`. Ids are lower-case dotted names with one grammar for every kind.
 - **Semantic versions.** Patch: wording. Minor: additive. Major: anything a caller or a pinned plan could break

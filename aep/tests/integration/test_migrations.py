@@ -56,11 +56,24 @@ def test_upgrade_from_empty(db: Settings, monkeypatch: pytest.MonkeyPatch) -> No
                 f"{schema}.{name}"
                 for schema, name in conn.execute(
                     "select table_schema, table_name from information_schema.tables"
-                    " where table_schema = any(%s)",
+                    " where table_schema = any(%s) and table_type = 'BASE TABLE'",
                     [list(SCHEMAS)],
                 )
             }
             assert created == set(tables.metadata.tables)
+            # The readable views of 03 §4.1 are views, not tables, and exist.
+            views = {
+                f"{schema}.{name}"
+                for schema, name in conn.execute(
+                    "select table_schema, table_name from information_schema.views"
+                    " where table_schema = any(%s)",
+                    [list(SCHEMAS)],
+                )
+            }
+            assert views == {"control.capabilities", "control.tools", "control.agents"}
+            assert conn.execute("select revision from control.registry_revision where id = 1").fetchone() == (
+                0,
+            )
             platform = conn.execute(
                 "select status, system from control.tenants where tenant_id = '_platform'"
             ).fetchone()

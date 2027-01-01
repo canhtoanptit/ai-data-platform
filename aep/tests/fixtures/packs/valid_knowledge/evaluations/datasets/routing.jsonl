@@ -1,0 +1,12 @@
+{"id": "p01", "text": "Search the policies for item 1", "as_user": "alice", "expected_capability": "kb.policies.search", "expected_mode": "run"}
+{"id": "p02", "text": "Search the policies for item 2", "as_user": "alice", "expected_capability": "kb.policies.search", "expected_mode": "run"}
+{"id": "p03", "text": "Search the policies for item 3", "as_user": "alice", "expected_capability": "kb.policies.search", "expected_mode": "run"}
+{"id": "p04", "text": "Search the policies for item 4", "as_user": "alice", "expected_capability": "kb.policies.search", "expected_mode": "run"}
+{"id": "p05", "text": "Search the policies for item 5", "as_user": "alice", "expected_capability": "kb.policies.search", "expected_mode": "run"}
+{"id": "c01", "text": "Search collections policy for rule 1", "as_user": "alice", "expected_capability": "kb.collections.search", "expected_mode": "run"}
+{"id": "c02", "text": "Search collections policy for rule 2", "as_user": "alice", "expected_capability": "kb.collections.search", "expected_mode": "run"}
+{"id": "c03", "text": "Search collections policy for rule 3", "as_user": "alice", "expected_capability": "kb.collections.search", "expected_mode": "run"}
+{"id": "c04", "text": "Search collections policy for rule 4", "as_user": "alice", "expected_capability": "kb.collections.search", "expected_mode": "run"}
+{"id": "c05", "text": "Search collections policy for rule 5", "as_user": "alice", "expected_capability": "kb.collections.search", "expected_mode": "run"}
+{"id": "n01", "text": "Unrelated request number 1", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n02", "text": "Unrelated request number 2", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}

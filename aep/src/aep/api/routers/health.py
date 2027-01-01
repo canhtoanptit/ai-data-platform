@@ -5,10 +5,10 @@ from fastapi import APIRouter, FastAPI, Request
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from aep.common.settings import Settings
+from aep.api.body import StrictJsonRoute
 from aep.storage.engine import Engines
 
-router = APIRouter(prefix="/v1/health", tags=["health"])
+router = APIRouter(prefix="/v1/health", tags=["health"], route_class=StrictJsonRoute)
 
 ReadinessCheck = Callable[[], Awaitable[None]]
 
@@ -28,16 +28,11 @@ def database_check(engines: Engines) -> ReadinessCheck:
 
 def _checks(app: FastAPI) -> Mapping[str, ReadinessCheck]:
     # The checks live on the application so that a test can replace them; by default they are built once,
-    # from the application's settings. The policy decision point and the registry cache join here with the
-    # work packages that add them.
+    # on the container's pools — the ones the requests use. The policy decision point and the registry cache
+    # join here with the work packages that add them.
     checks: Mapping[str, ReadinessCheck] | None = getattr(app.state, "readiness_checks", None)
     if checks is None:
-        engines: Engines | None = getattr(app.state, "engines", None)
-        if engines is None:
-            settings: Settings = app.state.settings
-            engines = Engines(settings)
-            app.state.engines = engines
-        checks = {"database": database_check(engines)}
+        checks = {"database": database_check(app.state.container.engines)}
         app.state.readiness_checks = checks
     return checks
 

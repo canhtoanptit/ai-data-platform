@@ -1,0 +1,37 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: valid_action
+  version: 1.0.0
+  owner: platform-samples
+  title: Valid Action
+  description: A fixture pack for validator tests.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: isolated_remote
+  dependsOn: []
+  permissions:
+  - id: collections.case.read
+    description: Read a collections case
+  - id: collections.advice.read
+    description: Ask the case advisor
+  - id: collections.promises.write
+    description: Record and cancel promises to pay
+  - id: collections.quality.review
+    description: Review answers that used a tool
+    sensitive: true
+  roleBindings:
+  - principal: role:collections_agent
+    permissions:
+    - collections.case.read
+    - collections.advice.read
+  - principal: role:collections_team_lead
+    permissions:
+    - collections.promises.write
+  quality:
+    owner: collections-owners
+    reviewPermission: collections.quality.review
+    failureModes: []
+    objectives:
+    - capability: collections.case.advise
+      minPassShare: 0.9
