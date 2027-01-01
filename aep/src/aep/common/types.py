@@ -52,14 +52,17 @@ class StrictBody(ContractModel):
 
 
 class ExecutionBudget(ContractModel):
-    max_tasks: int = 8
-    max_parallel_tasks: int = 3
-    max_agent_hops: int = 4  # call-chain depth: plan task -> agent -> capability (05 §7)
-    max_runtime_seconds: int = 120
-    max_model_calls: int = 12
-    max_tool_calls: int = 20
-    max_tokens: int = 60_000
-    max_cost_usd: Decimal = Decimal("0.50")
+    # Bounds (02 §3.5): a run that may release nothing, or that has no time, would only wait for its deadline,
+    # so these three are at least 1; a count, the tokens and the cost may be 0 (nothing of that kind allowed).
+    # A tenant's per-request budget is one of these, so a setting below a bound is refused with it.
+    max_tasks: int = Field(8, ge=1)
+    max_parallel_tasks: int = Field(3, ge=1)
+    max_agent_hops: int = Field(4, ge=0)  # call-chain depth: plan task -> agent -> capability (05 §7)
+    max_runtime_seconds: int = Field(120, ge=1)
+    max_model_calls: int = Field(12, ge=0)
+    max_tool_calls: int = Field(20, ge=0)
+    max_tokens: int = Field(60_000, ge=0)
+    max_cost_usd: Decimal = Field(Decimal("0.50"), ge=0)
 
 
 class Actor(ContractModel):

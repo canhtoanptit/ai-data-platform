@@ -37,7 +37,7 @@ def test_defaults_load_with_only_the_environment_named(settings: Settings) -> No
     assert settings.http_port == 8100
     assert settings.metrics_port == 9464
     assert settings.cors_origins == ["http://localhost:3000", "http://localhost:5173"]
-    assert settings.db_runtime_url == "postgresql+asyncpg://aep_app:aep_app@localhost:5432/aep"
+    assert settings.db_runtime_url == "postgresql+asyncpg://aep_app:aep_app@localhost:5440/aep"
     assert settings.auth_group_attributes == {
         "team": "/teams",
         "department": "/departments",
@@ -237,7 +237,7 @@ def test_prod_refuses_autoload(settings: Settings) -> None:
     ],
 )
 def test_prod_refuses_dev_database_password(settings: Settings, field: str, variable: str) -> None:
-    dev_url = "postgresql+asyncpg://aep_app:aep_app@localhost:5432/aep"
+    dev_url = "postgresql+asyncpg://aep_app:aep_app@localhost:5440/aep"
     with pytest.raises(ValueError, match=variable):
         _prod(**{field: dev_url}).validate_for_env()
 
@@ -300,6 +300,20 @@ def test_ranges_are_enforced(settings: Settings) -> None:
         Settings(reconcile_delays_s="5,30")
     with pytest.raises(ValidationError):
         Settings(txn_ttl_s=301)
+
+
+@pytest.mark.parametrize(("value", "valid"), [(1, False), (2, True), (3, True), (5, True), (6, False)])
+def test_compound_max_parts_is_two_to_five(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch, value: int, valid: bool
+) -> None:
+    """`AEP_COMPOUND_MAX_PARTS` (02 §19, WP-4.5): 3 by default; a compound request answers 2 to 5 parts."""
+    assert settings.compound_max_parts == 3
+    monkeypatch.setenv("AEP_COMPOUND_MAX_PARTS", str(value))
+    if valid:
+        assert Settings().compound_max_parts == value
+    else:
+        with pytest.raises(ValidationError):
+            Settings()
 
 
 # Rows of the 02 §19 table that are not `Settings` fields, with the reason. None today: the two OTEL_* rows

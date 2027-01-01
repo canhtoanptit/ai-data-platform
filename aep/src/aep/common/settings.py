@@ -66,11 +66,11 @@ class Settings(BaseSettings):
     cors_origins: CommaList = ["http://localhost:3000", "http://localhost:5173"]
 
     # Passwords live in these URLs, so none of them is shown by repr().
-    db_runtime_url: str = Field("postgresql+asyncpg://aep_app:aep_app@localhost:5432/aep", repr=False)
-    db_control_url: str = Field("postgresql+asyncpg://aep_control:aep_control@localhost:5432/aep", repr=False)
-    db_ops_url: str = Field("postgresql+asyncpg://aep_ops:aep_ops@localhost:5432/aep", repr=False)
+    db_runtime_url: str = Field("postgresql+asyncpg://aep_app:aep_app@localhost:5440/aep", repr=False)
+    db_control_url: str = Field("postgresql+asyncpg://aep_control:aep_control@localhost:5440/aep", repr=False)
+    db_ops_url: str = Field("postgresql+asyncpg://aep_ops:aep_ops@localhost:5440/aep", repr=False)
     db_migrations_url: str = Field(
-        "postgresql+psycopg://aep_migrator:aep_migrator@localhost:5432/aep", repr=False
+        "postgresql+psycopg://aep_migrator:aep_migrator@localhost:5440/aep", repr=False
     )
     # Dev and test only: filled in by `_fill_env_defaults`; elsewhere the job that runs a purge supplies it.
     db_purge_url: str | None = Field(None, repr=False)
@@ -125,6 +125,13 @@ class Settings(BaseSettings):
 
     sync_timeout_s: int = Field(25, ge=5, le=120)
     inline_detached_max_per_subject: int = Field(3, ge=1, le=20)
+    # The progress stream (02 §5.4): streams one subject holds open at once in one process, and a stream's
+    # longest life before the server ends it for the client to resume.
+    stream_max_per_subject: int = Field(5, ge=1, le=50)
+    stream_max_seconds: int = Field(900, ge=30, le=3600)
+    # Starts of a candidate evaluation, and of a containment check, per release and kind per day (02 §6); the
+    # endpoints that read it are WP-8.1's.
+    release_check_starts_per_day: int = Field(10, ge=1, le=1000)
     confirmation_ttl_s: int = Field(900, ge=60, le=3600)
     reconcile_delays_s: Annotated[list[int], NoDecode] = Field([5, 30, 120], min_length=3, max_length=3)
     proposal_ttl_s: int = 86400
@@ -181,7 +188,7 @@ class Settings(BaseSettings):
         relaxed = str(filled.get("env")) in _NON_PRODUCTION_ENVS
         if relaxed:
             filled.setdefault("operator_tenant", "acme")
-            filled.setdefault("db_purge_url", "postgresql+asyncpg://aep_purge:aep_purge@localhost:5432/aep")
+            filled.setdefault("db_purge_url", "postgresql+asyncpg://aep_purge:aep_purge@localhost:5440/aep")
         # The development stack gets the sample pack; test, staging and production get none unless told.
         filled.setdefault("packs_autoload", "sample_pack" if str(filled.get("env")) == "dev" else "")
         filled.setdefault("registry_auto_approve", relaxed)

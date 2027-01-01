@@ -5,16 +5,19 @@
       "properties": {
         "maxRuntimeSeconds": {
           "default": 90,
+          "minimum": 1,
           "title": "Maxruntimeseconds",
           "type": "integer"
         },
         "maxSteps": {
           "default": 8,
+          "minimum": 1,
           "title": "Maxsteps",
           "type": "integer"
         },
         "maxToolCalls": {
           "default": 10,
+          "minimum": 1,
           "title": "Maxtoolcalls",
           "type": "integer"
         }

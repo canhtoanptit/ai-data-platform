@@ -117,3 +117,38 @@ def tool_executions(tenant_id: str, request_id: str) -> list[dict[str, Any]]:
         t=tenant_id,
         r=request_id,
     )
+
+
+def plans(tenant_id: str, request_id: str) -> list[dict[str, Any]]:
+    """The request's stored plans — a planner's attempts — in revision order."""
+    return _rows(
+        tenant_id,
+        "select plan_id, status, revision_count, plan, validation from runtime.plans"
+        " where tenant_id = :t and request_id = :r order by revision_count",
+        t=tenant_id,
+        r=request_id,
+    )
+
+
+def task_runs(tenant_id: str, request_id: str) -> list[dict[str, Any]]:
+    """The tasks of the request's run, with the engine that ran them."""
+    return _rows(
+        tenant_id,
+        "select t.task_id, t.status, t.input, t.started_at, t.finished_at, w.engine"
+        " from runtime.task_runs t join runtime.workflow_runs w on w.workflow_id = t.workflow_id"
+        " where t.tenant_id = :t and w.request_id = :r order by t.task_id",
+        t=tenant_id,
+        r=request_id,
+    )
+
+
+def planner_calls(tenant_id: str, request_id: str) -> int:
+    """How many model calls the request made for its plan (`runtime.model_calls`, purpose `plan`)."""
+    found = _rows(
+        tenant_id,
+        "select count(*) as n from runtime.model_calls where tenant_id = :t and request_id = :r"
+        " and purpose = 'plan'",
+        t=tenant_id,
+        r=request_id,
+    )
+    return int(found[0]["n"])

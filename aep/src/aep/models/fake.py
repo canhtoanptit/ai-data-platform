@@ -133,7 +133,9 @@ class FakeModelGateway:
         )
 
     async def structured(self, request: ChatRequest, schema: type[T], ctx: ModelCallContext) -> T:
-        request = request.model_copy(update={"response_schema": schema.model_json_schema()})
+        # As the real gateway: a schema the caller supplied is sent as it is (WP-4.3).
+        if request.response_schema is None:
+            request = request.model_copy(update={"response_schema": schema.model_json_schema()})
         errors = ""
         for attempt in (1, 2):
             result = await self.chat(request, ctx)

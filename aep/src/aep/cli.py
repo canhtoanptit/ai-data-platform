@@ -42,6 +42,8 @@ app.add_typer(tenants_app, name="tenants")
 tenants_app.add_typer(service_client_app, name="service-client")
 policies_app = typer.Typer(help="The policy bundle OPA serves (04 §4.2).", no_args_is_help=True)
 app.add_typer(policies_app, name="policies")
+jobs_app = typer.Typer(help="The worker's periodic jobs (05 §14).", no_args_is_help=True)
+app.add_typer(jobs_app, name="jobs")
 
 
 @app.callback()
@@ -168,6 +170,7 @@ def registry_validate(
 ) -> None:
     """Validate a pack against every rule of 08 §12; exit 1 when there is an error. Warnings never fail it."""
     # Imported here: the registry is needed by this command only.
+    from aep.planning.validator import ExampleChecker
     from aep.registry.loader import load_pack
     from aep.registry.validator import validate_pack
 
@@ -186,6 +189,7 @@ def registry_validate(
         granted_tier=requested,
         existing={},
         internal_hosts=settings,
+        plan_checker=ExampleChecker(),  # rule C10 in full: each plan example through the plan validator
     )
     if as_json:
         typer.echo(report.model_dump_json(indent=2))
@@ -465,3 +469,31 @@ def policies_test(
         typer.echo(f"failed: {exc}", err=True)
         raise typer.Exit(1) from None
     typer.echo(f"passed: the bundle ({info.revision}) and the policy tests of {len(packs)} packs")
+
+
+@jobs_app.command("list")
+def jobs_list() -> None:
+    """List the jobs: name, interval, and the ops session each opens. Reads nothing but the code."""
+    from aep.worker.jobs import JOBS
+
+    for name, spec in sorted(JOBS.items()):
+        typer.echo(f"{name:16} every {spec.interval_seconds:>4}s  ops session: {spec.ops_session or '-'}")
+
+
+@jobs_app.command("run")
+def jobs_run(
+    name: Annotated[str, typer.Argument(help="The job's name, as `aep jobs list` shows it.")],
+) -> None:
+    """Run one job once against the configured database and print its counts."""
+    from aep.worker.jobs import JOBS, JobContext
+
+    spec = JOBS.get(name)
+    if spec is None:
+        typer.echo(f"no job {name!r}; `aep jobs list` shows them", err=True)
+        raise typer.Exit(2)
+
+    async def work(container: "Container") -> dict[str, int]:
+        return await spec.fn(JobContext.of(container))
+
+    counts = _run(_settings(), work)
+    typer.echo(f"{name}: ok " + " ".join(f"{key}={value}" for key, value in sorted(counts.items())))

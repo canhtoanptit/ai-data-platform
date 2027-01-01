@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "period": {"type": "string", "pattern": "^[0-9]{4}-Q[1-4]$"}
+  },
+  "required": ["period"]
+}

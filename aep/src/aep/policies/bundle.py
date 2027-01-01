@@ -62,6 +62,7 @@ from aep.common.clock import Clock, SystemClock
 from aep.common.hashing import canonical_json, sha256_hex
 from aep.common.issues import Issue, error
 from aep.policies.models import BundleSource
+from aep.sdk.pack_yaml import load_pack_yaml
 
 # The image the stack runs (deploy/compose/aep.yml), by digest: the multi-architecture index, so the same pin
 # serves an arm64 laptop and an amd64 runner.
@@ -564,7 +565,7 @@ def file_hash(path: Path) -> str:
 def pack_id_of(pack_dir: Path) -> str:
     """The id the pack gives itself in `pack.yaml` (rule V2 holds it equal to the directory's name)."""
     try:
-        document = yaml.safe_load((pack_dir / "pack.yaml").read_text(encoding="utf-8"))
+        document = load_pack_yaml((pack_dir / "pack.yaml").read_text(encoding="utf-8"))
         candidate = document["metadata"]["id"]
     except (OSError, yaml.YAMLError, KeyError, TypeError):
         candidate = None

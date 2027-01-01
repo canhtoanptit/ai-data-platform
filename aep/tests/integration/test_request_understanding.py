@@ -43,8 +43,10 @@ async def test_the_gazetteer_is_in_the_registry_not_only_on_disk(container: Cont
         row = await cursor.fetchone()
     assert row is not None and row[0]["danang"] == ["Da Nang", "Danang"]
     snapshot = await container.registry.cache.current()
-    [location] = snapshot.entity_types_for("acme")
-    assert location.values["hcmc"] == ["Ho Chi Minh City", "Saigon", "HCMC"]
+    types = {t.entity_type_id: t for t in snapshot.entity_types_for("acme")}
+    # The location, and since WP-4.3 the fiscal quarter of the planner's comparison.
+    assert sorted(types) == ["sample.fiscal_quarter", "sample.location"]
+    assert types["sample.location"].values["hcmc"] == ["Ho Chi Minh City", "Saigon", "HCMC"]
 
 
 async def test_a_weather_question_is_classified_by_its_pattern_and_routed(

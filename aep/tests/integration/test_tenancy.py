@@ -326,7 +326,7 @@ async def test_ops_session_requires_allowed_job(db: object) -> None:
         assert engines.ops.pool.checkedout() == 0
     finally:
         await engines.dispose()
-    assert {"retention_sweep", "usage_rollup", "audit_export", "janitor"} == ALLOWED_OPS_JOBS
+    assert {"retention_sweep", "usage_rollup", "audit_export", "janitor", "outbox_relay"} == ALLOWED_OPS_JOBS
 
 
 # --- the catalogue ------------------------------------------------------------------------------------------

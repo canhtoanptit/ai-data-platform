@@ -86,12 +86,16 @@ def next_question(signals: RoutingSignals, capability: CandidateCapability | Non
         name = hints.entity_for_input.get(asked, asked) if signals.strategy == "single" else asked
         if name in intent.ambiguous_mentions:
             return ask.ask_ambiguous(name, intent.ambiguous_mentions[name], hints)
-        if name in intent.unresolved_mentions:
+        if name in intent.unresolved_mentions and name in hints.mentions:
             return ask.ask_unresolved(name, hints)
         return ask.ask_missing(name, hints)
     if signals.strategy == "plan":
         return None
     for name in intent.unresolved_mentions:
+        # A mention with no words to quote — a lookup the request's three did not reach — was not searched,
+        # so it is asked for as a missing input, not reported as not found (05 §4.3, §4.5).
+        if name not in hints.mentions:
+            return ask.ask_missing(name, hints)
         return ask.ask_unresolved(name, hints)
     for name, options in intent.ambiguous_mentions.items():
         return ask.ask_ambiguous(name, options, hints)

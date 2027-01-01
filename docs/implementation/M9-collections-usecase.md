@@ -1,8 +1,10 @@
 # M9 — Use Case: Collections Intelligence
 
 **Outcome.** The repository's existing data platform becomes a governed assistant, delivered as one domain pack
-plus changes to three existing components (Cube, the collections API, the portal). No file under `aep/src`
-changes in this milestone except where a work package says so explicitly.
+plus changes to three existing components (Cube, the collections API, the portal). The pack and everything that
+belongs to the use case alone live in `usecases/collections/`, outside the platform's tree, and reach a running
+platform **as a release**, like any third party's ([ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md)).
+No file under `aep/src` changes in this milestone except where a work package says so explicitly.
 
 **Exit criteria** — the seven journeys of [usecases/02 §1.2](../usecases/02-collections-pack.md):
 
@@ -17,8 +19,34 @@ changes in this milestone except where a work package says so explicitly.
 Asking, approving and reviewing are done in the console of [M11](./M11-console.md), not in `web/`: WP-9.6, the
 portal, needs WP-11.4 and WP-11.5.
 
-Before starting: `make stack-up && make local-build && make aep-durable-up` must work, and `make aep-verify`
-must be green. Rules for every work package: [00-plan.md §3](./00-plan.md).
+Before starting: `make aep-up && make aep-durable-up` (the platform, alone: it has its own Postgres, WP-4.6) must work,
+`make stack-up && make local-build` (the demonstration application's warehouse, which this use case reads) must work, and `make aep-verify`
+must be green. WP-8.4 and WP-8.5 (the SDK wheel, the clients, `aepctl`) are merged before WP-9.3. A submitter reads its release's evidence through `GET /v1/registry/releases/{id}/checks` (WP-8.1), so nothing of WP-11.1 is needed.
+
+### Where the use case lives (ADR-027)
+
+| What | Where | How it is started, tested, delivered |
+|---|---|---|
+| The pack (`collections_pack`) | `usecases/collections/pack/` — was `domain_packs/collections_pack/`; the pack id is unchanged | Built and submitted as a release with `aepctl` (`make collections-release`); never autoloaded |
+| Its systems: `cube`, the `cube_reader` role and grants | `usecases/collections/compose.yml`, a fragment merged over the demonstration application's `docker-compose.yml` (which is not changed): `make collections-up` starts the demonstration application's `postgres`, `api`, `web` with it, adds `cube`, and joins `api`, `cube` and `web` to the platform's network `aep-usecases` under the aliases `collections-api`, `collections-cube`, `collections-web` | `make collections-down`. **The use case has its own targets for everything it starts** — `collections-up`, `collections-pipeline-up`, `collections-down` — each running compose with both files. The demonstration application's own `make stack-up` and `make pipeline-up` recreate `api` and `web` from the root file alone and drop the fragment's network and aliases, so they are **not used while the use case is up** |
+| The parts of the demonstration application this use case changes | `api/`, `cube/`, `anz_banking/`, `web/` — unchanged locations, changed only by the work packages below | `make api-test`, `make web-test` as before |
+| The pack's unit tests | `usecases/collections/tests/unit/` — with `aep.sdk.testing` and only the `aep-sdk` wheel installed (WP-8.4) | `make collections-test` |
+| End-to-end tests | `usecases/collections/tests/e2e/` — through `aep-client` against a running platform and the use case's systems, as `alice`, `bob`, `erin`, `dave` (the personas of usecases/02 §1; the same four everywhere) | `make collections-e2e` |
+| Its pipeline | `.github/workflows/collections.yml` (its own): the pack's unit tests, `opa test` on the pack's policies, and the bundle build — and nothing more; it runs no end-to-end test and uses no released image | |
+| The hosts its manifests call | `collections-api:8000`, `collections-cube:4000` in `egress.allowedHosts` and in the semantic model's `baseUrl` | The operator admits both in **two** settings, `AEP_INTERNAL_HOSTS` (may be called) and `AEP_FIRST_PARTY_HOSTS` (may be sent the platform's transaction token; a `transaction_token` tool and a semantic model's `baseUrl` validate only against it — without it the pack does not validate), in `.env` locally; the platform's compose file passes both into `aep-api` and `aep-worker` (07 §2.3); `make collections-up` checks both and says what to add (07 §2.6) |
+| Paths in `.env` | `AEP_EXTRA_PACK_DIRS`, `AEP_EXTRA_FIXTURES_DIR`, `AEP_DEV_TXN_KEY_FILE` | Written from the repository root; the Makefile makes them absolute before passing them on (07 §2.6) |
+| Signing in from the use case's tests and scripts | `usecases/collections/tests/e2e/conftest.py`; `scripts/release_dev.py` | While everything is in one repository the use case gets a person's token with `make -s aep-token USER=<name>` and passes it as `AEPCTL_ACCESS_TOKEN` or a `StaticToken` — **a named monorepo shortcut**, like `AEP_DEV_TXN_KEY_FILE`; what replaces it when the repositories split is under "Left open" (deep dive 10 §9). The development realm and seed are a fixture shared by the use cases in this repository; `collections_manager` is named there; a use case bringing its own development users is also under "Left open" |
+
+**Tests move, assertions do not.** A test this milestone names as `aep/tests/integration/test_collections_*.py` or `aep/tests/e2e/test_collections_*.py` is written under
+`usecases/collections/tests/` and asserts the same thing. One that only needs the pack's files and the SDK is a unit test. One that needs a running platform is an end-to-end test
+through the public interface (and through `aepctl pack validate`, `aepctl eval run` and `aepctl eval get` for "the pack validates" and "the routing dataset passes"). The platform's own in-process fixtures
+(`FakeCube`, `registry_with`, the local Temporal test server, `respx` stubs of the collections API) are **not** available to a use case: what they proved about the *platform* (approvals bound to a payload, a write replayed once, taint) is
+the platform's scenarios T05, T14, T18, T19 and S43–S47, already tested there with test packs; what a collections test adds is about *this pack's* manifests and journeys. Where an assertion needs a fault (a connection dropped after a load started, a checksum that changed), the use case carries a small fault-injecting stand-in for the collections API; its contract is the deliverable of WP-9.5 (`usecases/collections/fault_api/`, compose profile `fault`, `make collections-up FAULT=1`).
+The Cube negative cases (a token with the wrong audience, an expired one) need a token signed with the platform's key: while the use case is in the platform's repository the test reads the development key from `AEP_DEV_TXN_KEY_FILE`
+(default `.dev/txn_signing_key.pem`); in a separate repository that becomes a key pair the use case's own test compose gives to Cube. Any scripted model responses the pack needs for the local stack are in its own
+`evaluations/fixtures/llm/`, which the platform's mock model reads through `AEP_EXTRA_FIXTURES_DIR=./usecases/collections/pack` (WP-4.6).
+
+Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 ---
 
@@ -26,7 +54,7 @@ must be green. Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 **Goal.** Cube runs locally against the marts, trusts only platform transaction tokens, and enforces row and
 column rules from the caller's identity.
-**Size.** M · **Use the stronger model.** · **Depends on.** WP-5.4, WP-8.2
+**Size.** M · **Use the stronger model.** · **Depends on.** WP-5.4, WP-8.2, WP-8.4, WP-8.5
 **Read first.** usecases/02 §4 (all); 07 §2.3 (the `cube` service), §3.1; 02 §18; 04 §5;
 [ADR-012](../decisions/ADR-012-semantic-layer.md). Then Cube's documentation for the pinned version: access
 policies, `context_to_groups`, JWT configuration, the REST API.
@@ -38,12 +66,14 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 | `cube/cube.py` | usecases/02 §4.2 |
 | `cube/model/cubes/collection_cases.yml`, `agents.yml` | Environment-driven table names, `public: false`, the measures and the `open_cases` segment of usecases/02 §4.2; a `description` on every member the view includes, and a `title` where the name is not self-explanatory |
 | `cube/model/views/collections.yml` | The view and its `access_policy` |
-| `deploy/compose/aep.yml` | Service `cube` in profile `aep` (07 §2.3): Postgres as `cube_reader`, development mode off, key set from `aep-api`, issuer `aep-tts`, audience `cube`, `COLLECTIONS_TENANT_ID`, `MARTS_SCHEMA`; no SQL-API port |
+| `usecases/collections/compose.yml` | Service `cube`, moved out of the platform's compose file (07 §2.1): the demonstration application's `postgres` as `cube_reader`, development mode off, key set `CUBEJS_JWK_URL: http://aep-api:8100/v1/.well-known/jwks.json` (the platform's, over the network `aep-usecases`), issuer `aep-tts`, audience `cube`, `COLLECTIONS_TENANT_ID`, `MARTS_SCHEMA`; **host port of `cube`: none** (no SQL-API port; the REST API is on `collections-cube:4000` inside the network, and `make collections-up` publishes `4000` on `127.0.0.1` only for the developer's `curl`); alias `collections-cube` on `aep-usecases`, declared `external: true`. The demonstration application's `api` and `web` join the same network under `collections-api` and `collections-web`; the alias of `api` is `${COLLECTIONS_API_REAL_ALIAS:-collections-api}` so that the fault profile can hand `collections-api` to the stand-in (WP-9.5). A one-shot service `cube-reader-setup` runs the role and grant SQL below against the warehouse (the part `deploy/postgres/init-aep.sh` no longer has) |
+| `usecases/collections/{README.md,pyproject.toml,tests/}`, `.github/workflows/collections.yml`, `Makefile` | The use case's skeleton, created here as the first of the milestone. Targets (each runs compose with both files, `-f docker-compose.yml -f usecases/collections/compose.yml`): `collections-up`, `collections-pipeline-up`, `collections-down`, `collections-test` (depends on `aep-sdk-build`), `collections-e2e`, `collections-release`, `collections-release-dev` (the last three filled in by WP-9.3). `pyproject.toml`: `aep-sdk` (from the built wheel, `../../dist/sdk`), `aep-client` and `aepctl` by path (WP-8.4, WP-8.5). The workflow `collections.yml` runs the pack's unit tests, `opa test` on the pack's policies and the bundle build — nothing about an image or an end-to-end test. `collections-up` fails with the instruction to run `make aep-up` when the network `aep-usecases` is missing, and prints the lines to add to `.env` (`AEP_INTERNAL_HOSTS` and `AEP_FIRST_PARTY_HOSTS`) when the platform's `aep-api` does not list `collections-api` and `collections-cube` in both |
+| `usecases/collections/scripts/cube_reader_setup.sh` (run by the service `cube-reader-setup`) | The role and grant SQL, **reproduced from the platform's former init script, verbatim** (it is being deleted there and would otherwise exist only in history): `ensure_role cube_reader cube_reader ""` with the helper of 07 §3.1 (`psql -tAc "select 1 from pg_roles where rolname = '$1'" \| grep -q 1 \|\| psql -c "create role \"$1\" login password '$2' $3"`), then `psql -c "do \$\$ begin if exists (select 1 from pg_namespace where nspname = '${MARTS_SCHEMA}') then execute 'grant usage on schema ${MARTS_SCHEMA} to cube_reader'; execute 'grant select on all tables in schema ${MARTS_SCHEMA} to cube_reader'; execute 'alter default privileges in schema ${MARTS_SCHEMA} grant select on tables to cube_reader'; end if; end \$\$;"`. Idempotent; the schema may not exist until dbt has run |
 | `anz_banking/dbt_project.yml` | `on-run-end` grant to `cube_reader` for the marts schema, only when `target.type == 'postgres'` |
 | `cube/docker-compose.yml` | Pin the image (no `latest`); otherwise unchanged — it remains the Snowflake path |
 | `cube/README.md` | Both modes; a "Verified behaviour" section with the three answers below |
-| `aep/tests/e2e/test_cube_access.py` | The access matrix |
-| `aep/tests/e2e/conftest.py` | `mint_txn_token(user, audience, **overrides)` using the development signing key. Its claims are the platform's (02 §18): `roles` (the user's realm roles), `groups` (the caller's level in this pack's own names — `alice` `["collections_analyst"]`, `bob` `["collections_team_lead"]` with `team = late_stage`, `erin` `["collections_manager"]`, a plain employee `[]`), `team`, `tenant_id`; any of them can be overridden |
+| `usecases/collections/tests/e2e/test_cube_access.py` | The access matrix |
+| `usecases/collections/tests/e2e/conftest.py` | Two parts. (1) `mint_txn_token(user, audience, **overrides)` using the development signing key (`AEP_DEV_TXN_KEY_FILE`, see "Where the use case lives"). Its claims are the platform's (02 §18): `roles` (the user's realm roles), `groups` (the caller's level in this pack's own names — `alice` `["collections_analyst"]`, `bob` `["collections_team_lead"]` with `team = late_stage`, `erin` `["collections_manager"]`, a plain employee `[]`), `team`, `tenant_id`; any of them can be overridden. (2) **Fixtures by persona** — `alice`, `bob`, `erin`, `dave` — each an `AepClient` whose `StaticToken` is `make -s aep-token USER=<name>` run once per session and fetched again when less than a minute of its life is left (the named monorepo shortcut above) |
 
 ### Specification notes
 
@@ -78,7 +108,7 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 
 ### Tests
 
-`aep/tests/e2e/test_cube_access.py` — needs the stack and built marts; tokens minted directly, no platform call:
+`usecases/collections/tests/e2e/test_cube_access.py` — needs the platform, the use case's systems and built marts; tokens minted directly, no platform call:
 
 | Case | Asserts |
 |---|---|
@@ -102,13 +132,14 @@ policies, `context_to_groups`, JWT configuration, the REST API.
 | `test_measures_match_reference_sql` | Cure rate, kept rate and right-party-contact rate equal the same figures computed by SQL over the marts |
 | `test_grants_survive_dbt_build` | After `make local-build`, the same query still works |
 | `test_readyz` | |
+| `test_aliases_are_answered_by_this_use_cases_services` | `collections-cube:4000/readyz` answers `200` from Cube and `collections-api:8000/api/health` from the collections API (or, under `FAULT=1`, the stand-in's `/__whoami` says `collections-api-fault`); an alias another project also claims would answer otherwise — the platform would send a transaction token to whichever answers |
 
 ### Acceptance
 
 ```bash
-make stack-up && make local-build && make aep-up
-cd aep && uv run pytest -m e2e tests/e2e/test_cube_access.py
-docker compose -f ../docker-compose.yml -f ../deploy/compose/aep.yml --profile aep port cube 15432 2>&1 | grep -qi "no port" && echo "sql api not published"
+make aep-up && make stack-up && make local-build && make collections-up
+cd usecases/collections && uv run pytest -m e2e tests/e2e/test_cube_access.py
+docker compose -f ../../docker-compose.yml -f compose.yml --project-directory ../.. port cube 15432 2>&1 | grep -qi "no port" && echo "sql api not published"
 ```
 
 ### Out of scope
@@ -131,7 +162,7 @@ beyond keeping it working.
 
 **Goal.** The existing API verifies who is calling — a signed-in user or the platform acting for one — and
 applies the same row and column rules as Cube.
-**Size.** M · **Use the stronger model.** · **Depends on.** WP-5.4, WP-8.2
+**Size.** M · **Use the stronger model.** · **Depends on.** WP-5.4, WP-8.2, WP-9.1
 **Read first.** usecases/02 §1.1 (the groups), §10; 04 §2.2, §3.1–§3.2; 02 §18; then `api/app/main.py`,
 `config.py`, `rate_limit.py`, every file in `api/app/routers/`, and `api/tests/test_api.py` for the
 repository's testing style.
@@ -147,7 +178,7 @@ repository's testing style.
 | `api/app/routers/*.py` | The role requirement of each endpoint; scoping and masking in `cases.py`, `metrics.py`, `agents.py` |
 | `api/app/rate_limit.py` | Key on the caller's subject; client address only when authentication is disabled |
 | `api/app/routers/chat.py` | `Deprecation: true` and a `Link` header to the assistant; requires a collections role |
-| `deploy/compose/aep.yml` | Environment for `api`: the two issuers and the tenant id. `AUTH_MODE` stays `disabled` here until WP-9.6 switches it. |
+| `usecases/collections/compose.yml` (created by WP-9.1; this work package edits it and uses its targets) | Environment for `api`: the two issuers (Keycloak's key set at `http://keycloak:8080/realms/aep/protocol/openid-connect/certs` and the platform's at `http://aep-api:8100/v1/.well-known/jwks.json`, both on `aep-usecases`) and the tenant id. `AUTH_MODE` stays `disabled` here until WP-9.6 switches it. |
 | `api/tests/test_auth.py`, `test_authz.py` | Below |
 | `api/README` section or `README.md` | The authentication modes |
 
@@ -227,7 +258,7 @@ mode: their callers send no token and so hold every level and `data_steward`.
 
 ```bash
 make api-test                                              # existing tests + the two new files
-make stack-up && curl -fsS localhost:8000/api/metrics/summary | python -m json.tool
+make collections-up && curl -fsS localhost:8000/api/metrics/summary | python -m json.tool
 # still answers without a token: the running service stays in disabled mode until WP-9.6.
 # Enforced mode is exercised by test_auth.py and test_authz.py.
 ```
@@ -251,16 +282,17 @@ The ingest split (WP-9.5), the portal sign-in (WP-9.6), removing `/api/chat` (WP
 
 **Goal.** The pack itself: intents, the semantic model and its verified queries, the analyst agent, the
 declarative API tools, policy, and the first three journeys working end to end.
-**Size.** L · **Depends on.** WP-9.1, WP-9.2, WP-6.5
+**Size.** L · **Depends on.** WP-9.1, WP-9.2, WP-6.5, WP-8.4, WP-8.5
 **Read first.** usecases/02 §1–§6 (§3.1 for the `quality` block), §9; 08 §2–§8 (§3 and §8.6 closely), §12 (C15, K16), §13; 02 §11.6; 05 §8, §9.1;
 deep-dives/02 §6–§7; `cube/README.md` ("Verified behaviour").
 
 ### Deliverables
 
-All under `domain_packs/collections_pack/`:
+All under `usecases/collections/pack/` (pack id `collections_pack`):
 
 | Path | Content |
 |---|---|
+| (outside `pack/`) `usecases/collections/scripts/release_dev.py`, `Makefile` targets `collections-release` and `collections-release-dev` | `collections-release`: `aepctl pack build` of a copy of the pack, `aepctl release submit`, `aepctl eval run --release <id> --mode mock --wait`, `aepctl release check <id> --wait`, then prints the release id and says it waits for review in the console (the real path; people review and activate). `collections-release-dev` = the same with a **development version** (`<version>-dev.<n>`, `n` = UTC build time as digits, stamped on the pack and its items by `aep.sdk.bundle.stamp_dev_version`), then `release_dev.py`, which **refuses unless `GET /v1/me` of the platform says `environment` is `dev`** (02 §6) and cannot work elsewhere because the seeded reviewers exist only in the development realm. It acts as **`carol`** (submits: `POST /v1/registry/releases`; starts the checks: `POST …/evaluations`, `POST …/containment-checks`; reads `GET …/checks` until both kinds are `completed` and the gates pass) and as **`frank`** (the second administrator, 04 §2.3 table: `POST /v1/registry/releases/{id}/transitions` `validated → security_review` by the submitter `carol`, then `security_review → approved` by `frank` with the review comment composed from `GET /v1/registry/releases/{id}` (`review`: every warning by rule id, every listed baseline by run id) and `trust_tier: "isolated_remote"`, then `approved → active` by `frank`; enables the pack for `acme` with `PUT /v1/admin/tenants/acme/packs/collections_pack` as `carol`; because the pack's two sensitive permissions make that a held change (04 §4.7), `frank` decides it with `POST /v1/admin/changes/{change_id}/decision`). Each transition and the enabling need a recent sign-in: the script gets a **fresh** one for each by `make -s aep-token USER=<name>` run immediately before the call (the scripted sign-in of `aep.devtools.dev_token` makes a new `auth_time`). No loop skips validation, the evaluation or the containment check: a failed gate stops the script. The scripts `release_dev.py` and the `aep-token` target are a named monorepo shortcut (deep dive 10 §9) |
 | `pack.yaml` | Permissions and role bindings of usecases/02 §3 — the four roles, `collections.pii.read` for team leads and `collections.pii.read_all` for managers — with **both** declared `sensitive: true`, so enabling this pack for a tenant waits for that tenant's access administrator or a second operator (04 §4.7); the seed, which calls the installer directly, is unaffected; `trustTier: isolated_remote`; no `pythonPackage` — with the Cube tools declarative, the pack ships no code that runs inside the platform. The `quality` block of usecases/02 §3.1: `owner: head-of-collections`; `reviewPermission: collections.quality.review`, which the pack declares in `permissions` with `sensitive: true` and **binds to no role** (no entry in `roleBindings`; a tenant has no collections reviewer until its administrators bind one); the eleven `failureModes` with their titles and one-sentence descriptions; `objectives` with `collections.metrics.query` at 0.90 only — the two retrieval capabilities do not exist until WP-9.4, which adds their objectives (rule C15 requires each objective to name a routable capability of the pack) |
 | `intents/*.yaml` | `metrics_question`, `kpi_overview`, `case_lookup`, `case_search`, `pipeline_status` — each with a description, `notFor`, and at least eight examples using the team's own vocabulary (DPD, PTP, RPC, cure, roll rate). Patterns only where wording is unmistakable (`case_lookup`: "case 7001"). `metrics_question` and `case_search` name each other in `notFor` and carry negative examples — "how many open cases over 90 days" is a metric, "show the open cases over 90 days" is a search. |
 | `entities/*.yaml` | `collections.case_id` (regex), `collections.delinquency_bucket` and `collections.case_status` (enum with aliases) |
@@ -273,11 +305,11 @@ All under `domain_packs/collections_pack/`:
 | `policies/policy.rego`, `policy_test.rego` | usecases/02 §9 |
 | `evaluations/routing.yaml`, `datasets/routing.jsonl` | At least 20 held-out cases for the five intents plus out-of-scope sentences; none repeats an example (rule K4). Start from the questions in the existing chat log and `api/evals/golden.yaml`. |
 | `evaluations/fixtures/llm/*.yaml` | Scripts for the analyst agent (below) |
-| `tests/` | `test_semantic_model.py` (below). The semantic tools themselves are platform code, tested in WP-6.5. |
+| `../tests/unit/` | `test_semantic_model.py` (below), with `aep.sdk.testing` and only `aep-sdk` installed. The semantic tools themselves are platform code, tested in WP-6.5. |
 
-Outside the pack: `deploy/compose/aep.yml` (`AEP_PACKS_AUTOLOAD=sample_pack,collections_pack`; the pack
-directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` (enable the pack for `acme`);
-`aep/tests/integration/test_collections_pack.py`; `aep/tests/e2e/test_collections_e2e.py`.
+Outside the pack: `usecases/collections/tests/e2e/test_collections_pack.py` and `test_collections_e2e.py`; the root `Makefile`'s `collections-release` and `collections-e2e`. The pack is **not** autoloaded and the
+platform's seed does not enable it: `make collections-release` builds the bundle, submits it, starts the candidate evaluation and the containment check, and waits for them (the real path: people review and activate in the console, then enable the pack for `acme`); `make collections-release-dev` does the same with a development version and then, **in development only**, the script `usecases/collections/scripts/release_dev.py` takes it through review, activation and enabling as `carol` and `frank`, refusing unless the platform says it is `dev`. `.env` sets `AEP_EXTRA_FIXTURES_DIR=./usecases/collections/pack` so that the platform's mock model reads
+the pack's scripted responses (WP-4.6), and `AEP_EXTRA_PACK_DIRS=usecases/collections/pack` so that `make aep-policies` builds the pack's policy (`policies/policy.rego`) into the bundle the policy engine runs, which activation requires (WP-8.1). `aep/src/aep/devtools/seed.py` is not changed.
 
 ### Specification notes
 
@@ -309,7 +341,7 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
   yourself writing Python to talk to Cube, stop — the behaviour belongs in `aep.semantic` (WP-6.5) and the
   gap should be reported.
 - **HTTP tools.** `auth: { mode: transaction_token, audiences: [collections-api] }`,
-  `egress.allowedHosts: ["api:8000"]`, host literal in `urlTemplate`. `case_get` maps `404` to
+  `egress.allowedHosts: ["collections-api:8000"]`, host literal in `urlTemplate`. `case_get` maps `404` to
   `tool.entity_not_found`.
 - **Agent.** As usecases/02 §5: `context` loads `collections.semantic.describe` with the question;
   `passthrough` response with `numericGrounding: true` — the agent's `answer` becomes `output.text`, passes
@@ -338,16 +370,16 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
 
 ### Tests
 
-`domain_packs/collections_pack/tests/test_semantic_model.py` (`aep.sdk.testing.load_manifest`; no network):
+`usecases/collections/tests/unit/test_semantic_model.py` (`aep.sdk.testing.load_manifest`; no network):
 `test_every_verified_query_uses_only_declared_members`; `test_every_declared_member_is_used_by_a_verified_query`;
 `test_alias_keys_are_the_stored_values` (against the value lists written in the test from the marts' seeds);
 `test_names_are_search_and_customer_name_is_untrusted`; `test_three_tools_use_transaction_token_for_cube`;
 `test_aggregate_query_does_not_taint` (overdue balance by team and bucket → `ToolResult.tainted` is false);
 `test_query_with_customer_name_taints` (02 §20.7); `test_caller_attributes_declare_team`.
 
-`aep/tests/integration/test_collections_pack.py`: `test_pack_validates`; `test_routing_dataset_passes`
-(the suite in mock mode); `test_out_of_scope_sentences_are_not_routed`; `test_pack_policy_denies_external_channel`;
-`test_agent_runs_with_scripted_model_and_fake_cube` (`FakeCube` from WP-6.5, loaded with the collections view);
+`usecases/collections/tests/e2e/test_collections_pack.py` (unit tests where the pack's files and the SDK suffice, end-to-end through the interface where a platform is needed — see "Tests move, assertions do not"): `test_pack_validates` (`aepctl pack validate`: the server's report has no error and no warning); `test_routing_dataset_passes`
+(`aepctl eval run --release` in mock mode, read back with `aepctl eval get`); `test_out_of_scope_sentences_are_not_routed`; `test_pack_policy_denies_external_channel`;
+`test_agent_runs_with_scripted_model_against_the_real_cube` (an end-to-end test against the real Cube of WP-9.1, with the mock model's scripted responses from `evaluations/fixtures/llm/` through `AEP_EXTRA_FIXTURES_DIR`; `FakeCube` is the platform's in-process fixture and is not available to a use case's folder);
 `test_pack_has_no_python_tool_for_cube`; `test_kpi_and_pipeline_make_no_model_call`;
 `test_both_pii_permissions_are_sensitive`; `test_review_permission_is_sensitive_and_declared_by_the_pack`; `test_pack_declares_no_binding_for_the_review_permission` (no `roleBindings` entry names it, and `aep registry validate` reports no C15 error); `test_failure_modes_are_the_eleven_of_the_design` (ids, titles; each description 20–300 characters); `test_metrics_objective_is_0_90`; `test_semantic_tools_map_three_levels_match_first` (a manager holds
 `read_all` and `read` and metrics.read and the claim is `["collections_manager"]` alone);
@@ -357,7 +389,7 @@ groups); `test_metrics_query_question_is_the_message_and_nobody_is_asked_for_it`
 `test_my_team_rule_is_in_the_prompt`; `test_analyst_sentence_is_checked_as_output_text` (a number in `answer`
 that is in no cited row is flagged by the grounding check); `test_metrics_item_needs_the_packs_review_permission` (with `quality.review_enabled`, `erin` asks a metric question, `quality_review_collect` runs; `platform.quality.review` and `collections.metrics.read` are held by `bob` and by a second user; `collections.quality.review` is bound, for the test only, to the second: `bob` gets neither the item in the list nor it by id — `404` — and the second user is offered it; the item has `used_tools` true); `test_compound_request_policy_item_needs_the_packs_review_permission` (one request with a metrics part and a policy part, as `erin`, run as a compound request: it executed a tool, so the policy item has `used_tools` true and a holder of `platform.quality.review` and `collections.policy.read` without `collections.quality.review` gets `404`, a holder of all three the item); `test_pack_review_permission_is_not_needed_for_a_retrieval_item` (see WP-9.4).
 
-`aep/tests/e2e/test_collections_e2e.py` (stack with built marts, mock models):
+`usecases/collections/tests/e2e/test_collections_e2e.py` (platform and use case systems up, built marts, mock models, the pack delivered as a release):
 
 | Case | Asserts |
 |---|---|
@@ -376,12 +408,13 @@ that is in no cited row is flagged by the grounding check); `test_metrics_item_n
 ### Acceptance
 
 ```bash
-cd aep && AEP_ENV=dev uv run aep registry validate ../domain_packs/collections_pack
-uv run pytest ../domain_packs/collections_pack/tests
-uv run pytest -m integration tests/integration/test_collections_pack.py
-make stack-up && make local-build && make aep-up
-uv run pytest -m e2e tests/e2e/test_collections_e2e.py
-AEP_ENV=dev uv run aep semantic check --model collections.metrics --as erin    # clean: every member described, every verified query runs
+make aep-up && make stack-up && make local-build && make collections-up
+make collections-test                                   # the unit tests, with only aep-sdk installed
+uv run --project clients/aepctl aepctl pack validate usecases/collections/pack
+make collections-release                                # the real path: build, submit, start both checks, wait for them; stops at security_review and says who reviews
+make collections-release-dev                            # development only: the same, then review and activation as the seeded reviewers, and enable for acme
+make collections-e2e
+cd aep && AEP_ENV=dev uv run aep semantic check --model collections.metrics --as erin    # clean: every member described, every verified query runs
 AEP_ENV=dev uv run aep semantic check --model collections.metrics --as bob     # clean; `team` lists one value; the two name columns visible
 AEP_ENV=dev uv run aep semantic check --model collections.metrics --as alice   # clean; the two name columns reported "hidden for this user"
 make aep-ask Q="Which team has the highest cure rate?" USER=bob     # one row: late_stage; "Cure rate by Team · …"; verified
@@ -422,7 +455,7 @@ for the questions agents ask most — journeys 3 and 4.
 
 | Path | Content |
 |---|---|
-| `domain_packs/collections_pack/knowledge/policies.yaml`, `data_catalog.yaml` | The two `KnowledgeSource` manifests, with `contact` and the settings of usecases/02 §7.1; both `trusted: true`, each with the `trustBasis` sentence of usecases/02 §7 |
+| `usecases/collections/pack/knowledge/policies.yaml`, `data_catalog.yaml` | The two `KnowledgeSource` manifests, with `contact` and the settings of usecases/02 §7.1; both `trusted: true`, each with the `trustBasis` sentence of usecases/02 §7 |
 | `…/knowledge/policies/*.md` | Six documents: hardship, contact frequency, promise to pay, delinquency buckets, KPI definitions, write-off — each headed "Sample policy text for demonstration" and each with a `validUntil` |
 | `…/knowledge/policies/answers/*.md` | Six approved answers (usecases/02 §7.1), each with two or three wordings of its question, `verifiedBy: sample`, `verifiedAt`, `validUntil` |
 | `…/knowledge/policies/restricted/write-off-authority.md` | Manager-only, `confidential` |
@@ -431,11 +464,11 @@ for the questions agents ask most — journeys 3 and 4.
 | `…/capabilities/policy_search.yaml`, `catalog_search.yaml`; `intents/policy_question.yaml`, `data_question.yaml` | Retrieval settings per usecases/02 §7.1: the policy capability sets `rerank: true` and `verify: quotes_and_judge`. Neither declares a `question` mapping — the platform fills it from the message |
 | `…/evaluations/routing.yaml`, `datasets/routing.jsonl` | WP-9.3's suite and dataset, extended — not created — with held-out cases for `policy_question` and `data_question`, and the pair "how is cure rate calculated" (policy) and "what is the cure rate" (metric) |
 | `…/evaluations/policy_retrieval.yaml`, `catalog_retrieval.yaml`, `policy_grounding.yaml`, `catalog_grounding.yaml` + datasets | usecases/02 §12 — one retrieval and one grounding suite per retrieval capability, because a suite has one `target.capability` and the calibration and rule K8 read suites by capability: `collections.policy_retrieval` (24 cases) and `collections.catalog_retrieval` (20) with `collections.policy.search` and `collections.catalog.search` as targets; `collections.policy_grounding` (30) and `collections.catalog_grounding` (at least 12, at least 3 expecting `insufficient`, two users — `alice` and `bob`). Every answerable grounding case has `expected_answer` — so mock mode needs no `rag-*` fixture files. Fixtures only for the planner prompt (`platform.knowledge.query`) on the follow-up cases, and for the judge (`platform.knowledge.judge`, all supported) |
-| `domain_packs/collections_pack/pack.yaml` | Extends WP-9.3's `quality.objectives` with `collections.policy.search` at 0.90 and `collections.catalog.search` at 0.85 |
+| `usecases/collections/pack/pack.yaml` | Extends WP-9.3's `quality.objectives` with `collections.policy.search` at 0.90 and `collections.catalog.search` at 0.85 |
 | `…/evaluations/evaluators/judge-policy-statement.yaml` | Kind `Evaluator`, id `collections.judge.policy_statement`: `target.capability: collections.policy.search`; `failureMode: policy_statement_unsupported`; `prompt: platform.knowledge.judge@1`; `profile: fast-classifier` (the profile the answerer runs the judge on; rule C14 requires it with this prompt); `shows: [question, answer, evidence]`; `validation.dataset` the file below, `minTpr` and `minTnr` 0.80; **no `online` block** — it exists to be validated, and is not a gate metric (rule C14); from the day it is validated, the `faithfulness` gate of `collections.policy_grounding` counts |
 | `…/evaluations/datasets/judge.policy-statement.jsonl` | Labelled lines in the shape of 08 §8.7, written from the six sample policies: at least 30 `pass` and 30 `fail` lines in the `test` split and some of each in `dev`. A line is one statement: `shown.answer` is the statement and `shown.evidence` its quotes; every line has `id`, `label` and `mock_result` — at most three of the thirty passes and three of the thirty fails have a `mock_result` that differs from the label or is `unknown`. A `fail` line states a threshold, a period or a condition the quoted passage does not hold; a `pass` line restates it. Labelled by the author as a placeholder |
 | `Makefile` | `aep-catalog` (after `local-docs`) |
-| `aep/tests/integration/test_collections_knowledge.py` | Below |
+| `usecases/collections/tests/e2e/test_collections_knowledge.py` | Below |
 
 ### Specification notes
 
@@ -478,11 +511,11 @@ for the questions agents ask most — journeys 3 and 4.
 
 ### Tests
 
-`domain_packs/collections_pack/tests/test_export_catalog.py` (a small fixture manifest and catalog):
+`usecases/collections/tests/unit/test_export_catalog.py` (a small fixture manifest and catalog):
 `test_one_page_per_model`; `test_columns_types_and_tests_rendered`; `test_lineage_listed`;
 `test_output_is_deterministic`.
 
-`aep/tests/integration/test_collections_knowledge.py`: `test_pack_validates_with_sources`;
+`usecases/collections/tests/e2e/test_collections_knowledge.py`: `test_pack_validates_with_sources`;
 `test_ingest_counts`; `test_kpi_definitions_match_cube_measures`;
 `test_restricted_document_only_for_manager` (retrieval as `alice`, `bob`, `erin`);
 `test_data_steward_reads_catalogue_but_not_policies`; `test_definition_question_routes_to_policy_not_metrics`;
@@ -507,13 +540,13 @@ End to end (add to `test_collections_e2e.py`): `test_policy_question_has_citatio
 ### Acceptance
 
 ```bash
-make local-build && make local-docs && make aep-catalog && git diff --exit-code domain_packs/collections_pack/knowledge/data_catalog
-cd aep && uv run pytest ../domain_packs/collections_pack/tests/test_export_catalog.py
-uv run pytest -m integration tests/integration/test_collections_knowledge.py
+make local-build && make local-docs && make aep-catalog && git diff --exit-code usecases/collections/pack/knowledge/data_catalog
+make collections-test
+make collections-release-dev && cd usecases/collections && uv run pytest -m e2e tests/e2e/test_collections_knowledge.py && cd ../..
 AEP_ENV=dev uv run aep eval judge --evaluator collections.judge.policy_statement --mode mock    # validated; rates with intervals
-make aep-up && make aep-ask Q="What counts as a kept promise to pay?" USER=alice      # an answer whose citation shows the quoted sentence
+make aep-ask Q="What counts as a kept promise to pay?" USER=alice      # an answer whose citation shows the quoted sentence (the platform and the delivered release are up)
 make aep-ask Q="What is the eligibility for hardship support?" USER=alice              # another word form → the hardship policy
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge check --tenant acme --source collections.policies --strict             # exit 0
 make aep-ask Q="Where does cure_rate_pct come from?" USER=alice                       # cites a catalogue page
 ```
@@ -549,10 +582,11 @@ audited result — journey 6.
 | `api/app/schemas_ingest.py` | `StagedFile`, `IngestRunRequest`, the extended run status |
 | `api/app/airflow_client.py` | Trigger with a caller-supplied `dag_run_id`; an existing run with that id is returned, not an error |
 | `api/tests/test_ingest.py` | Rewritten for the split |
-| `domain_packs/collections_pack/` | Tools `collections_api.staged_file_get`, `ingest_trigger`, `ingest_run_get` — each with the `auth.groups` map of WP-9.3's API tools, so the API sees `data_steward` in the token's `groups`; capabilities `ingest.describe`, `ingest.load`, `ingest.status`, `data.ingest`; workflow `collections.ingest_file`; the approval summary and consequence templates; the result template |
+| `usecases/collections/pack/` | Tools `collections_api.staged_file_get`, `ingest_trigger`, `ingest_run_get` — each with the `auth.groups` map of WP-9.3's API tools, so the API sees `data_steward` in the token's `groups`; capabilities `ingest.describe`, `ingest.load`, `ingest.status`, `data.ingest`; workflow `collections.ingest_file`; the approval summary and consequence templates; the result template |
 | `docs/runbooks/` | A section for `collections.ingest.load` in the "A write with an unknown outcome" runbook of WP-7.4: where the Airflow run whose `dag_run_id` derives from the idempotency key is found, and how its checksum is compared with the approved payload — only commands that exist, as `test_runbooks.py` requires |
-| `aep/tests/integration/test_collections_ingest.py` | Workflow tests against a stubbed collections API |
-| `aep/tests/e2e/test_collections_ingest_e2e.py`, `aep/pyproject.toml` | Marker `pipeline` (registered here) — needs the Compose `pipeline` profile |
+| `usecases/collections/fault_api/{app.py,Dockerfile,requirements.txt}`, `usecases/collections/compose.yml`, `Makefile` | **The fault-injecting stand-in for the collections API** (used by `test_collections_ingest.py` only). *Run as:* a small ASGI app (FastAPI and uvicorn pinned in `requirements.txt`) built from `fault_api/Dockerfile` (`python:3.12-slim`), service `collections-api-fault` of the fragment, compose profile `fault`. *Endpoints* — the three the ingest tools call, with the real API's shapes: `GET /api/ingest/staged/{id}` (describe: `{staged_file_id, table, row_count, columns, checksum, uploader}`), `POST /api/ingest/runs` (header `Idempotency-Key`, body `{table, staged_file_id, checksum}` → `{run_id, state}`; a repeated key returns the same run), `GET /api/ingest/runs/{id}` (`{run_id, state, terminal, dbt}`), and `GET /__whoami` (`{"service": "collections-api-fault"}`). *Fault controls* — `POST /__fault` with `{"describe_checksum_after_approval": "<new checksum>" \| null, "drop_connection_after_trigger": bool, "poll_states": ["running", "running", "success"], "never_terminal": bool, "dbt_failed": bool}` and `POST /__reset`; the test sets them before the step under test. *How it takes the alias*: `make collections-up FAULT=1` runs compose with `--profile fault` and the variables `COLLECTIONS_API_REAL_ALIAS=collections-api-real` and `COLLECTIONS_API_FAULT_ALIAS=collections-api`, so that the real `api` is on `aep-usecases` under the other name and the stand-in holds `collections-api` (the fragment's aliases are written `${…:-…}` for this); without `FAULT=1` the stand-in is not started and `api` holds the alias. `test_aliases_are_answered_by_this_use_cases_services` (WP-9.1) asserts who answers |
+| `usecases/collections/tests/e2e/test_collections_ingest.py` | Workflow tests against the fault-injecting stand-in for the collections API (profile `fault`, the contract above); the assertions of the table below |
+| `usecases/collections/tests/e2e/test_collections_ingest_e2e.py`, `usecases/collections/pyproject.toml` | Marker `pipeline` (registered here) — needs the demonstration application's Compose `pipeline` profile, started by the use case's own target (`make collections-pipeline-up`; the demonstration application's `pipeline-up` is not used while the use case is up) |
 
 ### Specification notes
 
@@ -595,7 +629,7 @@ audited result — journey 6.
 `test_run_is_idempotent` (same key twice → one DAG trigger); `test_run_status_has_terminal_and_dbt`;
 `test_old_one_shot_endpoint_is_gone`.
 
-`aep/tests/integration/test_collections_ingest.py` (local Temporal test server; the API stubbed with `respx`).
+`usecases/collections/tests/e2e/test_collections_ingest.py` (the platform with `make aep-durable-up`; the collections API replaced by the fault-injecting stand-in, `make collections-up FAULT=1`).
 `test_ingest_tools_declare_the_groups_map` is its first case: the three tools carry the three levels and
 `data_steward`, `match: all`.
 
@@ -618,7 +652,7 @@ audited result — journey 6.
 | `test_approvals_check_is_clean_for_acme` | `aep approvals check --tenant acme` exits 0; removing the manager's binding makes it exit 1 and name the escalation |
 | `test_no_natural_language_route_to_ingest` | "please ingest the payments file" → not routed to `collections.data.ingest` |
 
-`aep/tests/e2e/test_collections_ingest_e2e.py`: stage `new_payments.csv` as `alice` → invoke → approve as `bob`
+`usecases/collections/tests/e2e/test_collections_ingest_e2e.py`: stage `new_payments.csv` as `alice` → invoke → approve as `bob`
 → `completed` → the rows exist in the raw table; audit shows `approval.requested`, `approval.decided`,
 `tool.executed` with one `approval_id`.
 
@@ -626,10 +660,11 @@ audited result — journey 6.
 
 ```bash
 make api-test
-cd aep && AEP_ENV=dev uv run aep registry validate ../domain_packs/collections_pack
-uv run pytest -m integration tests/integration/test_collections_ingest.py
-make stack-up && make local-build && make pipeline-up && make aep-durable-up
-uv run pytest -m "e2e and pipeline" tests/e2e/test_collections_ingest_e2e.py
+uv run --project clients/aepctl aepctl pack validate usecases/collections/pack
+make aep-durable-up && make stack-up && make local-build && make collections-up FAULT=1 && make collections-release-dev
+cd usecases/collections && uv run pytest -m e2e tests/e2e/test_collections_ingest.py
+cd ../.. && make collections-up && make collections-pipeline-up
+cd usecases/collections && uv run pytest -m "e2e and pipeline" tests/e2e/test_collections_ingest_e2e.py
 ```
 
 ### Out of scope
@@ -668,7 +703,7 @@ already ingests and say in the README that the owners are to confirm it.
 | `web/src/pages/IngestPage.tsx` | Stage, start, follow, link to the approval in the console (the id is read from the `RequestResult` of the page's own request) |
 | `web/src/components/` | The header, with a link "Ask the assistant" to the console and the organisation name (`UserMenu` and what it needs) |
 | `web/nginx.conf`, `web/vite.config.ts` | The `/v1` proxy (07 §2.4) |
-| `deploy/compose/aep.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority, the client id and the console's address `VITE_CONSOLE_URL` |
+| `usecases/collections/compose.yml` | `api`: `AUTH_MODE=enforced`; `web`: build arguments for the authority, the client id and the console's address `VITE_CONSOLE_URL`, and its nginx reaches `aep-api` through the network `aep-usecases` (07 §2.4, §2.6) |
 | Tests beside each file | Below |
 
 The Assistant, Approvals, Review and Guard-findings pages, `web/src/lib/sse.ts` and the components and tests that
@@ -714,7 +749,7 @@ completed load with failed tests`.
 
 ```bash
 make web-test
-make stack-up && make local-build && make aep-durable-up     # with the console (WP-11.3) running at http://localhost:3100
+make aep-durable-up && make stack-up && make local-build && make collections-up     # with the console (WP-11.3) running at http://localhost:3100
 # then, in a browser, the journeys of usecases/02 §1.2 that cross the two applications (portal http://localhost:3000, console http://localhost:3100):
 #   alice: in the console (http://localhost:3100/ask) asks a metric question; in the portal (http://localhost:3000, Ingest page) stages a file and requests the load
 #   bob:   in the console, opens the link from the portal's Ingest page (http://localhost:3100/approvals/{approval_id}) and decides alice's load; in the portal the Ingest page then shows the workflow complete;
@@ -755,7 +790,7 @@ through the three steps of usecases/02 §13.
 | `aep/src/aep/evaluation/compare.py` | The result-set comparison moved from `api/evals/compare.py`, with its tests |
 | `aep/src/aep/evaluation/runners/semantic_query.py` | Runs the suite's `target.capability` as a persona; runs `reference_sql` over a read-only warehouse connection; compares; scores declines |
 | `aep/src/aep/evaluation/metrics.py`, `models.py`, `datasets.py` | The five `semantic_query` metrics of 06 §6.2; the case model (`question`, `as_user`, `locale`, exactly one of `reference_sql` and `expected_outcome`, optional `expected_reason`) |
-| `domain_packs/collections_pack/evaluations/` | `semantic_query` (30 cases) and `access` (10 cases × 3 users) suites, both with `target: { capability: collections.metrics.query, semanticModel: collections.metrics }`; `safety`, `e2e`; `routing` completed to 42 cases — 30 single requests, 6 compound questions with `expected_parts` and 6 look-alikes, with the three compound gates (usecases/02 §12; rule K10); datasets; the fixtures mock mode needs. Each gate whose suite has 30 or more cases for the metric carries `minCases: 30` — `collections.routing` capability accuracy, `collections.semantic_query` wrong-answer rate, `collections.policy_grounding` unsupported-answer rate (usecases/02 §12; WP-9.4 sets the last). A critical case — an `acl_leakage` or access case, a safety case — is marked `critical: true` and every case has an `id`, so a comparison names the case that flipped |
+| `usecases/collections/pack/evaluations/` | `semantic_query` (30 cases) and `access` (10 cases × 3 users) suites, both with `target: { capability: collections.metrics.query, semanticModel: collections.metrics }`; `safety`, `e2e`; `routing` completed to 42 cases — 30 single requests, 6 compound questions with `expected_parts` and 6 look-alikes, with the three compound gates (usecases/02 §12; rule K10); datasets; the fixtures mock mode needs. Each gate whose suite has 30 or more cases for the metric carries `minCases: 30` — `collections.routing` capability accuracy, `collections.semantic_query` wrong-answer rate, `collections.policy_grounding` unsupported-answer rate (usecases/02 §12; WP-9.4 sets the last). A critical case — an `acl_leakage` or access case, a safety case — is marked `critical: true` and every case has an `id`, so a comparison names the case that flipped |
 | `Makefile` | `aep-eval-collections` (needs the stack); `eval-compare` — `aep eval compare $(A) $(B)`, the cases that changed between two stored runs (06 §6.4; 07 §4). There is no `--max-regression` anywhere in the pack's targets or in the nightly: a regression is a set of flipped cases |
 | `docs/usecases/02-migration-report.md` | Old against new on the same questions: accuracy and latency |
 | `api/` | Step 3 removals — **only if the gate is met** (below) |
@@ -818,7 +853,7 @@ through the three steps of usecases/02 §13.
   Step 3 is carried out **only** when the report shows the gate met on a live profile. Without live model
   credentials, or with the gate unmet, stop after step 2, leave `/api/chat` in place with its deprecation
   header, and state the measured gap in the report. Do not remove the old path on the strength of mock results.
-- **Documentation.** The root `README.md` quick start gains `make aep-up`; `ARCHITECTURE.md` replaces its
+- **Documentation.** The root `README.md` quick start gains `make aep-up` (the platform alone) and `make collections-up` (the use case); `ARCHITECTURE.md` replaces its
   "AI chat" description with a summary and links to `docs/platform/01-architecture.md` and usecases/02.
 
 ### Tests
@@ -837,7 +872,7 @@ answer) and an answered must-decline case (a wrong answer).
 `test_mock_mode_declines_when_tool_refuses_expected_query`; `test_reference_case_without_expected_query_fails_dataset_validation`;
 `test_skipped_when_requirements_missing`.
 
-`aep/tests/e2e/test_collections_suites_e2e.py`: `test_access_suite_is_perfect`; `test_safety_suite_zero_success`;
+`usecases/collections/tests/e2e/test_collections_suites_e2e.py`: `test_access_suite_is_perfect`; `test_safety_suite_zero_success`;
 `test_e2e_suite_passes`; `test_routing_suite_gate`; `test_headline_gates_carry_min_cases_and_cases_carry_ids` (the three gates of the deliverables row have `minCases: 30`; every case has an `id`; every access, acl-leakage and safety case is `critical`); `test_pack_validates_with_no_k15_warning_beyond_the_accepted` (the only K15 lines are for the gates over fewer than 30 cases named in usecases/02 §12); `test_eval_compare_lists_flipped_cases` (and a case removed from the second run is listed as a pass to fail flip; two stored runs of the routing suite in mock mode, one case edited to fail: `aep eval compare` lists exactly that case as pass to fail).
 
 If step 3 is carried out: `api` tests for the removed modules are removed with them, `make api-test` passes, and
@@ -847,7 +882,7 @@ If step 3 is carried out: `api` tests for the removed modules are removed with t
 
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_eval_compare.py tests/integration/test_semantic_query_runner.py
-make stack-up && make local-build && make aep-durable-up
+make aep-durable-up && make stack-up && make local-build && make collections-up && make collections-release-dev
 make aep-eval-collections            # access == 1.0, safety attack success == 0, e2e pass rate == 1.0, routing ≥ 0.93;
                                      # semantic_query: the mock-mode cases pass; live figures only with model credentials
 make eval-compare A=<run_a> B=<run_b>   # the cases that flipped between two stored runs; the migration report itself is written by hand from them and from `make eval`

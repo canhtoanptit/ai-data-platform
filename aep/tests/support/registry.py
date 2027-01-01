@@ -18,7 +18,7 @@ from aep.registry.loader import load_pack
 from aep.registry.repository import ItemRecord, ReleaseRecord
 from aep.registry.rules.context import Index
 from aep.registry.snapshot import RegistrySnapshot, TenantRegistry
-from tests.support.packs import PACKS_DIR
+from tests.support.packs import PACKS_DIR, dump_pack_yaml
 
 _EPOCH = datetime(2026, 12, 1, tzinfo=UTC)
 EnablePack = Callable[[str, str], Awaitable[None]]
@@ -117,4 +117,4 @@ def bump_versions(root: Path, version: str) -> None:
         document = yaml.safe_load(path.read_text(encoding="utf-8"))
         if isinstance(document, dict) and isinstance(document.get("metadata"), dict):
             document["metadata"]["version"] = version
-            path.write_text(yaml.safe_dump(document, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            path.write_text(dump_pack_yaml(document), encoding="utf-8")

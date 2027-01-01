@@ -140,6 +140,18 @@ async def test_first_match_wins(tmp_path: Path) -> None:
         assert content(await post(client, chat(None, "Hello there"))) == "a.yaml"
 
 
+def test_fixtures_from_several_directories_in_given_order(tmp_path: Path) -> None:
+    first, second = tmp_path / "first", tmp_path / "second"
+    write_fixtures(first, "pack_a", "z.yaml", [{"id": "z-first", "respond": {"text": "1"}}])
+    write_fixtures(first, "pack_a", "a.yaml", [{"id": "a-first", "respond": {"text": "2"}}])
+    write_fixtures(second, "pack_b", "a.yaml", [{"id": "second-dir", "respond": {"text": "3"}}])
+    assert [f.id for f in load_fixtures([first, second])] == ["a-first", "z-first", "second-dir"]
+    assert [f.id for f in load_fixtures([second, first])] == ["second-dir", "a-first", "z-first"]
+    assert [f.id for f in load_fixtures(first)] == ["a-first", "z-first"]
+    assert load_fixtures([]) == [] and load_fixtures(None) == []
+    assert [f.id for f in load_fixtures([tmp_path / "absent", second])] == ["second-dir"]
+
+
 async def test_intent_prompt_default_is_none(tmp_path: Path) -> None:
     async for client in serve(tmp_path):
         response = await post(client, chat(CLASSIFY, "something nobody scripted", model="mock-fast"))

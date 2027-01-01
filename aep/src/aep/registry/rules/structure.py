@@ -21,6 +21,7 @@ from aep.registry.rules.context import (
     RuleEnv,
 )
 from aep.registry.rules.schemautil import walk
+from aep.sdk.pack_yaml import load_pack_yaml
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$")
 
@@ -198,7 +199,7 @@ def rule_V6(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
 def _gazetteer_size(bundle: PackBundle, rel: str) -> list[Issue]:
     text = bundle.texts.get(normalise(rel)) if unsafe_reason(rel) is None else None
     try:
-        document = yaml.safe_load(text) if text is not None else None
+        document = load_pack_yaml(text) if text is not None else None
     except yaml.YAMLError:
         return []  # V1 reports a file that does not parse
     if not isinstance(document, dict):

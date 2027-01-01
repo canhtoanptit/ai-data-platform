@@ -1,3 +1,6 @@
 {
-  "platform.intent.classify@2": "2aa8cdb1540d7b069bb427d77492ed5b906bbde6390ae11ce76060e7be93a7b6"
+  "platform.agent.preamble@1": "b8e6007a83e9409b57e665cbc395a264ab5bed9ce5daa32ab023b8c33ea7768f",
+  "platform.intent.classify@2": "2aa8cdb1540d7b069bb427d77492ed5b906bbde6390ae11ce76060e7be93a7b6",
+  "platform.planner@2": "ea474f8329650e4383afafc264d3a9df999395fe041fdcbf85248e8a9c2ef193",
+  "platform.respond.summary@1": "18bb74c57f22d3839f741f49a9453c1447ff60a3345046b9db9c29e2ea77e064"
 }

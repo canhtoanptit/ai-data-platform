@@ -23,7 +23,7 @@ from aep.common.ids import IdPrefix, new_id
 from aep.common.ports import Ambiguous, NotFound, Resolved
 from aep.common.request_models import RequestResult
 from aep.common.routing_types import EntityOption, IntentResult
-from aep.common.types import RoutingSettings
+from aep.common.types import RoutingSettings, TenantSettings
 from aep.memory.conversations import ConversationRepository
 from aep.models.fake import NO_INTENT_REPLY, FakeModelGateway, is_intent_prompt
 from aep.registry.views import EntityTypeView, IntentEntityView, IntentView
@@ -196,10 +196,23 @@ async def test_two_values_for_single_entity_asks_which(container: Container) -> 
     assert h.gateway.requests == []  # the reply was never classified
 
 
+async def one_at_a_time(container: Container) -> TenantSettings:
+    """`acme`'s settings with `routing.compound_requests: ask`: a message with parts is answered by the
+    one-at-a-time clarification (02 §3.4). With `answer`, the default, its parts are answered (WP-4.5,
+    `tests/integration/test_compound_requests.py`)."""
+    settings = await container.tenants.get("acme")
+    return settings.model_copy(
+        update={"routing": settings.routing.model_copy(update={"compound_requests": "ask"})}
+    )
+
+
 async def test_message_with_parts_asks_one_at_a_time(container: Container) -> None:
     parts = [{"text": "What is the refund policy"}, {"text": "Compare revenue for Q1 and Q2"}]
     h = RoutingHarness(container, ROUTING_PACK, gateway=script(parts=parts))
-    result = await h.ask("What is the refund policy and compare revenue for Q1 and Q2")
+    result = await h.ask(
+        "What is the refund policy and compare revenue for Q1 and Q2",
+        tenant_settings=await one_at_a_time(container),
+    )
     assert result.status == "waiting_input" and result.routing is not None
     assert result.routing.execution_mode == "clarify" and reasons(result) == ["compound_request"]
     question, missing, options = asked(result)
@@ -220,7 +233,10 @@ async def test_message_with_parts_asks_one_at_a_time(container: Container) -> No
 async def offered_conversation(container: Container) -> tuple[RoutingHarness, RequestResult]:
     parts = [{"text": "What is the refund policy"}, {"text": "Compare revenue for Q1 and Q2"}]
     h = RoutingHarness(container, ROUTING_PACK, gateway=script(parts=parts))
-    first = await h.ask("What is the refund policy and compare revenue for Q1 and Q2")
+    first = await h.ask(
+        "What is the refund policy and compare revenue for Q1 and Q2",
+        tenant_settings=await one_at_a_time(container),
+    )
     next_turn(container)
     return h, first
 
@@ -374,7 +390,10 @@ async def test_unknown_domain_refused(container: Container) -> None:
     result = await h.ask("What is the airspeed velocity of an unladen swallow?")
     assert result.status == "refused" and result.error is not None
     assert result.error.code == "capability.not_found" and reasons(result) == ["unknown_intent"]
-    assert result.error.message == "I can't help with that. Here is what I can do for you: Current weather."
+    assert result.error.message == (
+        "I can't help with that. Here is what I can do for you: Compare two periods; Sales revenue;"
+        " Location briefing; Current weather."
+    )
     # The caller's own catalogue, and nothing else: another caller's list is another list.
     h = RoutingHarness(container, ROUTING_PACK)
     heidi = await h.ask("What is the airspeed velocity of an unladen swallow?", user="heidi")

@@ -1,0 +1,17 @@
+# A request, the values found in it, and the plan an expert expects (08 §8.1). Each revenue result is bound
+# whole into the comparison, which takes two revenue results: an object meets an object (02 §9.3 check 9).
+request: Compare sales for Q2 and Q3
+entities:
+  periods: ["2026-Q2", "2026-Q3"]
+tasks:
+  - task_id: first
+    capability_id: sales.revenue.read
+    input: {period: "2026-Q2"}
+  - task_id: second
+    capability_id: sales.revenue.read
+    input: {period: "2026-Q3"}
+  - task_id: compare
+    capability_id: analytics.compare_periods
+    input_bindings:
+      previous: {task_id: first, path: "$"}
+      current: {task_id: second, path: "$"}

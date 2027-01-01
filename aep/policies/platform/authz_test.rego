@@ -472,6 +472,20 @@ test_deny_agent_side_effect if {
 	denied_with(doc(alice, "capability.invoke", purchase_order, ctx), "agent.side_effect_forbidden")
 }
 
+# An agent calls a tool or a retrieval, never another agent and never a workflow — even one its allow-list
+# names (04 §4.3, S09).
+test_deny_agent_callee if {
+	briefing := object.union(weather, {"id": "sample.briefing.create", "execution_type": "agent"})
+	deny_of(doc(alice, "capability.invoke", briefing, {"acting_agent": agent(["sample.briefing.create"])})) == {"agent.callee_forbidden"}
+	started := object.union(weather, {"id": "procurement.po.start", "execution_type": "workflow"})
+	deny_of(doc(alice, "capability.invoke", started, {"acting_agent": agent(["procurement.po.start"])})) == {"agent.callee_forbidden"}
+	retrieval := object.union(weather, {"id": "kb.policies.search", "execution_type": "retrieval"})
+	allowed(doc(alice, "capability.invoke", retrieval, {"acting_agent": agent(["kb.policies.search"])}))
+	allowed(doc(alice, "capability.invoke", weather, {"acting_agent": agent(["weather.current.read"])}))
+	# Without an agent acting, an agent capability is any capability.
+	allowed(doc(alice, "capability.invoke", briefing, {}))
+}
+
 test_deny_r4 if {
 	deny_of(doc(alice, "capability.invoke", object.union(weather, {"risk_tier": "R4"}), {})) == {"risk.r4_restricted"}
 }

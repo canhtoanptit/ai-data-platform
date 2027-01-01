@@ -25,7 +25,6 @@ ensure_role aep_auditor  aep_auditor  ""
 ensure_role aep_purge    aep_purge    ""          # a tenant's purge only; no service holds its URL outside dev
 ensure_role keycloak     keycloak     ""
 ensure_role litellm      litellm      ""
-ensure_role cube_reader  cube_reader  ""
 
 ensure_db aep      aep_migrator
 ensure_db aep_test aep_migrator      # integration tests run here, never in `aep`
@@ -37,12 +36,3 @@ for db in aep aep_test; do
   psql -d "$db" -c "create extension if not exists vector"
   psql -d "$db" -c "create extension if not exists pg_trgm"
 done
-
-# Cube reads the marts and nothing else. The schema may not exist until dbt has run.
-psql -c "do \$\$ begin
-  if exists (select 1 from pg_namespace where nspname = '${MARTS_SCHEMA}') then
-    execute 'grant usage on schema ${MARTS_SCHEMA} to cube_reader';
-    execute 'grant select on all tables in schema ${MARTS_SCHEMA} to cube_reader';
-    execute 'alter default privileges in schema ${MARTS_SCHEMA} grant select on tables to cube_reader';
-  end if;
-end \$\$;"

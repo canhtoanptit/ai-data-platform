@@ -72,12 +72,16 @@ def test_a_real_token_is_accepted() -> None:
     assert (body["tenant_id"], body["username"]) == ("acme", "alice")
     assert body["roles"] == ["collections_analyst", "data_steward", "employee", "procurement_requester"]
     # Resolved from the bindings the development seed wrote (04 §2.3): `data_steward`'s platform permissions,
-    # and — since the seed enables `sample_pack` for acme (WP-1.4) — `employee`'s default of that pack.
+    # and — since the seed enables `sample_pack` for acme (WP-1.4) — `employee`'s defaults of that pack (the
+    # two of its plan intent's reads since WP-4.3, the briefing since WP-4.4).
     assert body["permissions"] == [
+        "analytics.compare",
         "platform.approvals.decide",
         "platform.knowledge.review",
         "platform.quality.review",
         "platform.understanding.review",
+        "sales.revenue.read",
+        "sample.briefing.read",
         "weather.read",
     ]
     assert isinstance(body["auth_time"], int)

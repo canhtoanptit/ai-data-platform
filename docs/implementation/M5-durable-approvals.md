@@ -28,7 +28,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 **Goal.** Authorization records — with routes, evidence and acknowledgements — the approval decision rules,
 the API, and verification at the tool gateway.
-**Size.** L · **Use the stronger model.** · **Depends on.** WP-4.2
+**Size.** L · **Use the stronger model.** · **Depends on.** WP-4.2, WP-4.6
 **Read first.** 02 §13.1–§13.3, §13.5, §13.6 (the `Notification` model only), §5.7, §11.4 (steps 3–5), §12.1
 (`context.approval`, `context.confirmation`); 04 §6.1–§6.2, §4.3 (the approval and confirmation rules); 03 §8;
 08 §4.2–§4.3 (the `approval.*` fields); 05 §6.7; usecases/01 §2 (T14).
@@ -221,6 +221,12 @@ decision and the typed reply (WP-5.5), delivering notifications, reminders and e
 
 ### Pitfalls
 
+- **A run that ends while a task waits for a person leaves a record behind.** The core (WP-4.2) cancels a
+  `waiting_approval` task when its run fails, is cancelled or expires; it knows nothing of the approval
+  record. Whoever performs `CompleteWorkflow` for such a run cancels the open records of its tasks
+  (`cancelled`, reason `run_ended`), in the same place the run's end is audited — else an approver decides
+  on an action that can no longer run. Test it for a failed sibling, a cancel and a deadline.
+
 - The summary an approver reads must come from the template and the stored arguments — never from the request
   text, the plan's `reasoning_summary` or a model.
 - Compare hashes with `hmac.compare_digest`.
@@ -255,7 +261,8 @@ pinned version — workflows, activities, updates, signals, testing.
 | `aep/src/aep/worker/scheduler.py` | Runs every `JOBS` entry on its interval; one Postgres advisory lock per job so two workers never run the same job at once |
 | `aep/src/aep/worker/__main__.py` | Builds the container, starts the Temporal worker (when configured) and the scheduler; graceful shutdown |
 | `aep/src/aep/api/routers/requests.py`, `workflows.py` | `202 Accepted` for durable executions; the cancel endpoint signals |
-| `deploy/compose/aep.yml` | Services `temporal` and `aep-worker`, profile `durable` (07 §2.3) |
+| `deploy/compose/aep.yml` | Services `temporal` and `aep-worker`, profile `durable` (07 §2.3). **`aep-worker` joins the network `usecases` (`aep-usecases`) and carries the same environment as `aep-api` through the `x-aep-env` anchor — in particular `AEP_INTERNAL_HOSTS` and `AEP_FIRST_PARTY_HOSTS` — because a durable tool call is made from the worker and must reach a use case's systems by the names its manifest lists.** The Temporal web UI signs in against the realm: `TEMPORAL_AUTH_ENABLED=true`, `TEMPORAL_AUTH_TYPE=oidc`, `TEMPORAL_AUTH_PROVIDER_URL`, `TEMPORAL_AUTH_CLIENT_ID=temporal-ui`, `TEMPORAL_AUTH_CLIENT_SECRET`, `TEMPORAL_AUTH_CALLBACK_URL`, `TEMPORAL_AUTH_SCOPES` (07 §2.7; the page does not say which edition, so the acceptance signs in and a refusal leaves the link with a second sign-in) |
+| `deploy/keycloak/aep-realm.json`, `deploy/keycloak/bootstrap.py` | The confidential client `temporal-ui` (code flow with PKCE), its redirect URI, and access for the operator's roles (how a client is limited to roles in Keycloak is not confirmed; locally any signed-in development user may open it) |
 | `Makefile` | `aep-durable-up` |
 | `.github/workflows/aep.yml` | Cache the Temporal test-server binary |
 
@@ -277,7 +284,7 @@ pinned version — workflows, activities, updates, signals, testing.
   | Effect | Action |
   |---|---|
   | `PreflightTask` | Activity `preflight_task` → `PreflightPassed / Skipped / NeedsApproval / Failed` |
-  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated` — the activity also moves the run's `deadline_at` to the approval's `expires_at` + 1 h when it was earlier, and does so again on an escalation that extends the approval (02 §10.3), so a run never expires under an approval it is waiting for; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
+  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated(task_id, approval_id, expires_at)` — on that event the **core** moves the run's `deadline_at` to the approval's `expires_at` + 1 h when it was earlier, and again on `ApprovalEscalated(task_id, expires_at)` when an escalation extends the approval (02 §10.3, §10.4; built in WP-4.2), so a run never expires under an approval it is waiting for and the activity moves nothing itself; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
   | `ExecuteTask` | Activity `execute_task` → `TaskSucceeded / TaskFailed` |
   | `ScheduleRetry` | `workflow.sleep(delay)` → `RetryDue` |
   | `CancelTask` | Cancel the activity handle → `TaskCancelled` |
@@ -406,6 +413,8 @@ was filled is seen by the very next preflight); `test_unreadable_lock_fails_the_
 | `test_tenant_workflow_ceiling` | S80: with a ceiling of 2, the third concurrent start is `429 rate_limit.exceeded`; another tenant starts one; ten starts fired at once against a ceiling of 2 leave exactly two runs |
 | `test_approval_expiry` | Marker `needs_time_skipping`; uses `start_time_skipping()`; skipped where the binary is unavailable |
 
+`aep/tests/unit/test_compose_worker.py`: `test_worker_is_on_the_usecases_network_with_the_same_environment` (the parsed compose file: `aep-worker` lists `usecases`, and its `environment` equals `aep-api`'s on `AEP_INTERNAL_HOSTS` and `AEP_FIRST_PARTY_HOSTS`).
+
 `aep/tests/integration/test_scheduler.py`: `test_job_runs_on_interval`; `test_two_schedulers_do_not_double_run`;
 `test_job_failure_is_logged_and_does_not_stop_the_loop`.
 
@@ -418,7 +427,7 @@ was filled is seen by the very next preflight); `test_unreadable_lock_fails_the_
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_durable_context.py \
   tests/integration/test_temporal_engine.py tests/integration/test_scheduler.py tests/integration/test_async_api.py
 make aep-durable-up
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml --profile aep --profile durable ps   # temporal, aep-worker running
+docker compose --project-directory . -f deploy/compose/aep.yml --profile durable ps   # temporal, aep-worker running
 curl -fsS localhost:8233 >/dev/null && echo "temporal ui ok"
 ```
 
@@ -439,6 +448,11 @@ deployment (WP-10.2), continue-as-new (plans are bounded: at most 8 tasks and 50
 - Never put a `RequestContext`, a `Principal`, arguments or outputs in an activity argument or return value.
   Identifiers and the small state object only.
 - Confirm the image tag for `temporalio/temporal` by pulling it, then pin it by digest (07 §2.1).
+- A planned request (WP-4.3) is run inline today and `RequestService._planned` refuses any other handle
+  *after* `ExecutionService.start` returned it (`internal.error`, `planned_run_not_inline`), because no
+  durable engine existed; it also refuses `mode: "async"` before planning while none is configured. With a
+  durable engine both branches are yours: a planned request started on it leaves the request `running`
+  (answered `202`) and is finished by the durable run's own ending — never failed after its run has started.
 
 ---
 
@@ -563,6 +577,14 @@ Loops, sub-workflows, parallel-for-each, human tasks other than approval, workfl
 (a run keeps the plan it was compiled to).
 
 ### Pitfalls
+
+- **An inline run that meets an obligation nobody predicted.** The report predicts approvals only from what
+  a plan already fixes (02 §9.3 check 5). When a task of an inline run first needs a confirmation or an
+  approval at its preflight, WP-4.2's inline task runner refuses it with
+  `workflow.durable_engine_unavailable` (`details.needs`; the seam is named in WP-4.2's "As built"). With a
+  durable engine configured, replace that refusal with a hand-over: the run continues on the durable engine
+  from its stored state — the tasks that succeeded keep their outputs, the task that needs a person waits
+  there. Without one, the refusal stays.
 
 - A reference is the **whole** string or it is not a reference. `"PO for ${input.sku}"` is a literal — do not
   interpolate.
@@ -915,6 +937,7 @@ three capabilities under test) so the `bare` variant satisfies rule SF1; it neve
 | `test_lookup_denied_at_preflight_still_counts` | The requester loses the look-up's permission after the first attempt → attempts 2 and 3 are still numbered 2 and 3; the task ends `tool.outcome_unknown` with the refusal in `details.blocked_by` and no compensation (02 §10.2) |
 | `test_reconcile_when_the_late_answer_settled_the_row_first` | The late answer of the first attempt completes the `unknown` row (`succeeded`) while a look-up is running and finds `found: true` → the look-up's conditional update changes nothing, the stored output of the row is returned, one `succeeded` row, no error; a person's `resolve … done` on that row is `409 conflict.state` |
 | `test_stale_running_write_row_becomes_unknown` | A `running` row of a side-effecting tool past timeout + 30 s → `unknown` after the job; listed and counted |
+| `test_stale_running_read_row_becomes_failed` | A `running` row of a read past timeout + 30 s — left by a process that died mid-call; nothing else ends it (WP-4.2's janitor ends the run and its tasks, not the execution row) → `failed` with `internal.error` after the same job; not listed as unknown |
 | `test_optional_step_unknown_outcome_warns_and_continues` | An optional, non-idempotent step → workflow `completed`; warning `outcome_unknown`; the row is open |
 | `test_failed_lookup_counts_as_an_attempt` | The look-up capability raising → still three attempts, then `tool.outcome_unknown` and no compensation |
 | `test_bare_write_stops_without_compensation` | Task `failed` with `tool.outcome_unknown`; workflow `failed`; no `undo_` task; row `unknown`; `error.details.unknown_outcome` set |
@@ -943,6 +966,12 @@ Resuming or compensating a workflow after a manual resolution; a paused "awaitin
 reconciling reads (a read is simply retried); alert rules and the dashboard panel (WP-7.1).
 
 ### Pitfalls
+
+- **The core already keeps an unanswered write unanswered** (02 §10.2, built in WP-4.2): once an attempt
+  ended `tool.outcome_unknown`, the task's error stays that until an attempt settles it. A look-up that
+  finds the action reports success; one that finds nothing reports `TaskFailed(…, settles_unknown=True)`
+  with the error the task should end with; a look-up that could not look (the system of record down) is an
+  ordinary failure and settles nothing. Do not add a second rule in the engine.
 
 - A reconcile attempt never calls the write tool. If a test's spy shows a second write, the attempt took the
   wrong branch.

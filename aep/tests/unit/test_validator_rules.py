@@ -67,6 +67,8 @@ from tests.unit.rules_support import (  # noqa: E402
 )
 
 EN_DASH = chr(0x2013)  # the interval of the K15 line is written with an en dash
+# What every agent's output schema holds (rule C16).
+CITED_CALLS: dict[str, Any] = {"cited_calls": {"type": "array", "items": {"type": "string"}}}
 WF = "workflows/promise-flow.yaml"
 SEMANTIC_DS = "evaluations/datasets/semantic-query.jsonl"
 SEM_VERIFIED = "semantic/collections-verified.yaml"
@@ -413,8 +415,8 @@ def _proposing_agent(b: PackBuilder) -> None:
         "$schema": "https://json-schema.org/draft/2020-12/schema",
         "type": "object",
         "additionalProperties": False,
-        "required": ["answer"],
-        "properties": {"answer": {"type": "string"}},
+        "required": ["answer", "cited_calls"],
+        "properties": {"answer": {"type": "string"}, **CITED_CALLS},
     }
     b.write_json("schemas/agent-in.json", schema).write_json("schemas/agent-out.json", out)
     b.write_text("prompts/agent.md", "<!-- prompt: sales.advisor@1.0.0 -->\nHelp.\n")
@@ -549,6 +551,14 @@ def _agent_over(*allowed: str, external: bool = True) -> Any:
             "schemas/q-out.json",
             {**sch, "required": ["answer"], "properties": {"answer": {"type": "string"}}},
         )
+        b.write_json(
+            "schemas/r-out.json",
+            {
+                **sch,
+                "required": ["answer", "cited_calls"],
+                "properties": {"answer": {"type": "string"}, **CITED_CALLS},
+            },
+        )
         meta = {"version": "1.0.0", "owner": "o", "title": "t", "description": "d"}
         if external:
             b.write_yaml(
@@ -610,7 +620,7 @@ def _agent_over(*allowed: str, external: bool = True) -> Any:
                     "prompt": "prompts/r.md",
                     "allowedCapabilities": list(allowed),
                     "inputSchema": "schemas/q-in.json",
-                    "outputSchema": "schemas/q-out.json",
+                    "outputSchema": "schemas/r-out.json",
                 },
             },
         )
@@ -925,7 +935,7 @@ def test_k16_objective_on_a_non_retrieval_capability_needs_a_review_permission(t
                         "routable": True,
                         "implementation": {"agentRef": "kb.researcher@1"},
                         "inputSchema": "schemas/q-in.json",
-                        "outputSchema": "schemas/q-out.json",
+                        "outputSchema": "schemas/r-out.json",
                         "inputDefaults": {"question": "$ctx.message"},
                         "authorization": {"permission": "kb.general.read"},
                         "risk": {"tier": "R0", "idempotent": True},
@@ -1044,7 +1054,7 @@ def test_every_rule_of_08_section_12_is_registered_exactly_once() -> None:
     order = ["V", "R", "C", "SF", "K"]
     key = lambda r: (order.index(re.sub(r"\d", "", r)), int(re.sub(r"\D", "", r)))  # noqa: E731
     assert sorted(documented, key=key) == registered
-    assert len(set(registered)) == len(registered) == 6 + 4 + 15 + 32 + 17
+    assert len(set(registered)) == len(registered) == 6 + 4 + 16 + 33 + 18
 
 
 def test_the_rule_groups_are_the_modules_the_work_package_names() -> None:
@@ -1052,9 +1062,9 @@ def test_the_rule_groups_are_the_modules_the_work_package_names() -> None:
     ids = {name: [r for r, _ in rules] for name, rules in GROUPS}
     assert ids["structure"] == ["V1", "V2", "V3", "V4", "V5", "V6"]
     assert ids["references"] == ["R1", "R2", "R3", "R4"]
-    assert ids["contracts"] == [f"C{n}" for n in range(1, 16)]
-    assert ids["safety"] == [f"SF{n}" for n in range(1, 33)]
-    assert ids["coverage"] == [f"K{n}" for n in range(1, 18)]
+    assert ids["contracts"] == [f"C{n}" for n in range(1, 17)]
+    assert ids["safety"] == [f"SF{n}" for n in range(1, 34)]
+    assert ids["coverage"] == [f"K{n}" for n in range(1, 19)]
 
 
 def test_the_work_package_names_no_rule_that_08_does_not_define() -> None:
@@ -1090,3 +1100,47 @@ def test_every_rule_that_does_something_has_a_pack_that_breaks_exactly_it() -> N
     root = Path(__file__).resolve().parents[2]
     for rule_id, where in ELSEWHERE.items():
         assert f'"{rule_id}"' in (root / where).read_text(encoding="utf-8"), (rule_id, where)
+
+
+# K18 -----------------------------------------------------------------------------------------------------
+
+
+ASK_CAP = "capabilities/metrics-ask.yaml"
+
+
+def test_k18_numeric_grounding_with_nothing_to_check(tmp_path: Path) -> None:
+    """`response.numericGrounding` where it cannot take effect: on a tool, and on a passthrough agent whose
+    output has no top-level string `answer`."""
+    on_a_tool = pack(
+        tmp_path / "tool",
+        "valid_semantic",
+        lambda b: b.mutate(
+            "capabilities/metrics-values.yaml", lambda d: d["spec"]["response"].update(numericGrounding=True)
+        ),
+    )
+    [message] = warned(on_a_tool.validate(), "K18")
+    assert "collections.metrics.values is a tool" in message
+    without_answer = pack(
+        tmp_path / "answer",
+        "valid_semantic",
+        lambda b: b.mutate(
+            "schemas/ask-output.json",
+            lambda d: d["properties"].update(answer={"type": "integer"}),
+        ),
+    )
+    [message] = warned(without_answer.validate(), "K18")
+    assert "top-level string `answer`" in message
+
+
+def test_k18_is_silent_where_the_check_has_something_to_read(tmp_path: Path) -> None:
+    # The agent capability of the fixture answers by passthrough with a string `answer`.
+    silent(pack(tmp_path, "valid_semantic").validate(), "K18")
+    # A template answer is read as the rendered text: nothing to warn about either.
+    silent(
+        pack(
+            tmp_path / "template",
+            "valid_semantic",
+            lambda b: b.mutate(ASK_CAP, lambda d: d["spec"]["response"].update(mode="template")),
+        ).validate(),
+        "K18",
+    )

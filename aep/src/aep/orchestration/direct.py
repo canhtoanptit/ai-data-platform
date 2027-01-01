@@ -14,6 +14,7 @@ from collections.abc import Mapping
 
 import structlog
 
+from aep.common.arguments import arguments_of
 from aep.common.capabilities import CapabilityCall, CapabilityResult, PreflightFailed, PreflightPassed
 from aep.common.errors import ErrorInfo, PlatformError
 from aep.common.ports import CapabilityCaller
@@ -24,33 +25,14 @@ from aep.orchestration.retry import NAMED_POLICIES, AsyncioSleeper, Sleeper, del
 from aep.registry.snapshot import CurrentSnapshot, RegistrySnapshot
 from aep.registry.views import CapabilityView, IntentView
 
+# `arguments_of` is `aep.common.arguments`' (WP-4.5): the compound compiler gives a part the arguments this
+# path gives the same decision, and planning may not import orchestration (05 §1).
 __all__ = ["DIRECT_TASK_ID", "DirectExecutor", "arguments_of"]
 
 _log = structlog.get_logger(__name__)
 
 DIRECT_TASK_ID = "direct"  # the task id of a capability answered without a plan (02 §11.5)
 RETRIES_COUNTER = "aep_tool_retries_total"
-
-
-def arguments_of(
-    decision: RoutingDecision,
-    intent: IntentView | None,
-    given: Mapping[str, JsonValue] | None,
-) -> dict[str, JsonValue]:
-    """The literal arguments of a routed request: a structured call's own, or — for a message — each entity
-    of the intent that names a capability input (`mapsTo`), else the entity's declared default. What is still
-    absent is filled from `inputDefaults` by the invoker's preflight (05 §4.1 step 3)."""
-    arguments: dict[str, JsonValue] = dict(given or {})
-    if intent is None:
-        return arguments
-    for entity in intent.entities:
-        target = entity.maps_to or entity.name
-        held = decision.entities.get(entity.name)
-        if held is not None:
-            arguments.setdefault(target, held.value)
-        elif entity.default is not None:
-            arguments.setdefault(target, entity.default)
-    return arguments
 
 
 class DirectExecutor:

@@ -626,7 +626,7 @@ request since its last run that:
 | `unknown_intent` | Routing ended with reason code `unknown_intent` |
 | `ambiguous_intent` | Routing asked which intent was meant |
 | `fallback_intent` | The tenant's fallback intent answered |
-| `degraded` | Classified while the classifier model was unavailable |
+| `degraded` | Classified while the classifier model was unavailable: the routing decision, or a part's, holds the reason code `degraded_classification` (02 §8.4) |
 | `not_answered` | Routed and executed, but the capability reported it could not answer: an agent output with `cannot_answer: true`, or a retrieval answer whose outcome is `insufficient` or `partial`. For an analyst this is the list of questions the semantic model cannot yet express; for a document owner it is the list of questions the documents do not answer — the backlog of approved answers and missing pages. |
 | `feedback_down` | The user rated it down (added at the moment of the rating, not by the hourly job) |
 | `sampled` | None of the above; chosen at `understanding.review_sample_rate` to estimate how often accepted requests are wrong |

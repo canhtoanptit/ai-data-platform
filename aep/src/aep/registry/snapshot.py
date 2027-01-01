@@ -93,7 +93,14 @@ class RegistrySnapshot:
     ) -> None:
         self.revision = revision
         self._tenants: dict[str, TenantRegistry] = dict(tenants or {})
-        self._revoked = frozenset(revoked)  # (kind, item_id, version) of suspended and retired items
+        items = list(items)  # read twice: for what was stopped, then for what is served
+        # (kind, item_id, version) of suspended and retired items: those the store lists apart, and any that
+        # came in among the items (a snapshot built from records, in a test or a tool, holds them there).
+        self._revoked = frozenset(revoked) | {
+            (item.kind, item.item_id, item.version)
+            for item in items
+            if item.status in ("suspended", "retired")
+        }
         releases = list(releases)  # read twice: for the tools' tiers, then for the packs' facts
         by_release = {release.release_id: release for release in releases}
         self._capabilities: dict[str, list[CapabilityView]] = {}
@@ -159,6 +166,15 @@ class RegistrySnapshot:
     def capability(self, capability_id: str, version: str | None = None) -> CapabilityView | None:
         return self._find(self._capabilities, capability_id, "capability", version)
 
+    def has_capability(self, capability_id: str) -> bool:
+        """Whether any version of the capability is registered — active, deprecated, or stopped — whatever a
+        tenant has enabled: what "exists in the registry" means to the plan validator (02 §9.3 check 3)."""
+        return bool(self._capabilities.get(capability_id)) or self.was_revoked("capability", capability_id)
+
+    def only_stopped_capability(self, capability_id: str) -> bool:
+        """Whether every known version of the capability was suspended or retired: none is served."""
+        return not self._capabilities.get(capability_id) and self.was_revoked("capability", capability_id)
+
     def was_revoked(self, kind: str, item_id: str) -> bool:
         """Whether a version of the item was suspended or retired: what separates "stopped" from "never
         there" for a call that names no version and finds no active one."""
@@ -183,6 +199,24 @@ class RegistrySnapshot:
 
     def agent(self, agent_id: str, version: str | None = None) -> AgentView | None:
         return self._find(self._agents, agent_id, "agent", version)
+
+    def agent_of_major(self, agent_id: str, major: str | int) -> AgentView | None:
+        """The version of the agent a capability's `agentRef: agent_id@major` means, as `tool` reads a
+        `toolRef`: the active one if its major matches, else the newest deprecated one of that major (a
+        capability version a plan pinned may still run it). A major whose every version was suspended or
+        retired is `capability.revoked`."""
+        wanted = str(major)
+        candidates = [v for v in self._agents.get(agent_id, []) if _major(v.version) == wanted]
+        active = next((v for v in candidates if v.status == "active"), None)
+        if active is not None:
+            return active
+        if candidates:
+            return max(candidates, key=lambda v: _semver_key(v.version))
+        if any(k == "agent" and i == agent_id and _major(v) == wanted for k, i, v in self._revoked):
+            raise PlatformError(
+                "capability.revoked", details={"kind": "agent", "id": agent_id, "major": wanted}
+            )
+        return None
 
     def workflow(self, workflow_id: str, major: str | int) -> WorkflowView | None:
         """The workflow a reference `workflow_id@major` means: the active version of that major, else the

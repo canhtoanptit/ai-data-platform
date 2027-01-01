@@ -24,6 +24,25 @@ Manifests (the YAML files a domain pack ships) are specified separately in
 | Versions | Semantic Versioning 2.0.0 strings: `1.4.0`. A reference is `id@version` (`weather.current.read@1.0.0`); `id@1` means "the active version with major 1". |
 | Schema validation | JSON Schema draft 2020-12, validated with the `jsonschema` library. `additionalProperties` defaults to `false` in every platform-authored schema. |
 | Enumerations | Lower-case strings. Unknown values are a validation error, never silently mapped. |
+| Interface description | The OpenAPI 3.1 document of the public interface is a contract (§1.1): committed, versioned, checked for drift and for breaking changes |
+
+### 1.1 The interface description
+
+The platform's HTTP interface is described by one OpenAPI 3.1 document, `aep/openapi/openapi.json`, generated from the application
+(`aep openapi export`) in canonical form — sorted keys, two-space indent, one trailing newline — and committed
+([ADR-028](../decisions/ADR-028-interface-description-clients-and-command-line.md)). It is the input of the Python and TypeScript clients, of the console and of `aepctl`'s typed layer; a client is never written
+against what the code happens to do. Rules:
+
+1. **Every operation** has exactly one tag (the router's name), a summary and an `operationId` of the form `<tag>_<function name>`, unique across the document and matching `^[a-z][a-z0-9_]*$`. An operation id is part of the contract: renaming one changes every
+   generated client's method name.
+2. **Every 4xx and 5xx response** names the Problem Details schema of §4.1 with media type `application/problem+json`. A `POST` that accepts `Idempotency-Key` (§5) declares it as a header parameter. Every list endpoint answers a `Page` shape (`items`, `next_cursor`).
+3. A route that needs a recent sign-in (§6) carries `x-aep-recent-sign-in`; a route that is open to the client command line for a person (`POST` and the other non-`GET` methods; §6, "The command line") carries `x-aep-cli: true`; the security scheme is HTTP bearer, JWT.
+4. **`info.version`** is the interface's own version (semantic), not the platform's (`aep.__version__`): an additive change raises the minor, a correction the patch. A change that breaks a client of the last release is not made inside `/v1`; if one
+   is ever needed it is a new path prefix and a new major, recorded in an ADR and listed, with its number, in `aep/openapi/acknowledged.yaml`.
+5. **Checks** (CI and `make aep-openapi-check`, `aep-openapi-compat`): the committed file equals what the code produces; `oasdiff breaking … --fail-on ERR` between `aep/openapi/released.json` — the description as of the last release, a committed file that the release procedure replaces in the release's own commit (07 §6.3); until the first release there is none, the job says so and passes — and the working copy reports nothing that is not acknowledged (warnings are printed and do not fail); the generated
+   clients equal what the generators produce from the file. **What the check sees is the shape of requests and responses.** It does not see behaviour, permissions, the event types of §5.4 or a new refusal; for those a committed snapshot of every operation's permission and marks, and of the event types, is compared in a test (`test_route_rules_snapshot`), so that a change to them shows in review.
+6. What the document cannot express is written by hand in the clients: the event stream of §5.4 (`text/event-stream`; the event shapes are §5.4's), the bundle upload as a stream, and the rules stated only in prose.
+7. The running platform does not serve the document outside `dev` and `test` (`/openapi.json` and `/docs` are off); it is a release artifact (07 §6.3).
 
 ---
 
@@ -155,7 +174,8 @@ identity or tenant from anywhere else.
 ```python
 class RequestContext(BaseModel):
     request_id: str
-    trace_id: str                         # 32 hex characters (W3C trace id)
+    trace_id: str                         # 32 hex characters (W3C trace id); 32 zeros until tracing is
+                                          # built (WP-7.1) — a request's result and every event of it agree
     tenant_id: str
     principal: Principal
     conversation_id: str | None = None
@@ -178,8 +198,10 @@ class RequestContext(BaseModel):
 `origin` says who chose the values of the request, and is set once by the request handler: `service` when
 `principal.subject_type == "service"`; otherwise `proposal` when the body names a `proposal_id`, `invoke` when
 it carries `invoke`, and `text` when it carries `input.text`. One `text` request is not the user's wording:
-a message equal, after folding, to a part of a compound request that the previous assistant turn deferred or
-asked about — a sentence the classifier wrote (05 §2.3). The router changes its origin to `proposal` — a
+a message equal, after folding, to a part of a compound request that an assistant turn in the conversation
+window deferred or asked about — a sentence the classifier wrote (05 §2.3) — and a reply that continues the
+question asked for such a part (§8.5 `part_text`): the request it completes is the part, worded by the
+classifier. The router changes its origin to `proposal` — a
 model worded it, and the policy's rule for model-chosen values is exactly the one wanted — and stores that,
 with any taint the wording brings, on the `requests` row in the transaction that stores the routing
 decision, before anything runs. `origin`, `confirm_requested` and the taint a
@@ -283,6 +305,8 @@ and `online_judge_budget_usd_per_day` (0–1000) is the most a day's judging may
 
 ```python
 class ExecutionBudget(BaseModel):
+    # Bounds: max_tasks, max_parallel_tasks and max_runtime_seconds are at least 1 (a run that may release
+    # nothing would only wait for its deadline); every other field is at least 0.
     max_tasks: int = 8
     max_parallel_tasks: int = 3
     max_agent_hops: int = 4               # call-chain depth: plan task -> agent -> capability (05 §7)
@@ -398,7 +422,7 @@ RFC 9457 Problem Details, media type `application/problem+json`.
 
 `errors` is present only for validation failures. `reason` is present only on `conflict.state`, `policy.denied`
 and `request.invalid`, and only when the refusal has a cause a caller can act on — `stale`, `last_admin`,
-`needs_second_person`, `separation_of_duties`, `activation_preconditions` — as a short code, never a value or
+`needs_second_person`, `separation_of_duties`, `activation_preconditions`, `client.not_permitted`, `client.cannot_decide` — as a short code, never a value or
 a name (for `policy.denied`, the short list of §12.4: the policy engine's own reason codes are not sent); every other code keeps its reasons on the server, and an authentication failure's reason is exactly what
 must not be said (04 §3.1). Where §6 and §21 write `details.reason` for one of those three codes, this is the
 field. On the same three codes the body may carry, besides `reason`, exactly three more members — each about
@@ -615,13 +639,17 @@ reports `waiting_confirmation`, here and in `workflow.status`, while that record
 | `confirmation` | `waiting_confirmation` — `{ "approval_id", "prompt", "summary", "consequences", "payload", "payload_hash", "reversible", "undo", "later_steps", "approval_follows", "expires_at" }` (§13.4). `prompt` is the localised sentence a text channel shows; `approval_follows` says whether someone else must approve after the requester confirms |
 | `approval` | `waiting_approval` — `{ "approval_id", "status", "expires_at", "summary" }` |
 | `workflow` | Any multi-step or durable execution — `{ "workflow_id", "status", "tasks": [ { "task_id", "capability_id", "title", "status" } ] }` |
-| `plan` | `options.plan_only` — `{ "plan_id", "source", "tasks": [ { "task_id", "capability_id", "title", "depends_on", "input", "input_bindings" } ], "validation": { "valid", "issues", "approvals_required", "estimated" } }`; `input` is redacted as it would be in `task_runs` |
+| `plan` | `options.plan_only` — `{ "plan_id", "source", "tasks": [ { "task_id", "capability_id", "title", "depends_on", "input", "input_bindings" } ], "validation": { "valid", "issues", "approvals_required", "estimated" } }`; `issues` are the validator's `PlanIssue` objects (§9.3: code, task, message, details — never a value of the plan); `input` is redacted as it would be in `task_runs`. For a planned request it is the last stored attempt, so a plan the planner could not make valid is shown with its issues; a task whose capability the validator did not resolve (check 3 or check 4 refused it) is shown by the id as it was written, with no title looked up and no input |
 | `error` | `failed`, `refused`, `expired` — an `ErrorInfo` (§3.8) |
 
 `citations[]`: `{ "source_id", "document_id", "title", "uri", "version", "chunk_id", "snippet" }`.
 
 `artifacts[]`: `{ "kind": "table" | "json", "title", "capability_id", "output_ref", "data" }` — tool results shown
-to the user as they were returned, never re-typed by a model (05 §8).
+to the user as they were returned, never re-typed by a model (05 §8). `kind` is `table` when `data` has a
+top-level `rows` array — the same definition of a table as the one a result is shortened by (05 §8) — and
+`json` otherwise; `columns`, when the result has it, names and orders the columns, and without it a channel
+takes them from the rows. One rule, whatever made the artifact: an agent's cited result, a plan's leaf
+output or a part of a compound request.
 
 `proposed_actions[]`: actions an agent proposes and the user may start (§13.7):
 `{ "proposal_id", "capability_id", "title", "summary", "arguments", "tainted", "expires_at" }`. `title` and
@@ -636,13 +664,18 @@ without `parts` and is present for `answered`; `clarification` for `needs_input`
 `refused`; `reason` (`own_request`, `depends_on_previous`, `too_many_parts`) for `deferred`. The top-level
 `text` is the parts' texts joined by a template; the top-level `data`, `citations`, `artifacts` and
 `interpretation` are empty, and `warnings` contains `compound_answer`. A channel renders `parts`, each with
-its own citations, artifacts and interpretation.
+its own citations, artifacts and interpretation. When the decision holds the reason code `parts_dropped` the
+message held more requests than the classifier keeps: the top-level `text` ends with the sentence
+`compound.more_parts`, because those requests are in no entry of `parts` and the user must not take silence
+for an answer.
 
 `interpretation`: a one-line, human-readable statement of **what was executed** — for a metric answer, the
 measures, grouping, filters and the resolved dates (§11.6). It is built deterministically by the tool that ran,
 never written by a model: the renderer copies the top-level string `interpretation` from the tool output (direct
 tool path) or from each cited evidence output (agent path, joined with a line break); `null` when no output has
-one. It is stored with the assistant message (`messages.content_meta.interpretation`) and included in the
+one. A copied string is folded to one line — every line break and run of whitespace becomes one space — and
+cut at 500 characters: what a tool returned is shown as the one line it is meant to be, and cannot add lines
+to a list of them. It is stored with the assistant message (`messages.content_meta.interpretation`) and included in the
 conversation history an agent with session memory receives, which is what makes "and for 90+ only?" resolvable.
 For a retrieval answer it is the localised phrase `Searched for: "<question>"` when the query planner rewrote
 the message (`RagAnswer.question`, §14.3–§14.4) and `null` when the message was searched as written. That is
@@ -650,11 +683,15 @@ the one interpretation a model writes: it is a search text, it passes the output
 a user catches a follow-up that was resolved to the wrong subject. For a planned request it is a numbered list,
 one line per executed task in plan order, built by template: `<n>. <capability title>` followed by `: ` and
 the task output's own `interpretation` when it has one, otherwise by up to three of the task's literal scalar
-arguments in brackets (`name: value`, values cut at 40 characters). A skipped task is marked `(skipped)`
-(05 §5.4).
+arguments in brackets (`name: value`, values cut at 40 characters). A task output's own string is folded to
+one line and cut at 200 characters before it is copied, so a tool's text cannot add a line to the list. A task
+that did not succeed is marked `(skipped)`, `(failed)` or `(cancelled)` (05 §5.4).
 
 `warnings[]`: machine-readable flags a channel should surface: `ungrounded_numbers`, `limit_exceeded` (an
-agent answered on its last permitted step, 05 §8), `degraded_classification`, `content_removed`,
+agent answered on its last permitted step, 05 §8), `degraded_classification` (the request's routing decision
+holds the reason code of that name, §8.4 — added where every request ends, so it is on the answer of every
+path; in a compound answer on each part whose own decision holds it, and on the top level when any does),
+`content_removed`,
 `partial_answer` (a retrieval answer with outcome `partial`, §14.4), `compound_answer`, `outcome_unknown` (a
 step may or may not have changed the system of record — §11.7; the text tells the user not to repeat it).
 `content_removed` means an output guard took something out of the text — an image, a link, a value it could
@@ -685,7 +722,11 @@ data: {"event_id":"evt_…","type":"task.status_changed","tenant_id":"acme","req
 Event types on this stream: `request.accepted`, `routing.decided`, `plan.validated`, `task.status_changed`,
 `confirmation.requested`, `confirmation.decided`, `approval.requested`, `approval.decided`,
 `output.delta` (`{ "text": "…" }`), `request.completed`,
-`request.failed`. The stream closes after a terminal event. One outbox event belongs to no request and is on
+`request.failed`. The stream closes after a terminal event. A stream is also bounded: one subject holds at
+most `AEP_STREAM_MAX_PER_SUBJECT` streams open at once in one API process (one more is `429
+rate_limit.exceeded` with `Retry-After: 5`), and a stream lives at most `AEP_STREAM_MAX_SECONDS`, after which
+the server writes `retry: 1000` and ends it without a terminal event — the client resumes with
+`Last-Event-ID`, which is how it must treat any stream that ends without one. One outbox event belongs to no request and is on
 no request's stream: `tenant.budget_warning` (`data`: the limit, the period and the share used), written
 once per period when a tenant crosses 80 % of a budget, for the event bus and the notification sender.
 
@@ -750,7 +791,7 @@ request's routing (05 §2.3), not something a channel acts on; `token_count`; an
 | Method and path | Purpose |
 |---|---|
 | `GET /v1/workflows/{workflow_id}` | Status and task list |
-| `POST /v1/workflows/{workflow_id}/cancel` | Request cancellation. `202`. Idempotent. `409 conflict.state` if already terminal. Body `{ "reason": str }`. |
+| `POST /v1/workflows/{workflow_id}/cancel` | Request cancellation. `202`. Idempotent. `409 conflict.state` if already terminal. Body `{ "reason": str }` — required, 1–500 characters after trimming (`422 request.invalid` otherwise); read by the person who cancels and never stored as text. |
 
 ### 5.7 Confirmations and approvals
 
@@ -795,12 +836,13 @@ a fresh sign-in before a form instead of after it:
 { "subject_id": "8f1c…", "tenant_id": "acme", "username": "alice", "roles": ["…"], "permissions": ["…"],
   "tenant": { "tenant_id": "acme", "display_name": "Acme Finance" },
   "plane": "tenant",
+  "environment": "dev",
   "auth_time": 1798190000,
   "recent_sign_in": { "admin_max_age_seconds": 900, "approval_max_age_seconds": 900 },
   "features": { "quality_review": true, "guards_review": false, "understanding_review": false } }
 ```
 
-`username` is the token's `preferred_username`, `null` when it has none (a machine's token usually has
+`environment` is `AEP_ENV` (`dev`, `test`, `staging`, `production`) — the field the development-only release script of WP-9.3 reads, and refuses to run unless it is `dev`; built by WP-8.5 with the command line's other platform-side changes. Any signed-in caller learns which kind of deployment it is talking to and nothing more; that is accepted (a client needs it to label what it shows), and the script's refusal is a courtesy, not the control — the control is that the development sign-in client and the seeded reviewers exist only in a development realm (§19, `AEP_AUTH_ALLOWED_CLIENTS`). `username` is the token's `preferred_username`, `null` when it has none (a machine's token usually has
 none). `plane` is `operator` when the caller's effective permissions (§12.2) include an operator's — which they can only
 when the subject's tenant is `AEP_OPERATOR_TENANT` (§19) — else `tenant`. In the development stack, where one
 tenant is both, a person without an operator permission is therefore on the tenant plane. `auth_time` is
@@ -1105,6 +1147,17 @@ The two exports (`GET /v1/admin/quality/export`, `GET /v1/admin/audit-events/exp
 same data can be paged through the lists, so a rule on the export alone would be for show; each export is one
 audit event.
 
+**The command line.** A person's token whose `azp` is `aepctl` (04 §2.1) is treated differently in three ways, all decided on the server, because the token works with any HTTP tool and a list of commands is not a boundary:
+
+1. **It is accepted only for a person who may use a command line.** A subject without `platform.cli.use` in the tenant the token names is refused: `403 policy.denied`, `reason` `client.not_permitted`. An ordinary business user who was tricked into approving a device code has handed over a token the platform does not accept.
+2. **It never satisfies a recent-sign-in requirement**, whatever its `auth_time`: the answer is `401 auth.step_up_required`, and a client says "this needs the console" with the console's address. This holds for the calls above and for §13.3 rule 7.
+3. **Every operation that is not a `GET` is refused unless the route is marked `x-aep-cli: true`** — `403 policy.denied`, `reason` `client.cannot_decide`. Marked, and nothing else: `POST /v1/requests`, `POST /v1/workflows/{workflow_id}/cancel`, `POST /v1/registry/validate`, `POST /v1/registry/releases`,
+   `POST /v1/registry/releases/{release_id}/evaluations` and `…/containment-checks`. The marks are checked in one dependency next to the recent-sign-in check; a test walks every non-`GET` route and asserts the marked set is exactly this list, so that a new decision endpoint is closed to the command line without anyone remembering.
+
+**In that order.** Rule 1 is decided when the principal is resolved, before anything else. Then rule 3: an operation that is not a `GET` and is not marked is refused with `client.cannot_decide` whether or not it also needs a recent sign-in — a baseline approval, a release transition and every other change under `/v1/admin` answer `403`, not `401`. Rule 2 is therefore what a command-line token meets on the operations that need a recent sign-in and are a `GET` (the reads this section marks so, such as a record read with its content) or are marked `x-aep-cli` (none in this release).
+
+A service client's `azp` is its own: it is bounded by the permissions it was registered with, and through `aepctl api` or any HTTP client it can call what those permissions allow.
+
 Deciding an approval keeps its own rule and its own setting (§13.3 rule 7). Machines are unaffected. In the
 table below, a call that needs a recent sign-in although it is a `GET` or lies outside `/v1/admin` says so in
 its cell, and the four exceptions say "no recent sign-in needed". The implementation is a declaration on each
@@ -1127,6 +1180,9 @@ a document or an audit event of the tenant (04 §5.3).
 | `GET /v1/registry/releases` | *operator* · `platform.registry.read` | Filters `status`, `pack`; newest first; cursor. Item: `{ "release_id", "pack_id", "version", "status", "trust_tier", "submitted_by", "submitted_at", "status_changed_at" }` |
 | `GET /v1/registry/releases/{release_id}` | *operator* · `platform.registry.read` | Release state, validation report, transition history, and `review` (`ReleaseReview`, below) |
 | `POST /v1/registry/releases/{release_id}/transitions` | *operator* · see 08 §9; a recent sign-in, although the path is not under `/v1/admin` | Move the lifecycle: `{ "to": "approved", "trust_tier": "trusted_in_process" \| "isolated_remote", "comment": "…" }`. The body of `to: approved` carries `trust_tier` (the tier the review grants; it is stored on the release, 08 §9; default `isolated_remote`). `to` is any move of the table in 08 §9, including `deprecated` → `active` (reinstate: a comment is required, no other release of the pack may be active — `409 conflict.state`, reason `another_release_active` — and the activation checks run again, `activation_preconditions`; a `retired` release is `illegal_transition`). `403 policy.denied`, reason `baseline.self_approval`, for `to: approved` when the caller approved through the interface any baseline the release must name (08 §9): whoever accepted a changed baseline is not the one who signs the release off |
+| `POST /v1/registry/releases/{release_id}/evaluations` | *operator* · `platform.registry.submit`; `mode: "live"` also needs `platform.registry.evaluate_live`; no recent sign-in needed (it generates evidence and decides nothing, so that a pipeline's service identity can call it); open to the command line (`x-aep-cli`) | Start the candidate evaluation of 08 §8.7 — what `aep eval run --release <id>` runs. **Who:** the registry is the deployment's, not a tenant's: the caller is a subject of the operator tenant; a use case team's pipeline is a service client registered in the operator tenant with that one permission. Body `{ "mode": "mock" \| "live", "suites"?: [suite id] }` (default: every suite of the release, `mock`; `mock` costs no model call; `live` is charged to the evaluation budget the harness already uses, 06 §6.5). `Idempotency-Key` accepted: the same key returns the same run. **States:** a release waiting for its evidence or its review (08 §9: `validated`, `security_review`, `approved`) — otherwise `409 conflict.state`. **One at a time:** one evaluation run in flight per release, else `409 conflict.state` with the running run's id in `details`. At most `AEP_RELEASE_CHECK_STARTS_PER_DAY` (default 10) starts per release and kind per day, else `429 rate_limit.exceeded`. `202 { "run_ids": [...], "status_url": "/v1/registry/releases/{release_id}/checks" }`: the run rows are written with status `queued` and a job of the job loop runs them (WP-8.1). Audit `evaluation.started` with the caller as actor |
+| `POST /v1/registry/releases/{release_id}/containment-checks` | as above, except that `live` does not apply | Start the containment check of 06 §8.2 for the release — what `aep guards containment --release <id>` runs. Same states, `Idempotency-Key`, daily limit and `202` as above (`{ "run_id", "status_url" }`). The check uses one tenant for the whole deployment, so **one containment run in flight in the deployment**: a start while another release's is running answers `409 conflict.state` with `Retry-After`. Without the durable engine: `503 workflow.durable_engine_unavailable` (06 §8.2 needs it). Audit `guards.containment_started` |
+| `GET /v1/registry/releases/{release_id}/checks` | *operator* · `platform.registry.submit` or `platform.registry.read` | What a submitter reads instead of the operator's evaluation pages: every run of both kinds for the release — `run_id`, `kind` (`evaluation` \| `containment`), `mode`, `suites`, `started_by` (subject), `status` (`queued`, `running`, `completed`, `failed`), the times, and per suite the counts and the gate's outcome and interval. Ids and numbers, never text. **Which run counts:** activation reads, for each suite the release must pass, the latest completed run for the release's content hash; a run of a subset of suites says nothing about the others; a suite with no completed run blocks activation (08 §9). The release's review bundle (`ReleaseReview`, WP-11.1) lists every run, with who started it |
 | `GET /v1/admin/evaluations/runs` | *operator* · `platform.registry.read` (action `evaluations.read`) | Filters `suite`, `release_id`, `mode`, `since`, `approved_baseline=true`; newest first; cursor. The row of `evals.evaluation_runs` without `report_uri` |
 | `GET /v1/admin/evaluations/runs/{run_id}` | *operator* · `platform.registry.read` | The run and its `cases`: `[ { "case_id", "trial", "passed", "outcome", "critical", "details" } ]` — ids and outcomes, never a case's text (that is in the pack's repository) |
 | `GET /v1/admin/evaluations/runs/{run_id}/compare/{other_run_id}` | *operator* · `platform.registry.read` | What `aep eval compare` computes: `{ "to_fail": [], "to_pass": [], "removed": [], "added": [], "critical_to_fail": [], "sign_test_p": 0.03 }` (`sign_test_p` is null in mock mode) |
@@ -1177,7 +1233,7 @@ a document or an audit event of the tenant (04 §5.3).
 ```json
 "review": {
   "validation": { "errors": [], "warnings": [ { "rule": "K15", "path": "evaluations/routing.yaml", "message": "…" } ] },
-  "runs": [ { "run_id": "evr_…", "suite_id": "sample.routing", "mode": "live", "passed": true,
+  "runs": [ { "run_id": "evr_…", "suite_id": "sample.routing", "mode": "live", "started_by": "sub:3b9e…", "passed": true,
               "gates": [ { "metric": "capability_accuracy", "op": ">=", "threshold": 0.9, "actual": 0.93,
                            "low": 0.79, "high": 0.98, "passed": true } ],
               "case_count": 42, "baseline_run_id": "evr_…",
@@ -1193,7 +1249,7 @@ a document or an audit event of the tenant (04 §5.3).
   "cannot_review": null }
 ```
 
-`runs` are the runs recorded for this release (`evals.evaluation_runs.release_id`). `baselines` are every
+`runs` are **every** run recorded for this release (`evals.evaluation_runs.release_id`) — each start, of either kind, with `started_by` — so that a submitter who ran a live evaluation until it passed is visible to the reviewer; activation itself reads, per suite, the latest completed run for the release's content hash (§6, `…/checks`). `baselines` are every
 baseline approved for the pack's suites since the pack's last active release — the list the review comment
 must name (08 §9). `changes` compares this release's manifests with the pack's release now active (everything
 is "added" for a first release): function `aep.registry.diff.release_changes(release_id) -> ReleaseChanges`.
@@ -1269,6 +1325,7 @@ class IntentResult(BaseModel):
     language: str                         # BCP 47 primary subtag, e.g. 'en'
     standalone_text: str | None = None    # the message reworded to stand without the conversation; ≤ 300 characters
     parts: list[RequestPart] = []         # two or more when the message makes separate requests; otherwise empty
+    parts_dropped: int = 0                # parts the model named beyond the five that are kept (05 §3.4)
     safety_flags: list[str] = []          # 'suspected_injection' (§20.3)
     classifier: str                       # 'rules' | 'example' | 'llm' | 'rules+llm'
     classifier_version: str
@@ -1363,6 +1420,8 @@ class Routed(BaseModel):                     # what `Router.route` returns: the 
     pending: PendingClarification | None = None   # §8.5: to keep for the conversation's next message
     clear_pending: bool = False               # the one the message arrived to was used up
     offered: list[str] = []                   # the parts this answer asked about, folded (05 §2.3)
+    standalone_text: str | None = None        # the classifier's stand-alone wording, set only for `planned_multi_step`:
+                                              # the planner's goal (05 §5.1). Never stored, never a source of a value
 
 class Clarification(BaseModel):
     question: str
@@ -1415,8 +1474,12 @@ Evaluated top to bottom; the first matching row wins. Implemented as data plus o
 | 12 | `strategy = plan` and `planning_enabled` | `planned_multi_step` | `plan_intent` |
 | 13 | Row 12's condition with `planning_enabled = false` | `refuse_or_escalate` (`capability.unavailable`) | `planning_disabled` |
 
-The routing service may append two further reason codes to whatever row matched: `fallback_intent` (the
-tenant's fallback intent was used) and `entity_lookup_failed` (a `lookup` entity could not be searched).
+The routing service may append four further reason codes to whatever row matched: `fallback_intent` (the
+tenant's fallback intent was used), `entity_lookup_failed` (a `lookup` entity could not be searched),
+`degraded_classification` (`IntentResult.degraded`: the classifier model was unavailable and the rules or the
+examples answered, 05 §3.5) and `parts_dropped` (`IntentResult.parts_dropped > 0`, on a decision that has
+`parts`). A part's own decision carries its own (`fallback_intent`, `entity_lookup_failed`,
+`degraded_classification`).
 
 Chosen capability for rows 6–11: the highest-scoring `authorized` candidate. For row 12 `capability` is
 `null` and the authorised candidates are the planner's catalogue (§9.1).
@@ -1447,13 +1510,30 @@ Stored in `conversations.pending_clarification` when a request ends in `waiting_
 { "request_id": "req_…", "intent": "weather.current_conditions", "capability": "weather.current.read",
   "entities": { }, "missing": ["location"],
   "options": { "location": [ { "value": "hanoi", "label": "Hanoi" } ] },
+  "part_text": null,
   "asked_at": "…", "expires_at": "…" }
 ```
 
-It expires after 10 minutes. On the next message in the same conversation the context builder first matches the
-reply against the stored `options` of each missing entity — a folded label, or a 1-based position — and then
-runs entity extraction for the `missing` types only. If all are filled the original intent proceeds with merged
-entities, otherwise the new message is classified from scratch and the pending state is cleared. `options` is
+`part_text` is set when the question was asked for a part of a compound request (§8.7 step 5): the part's
+wording. The reply then continues that part and nothing else of the message it came from: wherever the
+continued request needs its own text — a capability that takes the request's message, the planner's goal —
+it is the part's wording followed by the reply, never the whole compound message; its origin is `proposal`
+(§3.3) and it starts with the taint of the turn that asked.
+
+It expires after 10 minutes. The next message in the same conversation continues the pending request only
+when it **is an answer to the question**. All of these must hold:
+
+1. it does not look like several requests (the compound hint of 05 §3.5 is false for it);
+2. the rules of 05 §3.2 find no intent in it other than the pending one — a message that is a request of
+   its own is one, whatever values it happens to hold;
+3. it answers: the whole reply is one of the stored `options` of a missing entity — a folded label, or a
+   1-based position — or entity extraction for the `missing` types fills every one of them and at most four
+   words of the reply lie outside what the extractors took. For a `lookup` entity the whole reply is the
+   mention, under 1 and 2.
+
+Then the original intent proceeds with merged entities. Otherwise the new message is classified from scratch
+and the pending state is cleared — a long sentence that does answer still reaches the classifier, which is
+shown the conversation. `options` is
 present only for entities whose question offered choices; the values of an enum or short gazetteer are offered
 alphabetically by label, because the stored manifest keeps no author order. An expired pending clarification is
 cleared, with the request's own writes, by the next message of the conversation.
@@ -1494,8 +1574,16 @@ A message whose `IntentResult.parts` has two or more entries holds several reque
 not applied to the message as a whole (except row 1, which is); it is applied to each part. Algorithm and
 rationale: 05 §4.6.
 
-1. Only the first `AEP_COMPOUND_MAX_PARTS` (3) parts are routed. Later ones are `deferred` with
+1. Only the first parts are routed: `AEP_COMPOUND_MAX_PARTS` (3) of them, and never more than the request's
+   budget has room for — `max_tasks`, and four times `max_parallel_tasks` (check 10 of §9.3), since every
+   routed part may become a task. Later ones are `deferred` with
    `too_many_parts`. A part with `depends_on_previous` is `deferred` with that reason and is not routed.
+   With the tenant setting `routing.compound_requests = "ask"` no part is routed at all: each is guarded
+   (05 §4.6) and listed as `deferred`, `own_request`, with no decision — nothing is classified, looked up or
+   asked of policy for a part the user is only told to send on its own.
+   The classifier keeps at most five parts; what the model named beyond them is counted in
+   `IntentResult.parts_dropped`, the decision gets the reason code `parts_dropped`, and the answer says so
+   (§5.2) — every request in the message is answered or accounted for.
 2. Every other part is classified, resolved and given a decision exactly as a message of its own would be
    (no conversation history, and parts returned for a part are ignored), then mapped:
 
@@ -1508,14 +1596,18 @@ rationale: 05 §4.6.
 
 3. **Part grounding.** A part's text is model output. An entity value extracted from it is kept only if the
    same extractor finds the same value in **the user's own words**: this message followed by the user
-   messages among the turns the classifier was shown (05 §3.5) — never an assistant turn. A `lookup` mention
-   is kept only if its folded text occurs there. A value that fails is dropped and its entity treated as not
-   given.
+   messages among the turns the classifier was shown (05 §3.5) — never an assistant turn. A mention that
+   was not resolved (a `lookup` mention among them) is kept only if its folded text occurs there **as whole
+   words** — bounded on both sides by the start or end of the text or by a character that is neither a
+   letter nor a digit — and what is kept, searched and later quoted is the user's own span, not the model's
+   spelling of it: "Stone" is not in "milestones". A value that fails is dropped and its entity treated as
+   not given.
 4. Outcome:
 
    | Condition | Decision |
    |---|---|
-   | Tenant setting `routing.compound_requests` is `ask`, or no part has status `run` | `clarify` with the template `clarify.one_at_a_time`, `options` = the part texts, `missing = []`, `parts` filled. No pending clarification is stored: each option is a complete request the user can send. Reason code `compound_request`. |
+   | Every part was blocked by the text guard | `refuse_or_escalate` with `guard.blocked`, as row 1 of the table refuses a blocked message; `parts` filled. Reason code `compound_request`. |
+   | Tenant setting `routing.compound_requests` is `ask`, or no part has status `run` | `clarify` with the template `clarify.one_at_a_time`, `options` = the texts of the parts the guard did not block, `missing = []`, `parts` filled. No pending clarification is stored: each option is a complete request the user can send. Reason code `compound_request`. |
    | Otherwise | `execution_mode = "compound"`, `parts` filled, reason code `compound_request` |
 
    In both cases the fields that describe a single request are empty: `intent = null`, `capability = null`,
@@ -1526,11 +1618,25 @@ rationale: 05 §4.6.
    per `run` part, with the arguments the direct path would have used — the part's own text where a
    capability takes the request's message (05 §4.1) — `optional = true`, no dependencies.
    The first `needs_input` part whose own decision names a capability (a missing or ambiguous value, row 6)
-   is stored as the conversation's `PendingClarification` (§8.5) so the user's reply continues it as an
-   ordinary request. A part that asks which intent was meant (row 3) is shown but not stored; the reply to it
+   is stored as the conversation's `PendingClarification` (§8.5), with the part's wording as `part_text`, so
+   the user's reply continues that part — as a request of origin `proposal`, because a model worded it. A part that asks which intent was meant (row 3) is shown but not stored; the reply to it
    is classified afresh.
 6. The result is `RequestResult.output.parts` (§5.2). Request `status` follows the workflow: `completed` when
    it completed, whatever the individual parts did.
+7. Wording the platform offers back — the options of the one-at-a-time question, the deferred parts'
+   sentences (`content_meta.offered`, 05 §2.3) — never includes a part the guard blocked: the platform does
+   not hand a refused text back as something to send.
+
+A part's text is model output and is treated as a request's text is before anything reads it: cleaned by the
+same function (05 §2.2 step 3 — control, zero-width and bidirectional characters removed, whitespace
+collapsed to one line), dropped when nothing is left, and escaped as a template value is wherever an answer
+quotes it (05 §13).
+
+**A part fails alone.** Check 8 of §9.3 is not applied to a compound plan: a part's arguments are checked by
+its own task's preflight when it is released, exactly as a single request's are, and a part they fail
+(`tool.input_invalid`: a value the user wrote that the schema does not take) is `failed` with that error
+while the others are answered. What still refuses a compound plan as a whole is a fault of the platform's
+own (`internal.error`), never what the user typed or what the tenant's budget is.
 
 Nothing with a side effect runs inside a compound request, and a part's refusal is the text a single request
 would have received.
@@ -1553,6 +1659,7 @@ class PlannerCapability(BaseModel):
     output_schema: dict
     free_text_inputs: list[str] = []      # inputs the planner may write itself: `planning.freeTextInputs` (08 §4),
                                           # plus `question` for every retrieval capability
+    bound_inputs: list[str] = []          # inputs a plan fills only through a binding: `planning.boundInputs` (08 §4)
 
 class PlannerConstraints(BaseModel):
     max_tasks: int
@@ -1630,11 +1737,11 @@ class PollSpec(BaseModel):
 class Plan(BaseModel):
     plan_id: str
     plan_version: Literal["1"] = "1"
-    goal: str
+    goal: str                             # ≤ 2,000 characters
     execution_mode: Literal["planned_multi_step", "workflow", "direct", "compound"]
     tasks: list[PlanTask]                 # a planner may return none: it declines (§9.3)
     output_bindings: dict[str, InputBinding] = {}   # only in workflow-manifest plans: the workflow's `output` map
-    completion_criteria: list[str] = []
+    completion_criteria: list[str] = []   # ≤ 10 entries of ≤ 500 characters
     reasoning_summary: str = ""           # ≤ 500 characters, auditable; never chain-of-thought
 ```
 
@@ -1680,6 +1787,9 @@ class PlanIssue(BaseModel):
 
 class PlanValidationReport(BaseModel):
     valid: bool
+    plan_hash: str                        # SHA-256 of the canonical JSON of the plan as check 1 parsed it
+                                          # (present even when check 1 then refused it for size or mode);
+                                          # '' when it did not parse. What `normalise` holds the plan to
     issues: list[PlanIssue]
     resolved_versions: dict[str, str]     # task_id -> capability version
     approvals_required: list[str]         # task ids that will pause for approval
@@ -1697,33 +1807,115 @@ Checks, in order. All issues are collected (do not stop at the first) except tha
 |---|---|---|
 | 1 | Plan parses as `Plan`; `plan_version` is supported | `plan.schema_invalid` |
 | 2 | Task ids are unique and match the task-id pattern; none begins `undo_`, which is reserved for the compensation tasks the core creates (05 §6.6) | `plan.schema_invalid` |
-| 3 | Every `capability_id` exists in the registry; for a `planner` plan it is also in `grounding.offered` (`details.reason = "not_offered"` otherwise) | `plan.unknown_capability` |
+| 3 | Every `capability_id` exists in the registry. For a `planner` plan the question is only whether it is in `grounding.offered`: `details.reason = "not_offered"` otherwise, whether or not the id is registered, and no later check that reads the capability reports on that task — a refused plan never says what exists outside the list the planner was given | `plan.unknown_capability` |
 | 4 | The capability is active (or deprecated and pinned) and enabled for the tenant, and is not of execution type `workflow` (a workflow is started from a request, never nested inside a plan — 05 §7) | `plan.capability_not_available` |
-| 5 | Policy pre-check `capability.invoke` allows the subject for each task | `plan.unauthorized_task` |
+| 5 | Policy pre-check `capability.invoke` allows the subject for each task with the arguments the plan already fixes, and for each compensation as an undo | `plan.unauthorized_task` |
 | 6 | Every `depends_on` and binding `task_id` refers to a task in the plan | `plan.unknown_task_ref` |
 | 7 | The dependency graph is acyclic (Kahn's algorithm) | `plan.cycle` |
-| 8 | Literal `input` values validate against the capability input schema with bound arguments, and arguments the capability's `inputDefaults` cover — a retrieval capability's implicit `question` among them — treated as present | `plan.input_invalid` |
-| 9 | Each binding `path` — in `input_bindings`, `output_bindings`, conditions, compensations and approval evidence — resolves against the producing capability's output schema; an evidence binding resolves to a scalar or an array of scalars; a compensation binds only to the output of the task it compensates. A binding may not reference an `optional` task, whose output may never exist | `plan.binding_invalid` |
+| 8 | Literal `input` values validate against the capability input schema with bound arguments, and arguments the capability's `inputDefaults` cover — a retrieval capability's implicit `question` among them — treated as present. Not applied to a `compound` plan, whose tasks are independent requests: each is checked by its own preflight and fails alone (§8.7) | `plan.input_invalid` |
+| 9 | Each binding `path` — in `input_bindings`, `output_bindings`, conditions, compensations and approval evidence — resolves against the producing capability's output schema; an evidence binding resolves to a scalar or an array of scalars; a compensation binds only to the output of the task it compensates. A binding may not reference an `optional` task, whose output may never exist, and an input binding may not join two declared types that cannot meet (an object into a number) | `plan.binding_invalid` |
 | 10 | Task count ≤ `max_tasks`; longest path ≤ `max_agent_hops`×2; widest level ≤ `max_parallel_tasks`×4 | `plan.budget_exceeded` |
 | 11 | Every side-effecting task's capability declares `idempotent: true` or a `reconcile` look-up, or the task has a compensation | `plan.side_effect_without_idempotency` |
-| 12 | A `planner` or `compound` plan contains no `when`, `poll`, `compensation`, `approval_evidence` or `output_bindings` and no side-effecting task (`details.reason = "side_effect_in_model_plan"`); a `planner` plan also has no task above tier R1; in any plan, no task has risk tier R4 and a task with `poll` is side-effect free | `plan.forbidden_content` |
-| 13 | No string value in `input` looks like code, shell, SQL DDL/DML or a URL unless the target schema field has `format: uri` | `plan.forbidden_content` |
+| 12 | A `planner` or `compound` plan contains no `when`, `poll`, `compensation`, `approval_evidence` or `output_bindings` and no side-effecting task (`details.reason = "side_effect_in_model_plan"`); a `planner` plan also has no task above tier R1, no `optional` task (`optional_task`: a model does not decide which step an answer can do without — a step that fails fails the request, 05 §13) and no `capability_version` other than the one the platform resolves (`pinned_version`: the planner was shown that version's schemas); in any plan, no task has risk tier R4 and a task with `poll` is side-effect free | `plan.forbidden_content` |
+| 13 | No string in `input` is a SQL statement, a shell command, code or an address (the statement-shaped patterns of 05 §5.2); an address is allowed where the target schema field has `format: uri` | `plan.forbidden_content` |
 | 14 | Data flow respects classification: output of a `confidential`/`restricted` capability is not bound into a capability whose manifest lists a lower `maxInputClassification` | `plan.data_policy_violation` |
 | 15 | `planner` plans only — **argument grounding**: every literal leaf value in a task's `input` comes from the request (rules below) | `plan.ungrounded_argument` |
 
-**Check 15.** For each top-level argument `a` of a task and each leaf value `v` under it (objects and arrays
-are walked), `v` is grounded when any of these holds:
+**Check 15.** An argument the capability declares in `planning.boundInputs` (08 §4.2) takes another task's
+result and may not have a literal at all, whatever its value (`details.reason = "bound_input"`): a planner that
+could type a result in would not need to read one. For each other top-level argument `a` of a task and each
+leaf value `v` under it (objects and arrays are walked), `v` is grounded when any of these holds:
 
 | Rule | Condition |
 |---|---|
 | Free text | `a` is one of the capability's free-text inputs — its `planning.freeTextInputs`, and `question` for any retrieval capability — and `v` is a string of at most 500 characters (check 13 still scans it) |
 | Closed list | The schema node of the leaf declares `enum` or `const` (check 8 has already tested membership), or `v` is a boolean or `null` |
-| From the request | `v` equals a value in `grounding.entities`: an entity's value, an item of a list value, or a scalar inside an object value such as a date range. Strings are compared after folding (05 §3.1), numbers by value |
-| Default | `v` equals the schema `default` of the leaf, or a literal `inputDefaults` entry for `a`. A `$ctx.…` default is not a value a planner may write: it leaves the argument out and the platform fills it at preflight (05 §7) |
-| Number in the request | `v` is a number whose plain decimal form occurs as a whole number token in `grounding.user_text` |
+| From the request | `v` equals a value in `grounding.entities`: an entity's value, an item of a list value, or a scalar inside an object value such as a date range. Numbers are compared by value. Strings are equal when they are equal after folding (05 §3.1) **and of the same length** (in NFC characters): case and accents may differ, nothing may be added — folding drops combining marks and collapses whitespace, and a value that is what reaches the tool must not be able to carry ten thousand of either past the check |
+| Default | `v` equals the schema `default` of the leaf, or a literal `inputDefaults` entry for `a` (strings as above). A `$ctx.…` default is not a value a planner may write: it leaves the argument out and the platform fills it at preflight (05 §7) |
+| Number in the request | `v` is a number that occurs as a number token in `grounding.user_text` — a whole number or a decimal as a person writes one, `1,000` and `-5` included; the digits of `Q2` or `v1.2` are not (05 §5.2). A string of 1 to 32 digits (`"1042"`, an id the schema types as text) is grounded when the same digits stand in the request as a run with no separator |
 
 Otherwise the issue is raised with `details = { "argument": a }`. The planner arranges values; it does not
 supply them.
+
+**How the checks read the plan** (WP-4.1, `aep/planning/validator.py`). Every issue carries `details.reason`, a
+short code, and names, ids, paths and codes only — never a value of the plan; a task id outside the pattern is
+named by `details.index`, an argument key that is not an identifier by `?`. Beyond the table's wording:
+
+- *Check 1* parses strictly (nothing is coerced; a model instance is parsed again from its data), and also
+  refuses a plan holding a value JSON cannot store (a NUL or a lone surrogate in a string or key, a number that
+  is not finite, an integer of more than 14,000 bits: `reason = "not_storable"`), a plan whose
+  `execution_mode` is not the one its source gives (`planner` → `planned_multi_step`, `workflow_manifest` →
+  `workflow`, `direct` → `direct`, `compound` → `compound`; `reason = "execution_mode"` — a model must not
+  choose the mode policy sees), for a source other than `planner` an empty task list, and a plan of more than
+  200 tasks or more than 1 MiB of canonical JSON (`reason = "too_large"`). Budgets have no upper bound in
+  this contract; these two ceilings are what bounds the cost of a validation and the size of its report,
+  whatever a model returns.
+- *Checks 3, 4, 8, 13, 14* apply to a compensation's capability and input as to a task's (`details.field =
+  "compensation"`); so does the R4 clause of check 12, since a compensation becomes an `undo_` task.
+- *Check 5* is **evaluated last, and only for a plan the other fourteen checks accept**; its issues are
+  reported in its place in the order. A plan that is already invalid is not put to policy: nothing of it will
+  run, a decision about arguments that have not passed checks 8, 13 and 15 would store text nobody has
+  checked, and a model must not be able to write decisions by writing plans. (`approvals_required` and
+  `confirmations_required` are therefore empty for an invalid plan, and a planner's revision learns of a
+  denial only once the plan is otherwise right — its catalogue is already the capabilities the caller may
+  use, §9.1.) It asks for each task, in topological order, with `context.arguments_summary` built as the
+  invoker builds it (§12.1) from what the plan already fixes: the task's literal `input`, and the capability's
+  literal `inputDefaults` for names the task neither writes nor binds. A bound argument and a `$ctx.…` default
+  are absent — unknown until the producer has run — so for those the pre-check is a prediction: the invoker
+  asks again with the resolved arguments (05 §7), and nothing is enforced here that is not enforced there.
+  The same holds for taint: a task that will read untrusted output is decided with the taint the run has when
+  it gets there, not here. This is what lets `approvals_required` name the step of a workflow whose approval
+  depends on an amount the request gave (`${input.amount}` compiles to a literal, 05 §5.3). Identical
+  questions — the same capability, version, confirmation state and summary — are asked once, so a plan writes
+  at most one decision per task and one per compensation. A compensation's capability is asked too, with
+  `context.compensation = true` and the compensation's literal input: a denial is this check's issue
+  (`details.field = "compensation"`), because a workflow whose undo the caller may not run is refused before
+  its first step, not discovered half failed; its obligations are not listed, an undo carrying none (05 §6.6).
+- *Check 8* treats what is bound, defaulted or implied as present wherever the schema asks for it — `required`
+  at any depth, `minProperties`, `dependentRequired`, a branch of `anyOf` — and does not evaluate a keyword
+  that constrains the *value* of such an argument: the invoker validates the resolved arguments (05 §7). Where
+  the schema's verdict depends on a value the plan does not have, the plan is not refused.
+- *Schemas.* Every check reads a capability's schemas with their in-document references (`#/$defs/…`)
+  followed (`aep.common.schemas.resolve_local_refs`: at most 16 references open along a path and 20,000
+  nodes in the result); a recursive reference, or one past a bound, is left as written and read as uncertain. An
+  enum kept in `$defs` is a closed list to check 15 and a `format: uri` behind a reference is one to check 13.
+- *Check 9*: a `when` condition and an evidence binding read a task that runs before this one; a poll reads
+  its own task or an earlier one (`reason = "not_an_earlier_task"`). A binding path follows the invoker's
+  grammar (names `[A-Za-z_][A-Za-z0-9_]*`, indices of at most 18 digits). An input binding — a task's or a
+  compensation's — whose path lands on a schema node that declares `type`, into an argument whose schema
+  declares `type`, is refused when the two cannot meet (`reason = "type_mismatch"`, with `expected` and
+  `actual`; `integer` meets `number` either way). Nothing is reported where either side is uncertain — an open
+  object, a path that went through `anyOf`, `oneOf` or `allOf`, no `type`. A plan is fixed before its first task runs (§9.1), so a mismatch let through
+  here is a failure at the third task with no revision possible.
+- *Check 10*: the longest path is counted in tasks (a chain of three tasks has length 3), the widest level in
+  tasks that share a level of Kahn's algorithm.
+- *Check 12*: the tier clause's reason is `tier_above_r1`; `side_effect_in_model_plan` is the side-effect
+  clause's.
+- *Check 4*: `reason = "revoked"` is a pinned version that was suspended or retired, and also a capability
+  whose every version was — it is registered (check 3 passes), it is not available.
+- *Check 13* scans the keys of objects as well as the values, each as written and in a second reading: its
+  NFKC form with format characters removed, every control or separator character but a line break as a
+  space, and a `/* … */` comment as a space. The patterns are 05 §5.2's, in four kinds — `sql`, `shell`, `script`, `url` —
+  and `details.kinds` names which were found, never the text.
+- *Check 15*: a key of an object that its schema does not declare (a free-form map) — an argument name an open
+  input schema does not declare included — is a value the planner wrote, grounded by a `propertyNames` closed
+  list or by the request's strings.
+
+**A check that cannot run.** A check that raises has found a defect in the validator, not a fact about the
+plan. The plan is then invalid — `plan.schema_invalid` with `reason = "check_failed"` and the check's number
+(the dependency graph is check 7's) — and the defect is logged by exception class. A plan is never valid
+because a check did not run. `policy.unavailable` is the one failure that is raised instead: without its
+decisions no plan has a report.
+
+**The stored plan.** `PlanValidator.normalise(plan, report) -> Plan` returns what is stored and run: each
+task's version pinned from `report.resolved_versions`, the producers its input bindings name added to
+`depends_on`, the tasks in stable topological order (ties by their original position), nothing else changed.
+It takes a valid report that belongs to this plan — `report.plan_hash` equal to the hash of the plan it is
+given, so a report of another plan, or of this plan before something changed it, is refused — and treats
+anything else as a programming error. A report is made by the validator and never accepted from outside the
+process: the hash guards against a mix-up (two attempts of a revision loop, a plan edited after it was
+checked), not against a forged report, which nothing can present. It is idempotent, and the normalised plan
+validates as the original did.
 
 **Declining.** A `planner` plan with no tasks is not an error of form: the planner is saying the offered
 capabilities cannot meet the goal. The validator returns the single issue `plan.not_possible`; the request
@@ -1731,7 +1923,8 @@ ends `refused` with that code and the template `refuse.plan_not_possible`, which
 intent's capabilities. No revision is attempted.
 
 Any other rejected planner plan triggers at most **2** revision attempts (`previous_errors` set). After that
-the request ends `refused` with `plan.schema_invalid`'s user-facing message. An invalid plan is never executed,
+the request ends `refused` with `plan.schema_invalid` and the template `refuse.plan_invalid`; the error's
+`details` hold the number of attempts and the issue codes of the last one. An invalid plan is never executed,
 in part or in whole, and the validator never repairs one.
 
 ---
@@ -1758,14 +1951,14 @@ Any transition not in this table raises `IllegalTransition` and is a bug.
 
 | From | Event | To | Side notes |
 |---|---|---|---|
-| `pending` | all dependencies `succeeded` | `ready` | |
+| `pending` | every dependency has ended: each required one `succeeded`, each optional one `succeeded`, `failed` or `skipped` | `ready` | A dependency on an optional task is an ordering, never a need: nothing may read an optional task's output (§9.3 check 9), so its dependent can only have wanted to run after it |
 | `pending` | a non-optional dependency is `failed`, `cancelled` or `skipped` | `skipped` | |
 | `ready` | preflight finds `when` false | `skipped` | The engine evaluates the condition against stored outputs during preflight and reports `PreflightSkipped`; the core never reads an output. Dependents skip too (previous row). |
 | `ready` | preflight passed | `running` | `attempt += 1` |
 | `ready` | preflight needs approval | `waiting_approval` | |
 | `ready` | preflight failed | `failed` | Never retried (validation or authorization failure) |
-| `ready` | preflight failed, and the task's last attempt ended `tool.outcome_unknown` — it was waiting to repeat the call or to look the outcome up | `failed` | The task's error **stays** `tool.outcome_unknown`, with the refusal in `details.blocked_by` (`subject.locked`, `budget.exhausted`, `approval.expired`, …). No compensation, the execution row stays `unknown`, and the user is told the outcome is not known (§11.7) — a refusal to look again does not turn "may have happened" into "failed" |
-| `running` | the attempt was refused before the tool was called — at the gateway's approval and policy steps (§11.4 steps 3–5) — and the task's previous attempt ended `tool.outcome_unknown` | `failed` | The same: the error stays `tool.outcome_unknown` with the refusal in `details.blocked_by`, and nothing is compensated. A lock or an expiry that lands between the preflight and the gateway is still a refusal to look again |
+| `ready` | preflight failed, and an earlier attempt of the task ended `tool.outcome_unknown` with none since settling it (the row below the retry row) — it was waiting to repeat the call or to look the outcome up | `failed` | The task's error **stays** `tool.outcome_unknown`, with the refusal in `details.blocked_by` (`subject.locked`, `budget.exhausted`, `approval.expired`, …). No compensation, the execution row stays `unknown`, and the user is told the outcome is not known (§11.7) — a refusal to look again does not turn "may have happened" into "failed" |
+| `running` | the attempt was refused before the tool was called — at the gateway's approval and policy steps (§11.4 steps 3–5) — and an earlier attempt of the task ended `tool.outcome_unknown` with none since settling it | `failed` | The same: the error stays `tool.outcome_unknown` with the refusal in `details.blocked_by`, and nothing is compensated. A lock or an expiry that lands between the preflight and the gateway is still a refusal to look again |
 | `waiting_approval` | approved | `ready` | Preflight runs again and re-checks policy with the approval |
 | `waiting_approval` | rejected | `failed` | `approval.rejected` |
 | `waiting_approval` | approval expired | `failed` | `approval.expired` |
@@ -1774,9 +1967,12 @@ Any transition not in this table raises `IllegalTransition` and is a bug.
 | `running` | succeeded, task has `poll`, `until` is false, poll time exhausted | `failed` | `tool.timeout` |
 | `running` | failed with `tool.outcome_unknown`, the task is not idempotent, and it has made fewer reconcile attempts than `TaskMeta.reconcile_delays_ms` has entries | `retry_scheduled` | Delay = the next entry (from `AEP_RECONCILE_DELAYS_S`); `reconcile_attempts += 1`; does not consume a retry attempt. The next attempt looks the action up and does not call the write tool (§11.7) |
 | `running` | failed, error retryable, attempts remain | `retry_scheduled` | For a side-effecting task, only when it is idempotent (§10.5) |
+| `running` | failed, an earlier attempt of the task ended `tool.outcome_unknown`, and this failure does not settle it | as the rows above and below decide | **Once an attempt has ended `tool.outcome_unknown`, the task's error stays `tool.outcome_unknown` until an attempt settles it.** An attempt settles it by succeeding, or by failing with an answer about the action itself — the system of record's own verdict on the repeated call (`tool.business_rule`, `tool.entity_not_found`, `tool.input_invalid` from the upstream: with the same key it answers for the first attempt too), or a look-up that found nothing (`TaskFailed.settles_unknown`). A failure that says only that *this* attempt did not get through — the upstream unreachable, a rate limit, an address refused — may be retried like any other, but whenever the task then ends `failed` its error is `tool.outcome_unknown` with that failure's code in `details.blocked_by`: the first call may still have happened, and nothing is compensated around it |
 | `running` | failed, otherwise | `failed` | A non-optional task that ends `failed` with `tool.outcome_unknown` stops the workflow **without compensation** (05 §6.6). An optional one does not fail the workflow, as for any optional failure; its execution row still waits to be settled (§11.7) |
 | `retry_scheduled` | retry due | `ready` | |
-| `pending`, `ready`, `waiting_approval`, `retry_scheduled`, `running` | cancel | `cancelled` | A `running` task is cancelled co-operatively; its tool may already have had an effect |
+| `pending`, `ready`, `waiting_approval`, `retry_scheduled`, `running` | cancel | `cancelled` | A `running` task is cancelled co-operatively; its tool may already have had an effect. **A cancelled write is not a write that did not happen:** a side-effecting task cancelled while `running` ends `cancelled` with error `tool.outcome_unknown` (`details.reason = "cancelled"`) unless the engine knows its call was never started (`TaskCancelled.call_started = false`), and a task cancelled while it waited to repeat or look up an unanswered write keeps that error. A run that ends with any such task — cancelled, expired or failed — keeps its own error code and lists them in `details.outcome_unknown_tasks`; the request's error carries the same details, and §11.7 decides what the user is told |
+| `ready` | the preflight passed, or needs an approval, after the run's outcome was decided — a non-optional task has failed, or the run is stopping | `cancelled` | Nothing is released and no approval is created once the outcome is decided; a preflight that was already in flight ends here. One that comes back skipped or failed keeps its own row |
+| `ready` | the preflight says *skip* for a task that has already made an attempt | `failed` | A `when` is decided on a task's first pass. Later it is a refused preflight with `internal.error` — so an unanswered write stays `tool.outcome_unknown` (the rows above) |
 
 ### 10.3 Workflow transitions
 
@@ -1789,8 +1985,8 @@ Any transition not in this table raises `IllegalTransition` and is a bug.
 | `running` | a non-optional task `failed` and no task is `running` or `retry_scheduled` | `failed` |
 | `running` | nothing runnable and ≥ 1 task `waiting_approval` | `waiting_approval` |
 | `waiting_approval` | an approval was decided | `running` |
-| `running` | user input required | `waiting_input` |
-| `waiting_input` | input provided | `running` |
+| `running` | user input required | `waiting_input` — reserved: no event produces it. A request waits for the user's input before a run exists (§8); nothing in this release makes a run wait for it |
+| `waiting_input` | input provided | `running` — reserved, as above |
 | any non-terminal | cancel requested | `cancelled` (after running tasks acknowledge) |
 | any non-terminal | `now ≥ deadline_at` | `expired` |
 
@@ -1803,7 +1999,10 @@ Any transition not in this table raises `IllegalTransition` and is a bug.
 | A model-written or compound plan (`source = planner`, `compound`) | Now + the request's `max_runtime_seconds` — these only read, and nothing in them waits for a person |
 
 A run never expires under an approval it is waiting for: when an approval is created or escalated for one
-of its tasks, `deadline_at` is moved to that approval's `expires_at` plus one hour if it was earlier. A
+of its tasks, `deadline_at` is moved to that approval's `expires_at` plus one hour if it was earlier. The
+core moves it, on `ApprovalCreated` and `ApprovalEscalated` (§10.4), which carry the `expires_at`: a run's
+deadline is decided in one place. The request's own `run_deadline_at` (03 §5) never moves with it: only a durable
+run waits for an approval, and the request of a durable run has none. A
 tenant that lengthens its approval lifetime therefore cannot make an authored workflow's `deadlineSeconds`
 cut its own approvals short.
 
@@ -1829,13 +2028,18 @@ def apply(state: ExecutionState, event: Event, now: datetime) -> tuple[Execution
 
 Events (inputs): `WorkflowStarted`, `PlanValidated(ok, error)`, `PreflightPassed(task_id, idempotency_key)`,
 `PreflightSkipped(task_id)`, `PreflightNeedsApproval(task_id, approval_spec)`, `PreflightFailed(task_id, error)`,
-`ApprovalCreated(task_id, approval_id)`, `ApprovalDecided(task_id, decision)`, `ApprovalExpired(task_id)`,
+`ApprovalCreated(task_id, approval_id, expires_at)`, `ApprovalEscalated(task_id, expires_at)`,
+`ApprovalDecided(task_id, decision)`, `ApprovalExpired(task_id)`,
 `TaskSucceeded(task_id, output_ref, poll_satisfied, usage, tainted, taint_sources)`,
-`TaskFailed(task_id, error, jitter_u, usage)`, `RetryDue(task_id)`,
-`CancelRequested(reason)`, `TaskCancelled(task_id)`, `DeadlineReached`.
+`TaskFailed(task_id, error, jitter_u, usage, refused_before_call, settles_unknown)`, `RetryDue(task_id)`,
+`TaskCancelled(task_id, call_started)`,
+`CancelRequested(reason)`, `DeadlineReached`.
 
 `usage` is the `UsageSummary` delta of that attempt; the core adds it to `state.counters` and fails the next
-release with `budget.exhausted` when a per-request limit is passed. `tainted` and `taint_sources` turn on
+release with `budget.exhausted` when a per-request limit is passed. The counters of a run do not start at
+zero when its request has already spent something — a planned request's classifier and planner calls
+(`RunSpec.usage`, 05 §5.1) — so a limit is the request's, whichever stage spent against it, and a run whose
+request has a limit already spent releases nothing. `tainted` and `taint_sources` turn on
 `state.taint`, which the engine hands to every later preflight (04 §7.4) — except in a compound plan, whose
 parts are separate requests that happen to share a message: there the engine keeps taint per part and hands
 a task only its own part's, so whether a part starts tainted never depends on which sibling finished first. `poll_satisfied` is `None` for a task
@@ -1873,6 +2077,9 @@ NAMED_POLICIES = {
 Delay after failed attempt *n* (1-based):
 `min(max_interval_ms, initial_interval_ms × backoff_coefficient^(n−1)) × (1 + jitter × (2 × jitter_u − 1))`.
 
+`RetryPolicy`, `NAMED_POLICIES`, `should_retry` and `delay_ms` live in `aep.common.retry`: the core calls
+them, and the core imports nothing of the platform but `aep.common`.
+
 Never retried, whatever the policy says: categories `validation`, `authentication`, `authorization`, `policy`,
 `schema`, `business_rule`, `budget`. A non-idempotent side-effecting task is never retried automatically; it
 fails and the workflow's compensation, if declared, runs.
@@ -1884,8 +2091,11 @@ fails and the workflow's compensation, if declared, runs.
 2. The task is not idempotent and is reconcilable: up to three further attempts, each of which looks the
    action up and never calls the write tool. The waits are `AEP_RECONCILE_DELAYS_S`: 5 s after the failure,
    30 s after the first look-up, 120 s after the second — so the look-ups fall 5, 35 and 155 seconds after
-   the unanswered call.
-3. Otherwise, or when 1 or 2 is exhausted: the task ends `failed` with `tool.outcome_unknown`; unless the task
+   the unanswered call. A look-up that could not look — the system of record unreachable, a timeout, any
+   failure that does not settle the question and is not a refusal before the call — counts as one of the
+   three and the next is scheduled; it does not end the reconciliation.
+3. Otherwise, or when 1 or 2 is exhausted — whatever the last attempt's own failure was, unless it settled
+   the question (§10.2) — the task ends `failed` with `tool.outcome_unknown`; unless the task
    is optional the workflow ends `failed`; and **no compensation runs** — undoing earlier steps around an
    action that may have happened can make things worse. A person settles it (§11.7).
 
@@ -1894,8 +2104,33 @@ the catalogue's `retryable` column, which is advice to API callers.
 
 ### 10.6 Engines
 
-`ExecutionEngine` protocol: `async def start(plan, ctx) -> WorkflowHandle`, `async def cancel(workflow_id, reason)`,
-`async def signal_approval(workflow_id, task_id, decision)`, `async def describe(workflow_id) -> WorkflowView`.
+`ExecutionEngine` protocol: `async def start(plan, ctx, *, run: RunSpec) -> WorkflowHandle`,
+`async def cancel(workflow_id, reason, *, tenant_id)`, `async def signal_approval(workflow_id, task_id, decision, *, tenant_id)`,
+`async def describe(workflow_id, *, tenant_id) -> WorkflowView`. `RunSpec` is what the execution service
+fixed when it created the run — its ids, deadline, source, budget, starting taint and, for a compound plan,
+each part's text; `WorkflowHandle.wait()` returns when the run has ended and its request is finished.
+
+**One writer, and a fence.** The core counts its steps (`ExecutionState.seq`: one for every event applied to a
+run that has not ended, a late answer for a task already ended included — that one asks for no write; a
+terminal run's count is final) and the run's row keeps the
+count of the state last written (`workflow_runs.state_seq`, 03 §7). A state is written — rows, outbox
+events and audit events in one transaction, under a lock on the run's row — only when its count is above
+the stored one. A state that is not newer writes nothing: a second engine on the same run, or a save that is
+retried and lands late, cannot move a task backwards or put an event on the stream twice. An engine whose
+save was refused as stale no longer owns the run: it stops, closes nothing and finishes nothing. Closing a
+lost run (05 §14) takes the same lock, does nothing to a run that is already terminal, and moves the count
+past the stored one. A request left open beside a terminal run — the process died between the last save and
+the request's ending — is finished from the run by the janitor, with the run's own result; it is not failed.
+
+**An obligation an engine cannot wait for.** The validator's pre-check predicts approvals and confirmations
+from what a plan already fixes (§9.3 check 5); one that turns on a bound argument, a `$ctx` default or taint
+appears only at a task's preflight. The inline engine cannot wait for a person, so there that preflight is a
+refusal: `PreflightFailed` with `workflow.durable_engine_unavailable` and `details.needs` (`approval` or
+`confirmation`). No record is created and nothing unapproved runs; a required task fails its run and the
+request ends `failed` with that code, an optional one — a part of a compound request — fails alone. A task
+that needs both is reported with `needs = "approval"`. The gateway's own check at execution (§11.4 steps 3–5)
+answers an obligation that appeared since the preflight in the same way. The
+durable engine, when there is one, takes such a run over instead (05 §6.5).
 
 | Engine | Used when | Durability |
 |---|---|---|
@@ -1928,7 +2163,12 @@ async def current_weather(args: CurrentWeatherInput, ctx: ToolContext) -> Curren
 - A tool raises `ToolError(code, message, details=None)` for expected failures, with a code from §4.2 starting
   `tool.`; the constructor refuses any other code. Any other exception becomes `tool.upstream_error` with the
   catalogue's fixed message and `details.unexpected = true` (the gateway treats the outcome of a side-effecting
-  call as unknown, §11.7), and its own message is never shown. What a tool returns must be an instance of its
+  call as unknown, §11.7), and its own message is never shown. **Whose words the message is:** a tool whose
+  output is trusted (`outputTrust: trusted`) keeps the message it raised. The message of a tool whose output
+  is untrusted is its output like any other: the error the platform raises carries the catalogue's message
+  for the code, and the tool's words — redacted, cut at 500 characters — are `details.tool_message`, data for
+  a person's screen. An error's `message` becomes the text of the assistant turn a failed request leaves in
+  its conversation, which a later prompt may show to a model; `details` never do (04 §7.2). What a tool returns must be an instance of its
   declared output model and is validated against the manifest's output schema before anything else sees it
   (`tool.output_invalid`); the adapter does both (`aep.tools.adapters.python`).
 - A tool is a coroutine. Blocking calls go through `await ctx.run_blocking(fn, *args)`.
@@ -2071,7 +2311,10 @@ def derive_idempotency_key(*, tenant_id: str, scope_id: str, task_id: str,
 ```
 
 `scope_id` is the workflow id, or the request id for a direct-tool call. The key is stable across retries of the
-same task and different for any change in arguments. It is forwarded to the upstream in the header named by the
+same task and different for any change in arguments. For an iteration of a polling task (§9.2 `poll`) the
+`task_id` given here is `<task id>#<n>`, `n` counted from 0, so each look is a call of its own; nowhere else
+does the suffix appear — the execution row, the stored output, bindings and the plan's result name the task
+by its own id (`CapabilityCall.task_id`, with the iteration in `CapabilityCall.poll_iteration`). It is forwarded to the upstream in the header named by the
 tool manifest (`idempotency.keyHeader`, default `Idempotency-Key`) when the tool declares support.
 
 ### 11.6 Semantic tools
@@ -2555,7 +2798,7 @@ may be raised by one decision; one authorization record then carries both stages
 Reason codes (stable strings, used in metrics and audit): `ok`, `input.invalid`, `action.unknown`, `tenant.mismatch`,
 `permission.missing`, `scope.operator_only`, `service.not_permitted`, `change.self`, `change.not_requester`,
 `lock.self`, `baseline.self_approval`, `capability.disabled`,
-`capability.not_active`, `agent.not_allowlisted`,
+`capability.not_active`, `agent.not_allowlisted`, `agent.callee_forbidden`,
 `agent.side_effect_forbidden`, `agent.external_after_untrusted`, `risk.r4_restricted`, `risk.approval_required`, `confirmation.required`, `approval.invalid`, `approval.self`,
 `classification.exceeds_clearance`, `residency.violation`, `taint.requires_approval`,
 `owner.mismatch`, and pack rules as `pack.<pack_id>.<rule_name>`.
@@ -2587,6 +2830,8 @@ client disabled — a job that copies "disabled" from the identity provider sets
 every durable task (04 §3.5); the first two also at ingress, where they are the HTTP errors
 `auth.tenant_suspended` and `auth.subject_locked`. Each is stored as a decision and audited like any other
 denial.
+
+Two more are produced by the platform before the policy engine is asked, for a person's token whose `azp` is `aepctl` (§6, "The command line"): `client.not_permitted` (the subject does not hold `platform.cli.use` in the tenant the token names) and `client.cannot_decide` (the route is not a `GET` and is not marked `x-aep-cli`). Both are `403 policy.denied`, stored and audited like any other denial.
 
 ### 12.5 `PolicyDecisionPoint` protocol
 
@@ -2742,7 +2987,7 @@ deterministic, never model-written text, so what is confirmed and approved is wh
 7. If `step_up`: `approver.auth_time` is set and `now − auth_time ≤ approvals.decision_max_auth_age_seconds`,
    else `auth.step_up_required` with the header
    `WWW-Authenticate: Bearer error="insufficient_user_authentication", max_age="<that many seconds>"`
-   (RFC 9470). Nothing is recorded; the client signs the approver in again and repeats the call.
+   (RFC 9470). Nothing is recorded; the client signs the approver in again and repeats the call. A token whose `azp` is `aepctl` never satisfies this rule (§6, "The command line"): it gets the same `401`, and such a token cannot decide an approval in any case (`x-aep-cli` is not set on the decision route).
 8. A `reject` whose `comment` has fewer than 3 characters after trimming, or an `approve` whose `acknowledged`
    is not exactly the positions of every acknowledgement, → `approval.incomplete`.
 9. Insert the decision (unique per approver) with `review_ms` (§13.5). One `reject` → status `rejected`.
@@ -2977,7 +3222,7 @@ with a reason that is counted, never shown — unless all of these hold, checked
 | 1 | The capability is in the agent's `mayPropose` | `not_listed` |
 | 2 | It is active and enabled for the tenant, and the policy pre-check `capability.invoke` allows the **user** (no acting agent) | `not_permitted` |
 | 3 | The arguments, with `inputDefaults` applied, validate against its input schema | `invalid_arguments` |
-| 4 | No string looks like code, shell, SQL or a URL (§9.3 check 13) | `forbidden_content` |
+| 4 | No string is a SQL statement, a shell command, code or an address (§9.3 check 13: the same scan) | `forbidden_content` |
 | 5 | Every leaf value is grounded (below) | `ungrounded` |
 | 6 | It is not a duplicate of an earlier proposal in the same answer (same capability and canonical arguments), and fewer than three have been kept | `duplicate`, `too_many` |
 
@@ -2985,7 +3230,7 @@ A leaf value is grounded when it is text for one of the capability's free-text i
 at most 500 characters); or sits under a schema node with `enum` or `const`, or is a boolean or `null`; or
 equals a schema default; or equals an entity value of the request (§8.1); or equals a scalar leaf of the
 output of a successful tool call of this agent run; or occurs in the user's own words (§9.3) — a number as a
-whole number token, a string of 2 to 64 characters as a whole run of tokens. Strings are compared after
+number token (05 §5.2), a string of 2 to 64 characters as a whole run of tokens. Strings are compared after
 folding (05 §3.1), numbers by value. A model may carry a value from a result to an action; it may not invent
 one.
 
@@ -3359,6 +3604,7 @@ class ModelToolCall(BaseModel):           # a call the *model* asks for; not §1
     id: str
     name: str
     arguments: dict[str, JsonValue] = {}
+    malformed: bool = False               # the provider's text was not one JSON object; `arguments` is then {}
 
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"]
@@ -3424,6 +3670,13 @@ checks the profile and the tenant first (04 §9.3), then the request's remaining
 recorded in `model_calls` whether it succeeded or not; a call refused by either check sends nothing and
 writes no row.
 
+**A tool call whose arguments are not an object.** A provider returns a call's arguments as text. When that
+text is not one JSON object — not JSON, an array, or JSON holding a NaN or an infinity, which Python's parser
+would otherwise admit — `chat` does not fail the reply: it returns the call with `arguments = {}` and
+`malformed = True`, so that a caller which can answer the model (the agent loop, 05 §8) does, and the model
+can try again. The text itself is dropped. `structured`, which has no such conversation, still raises
+`model.output_invalid`.
+
 The data-policy check is: the classification is in the profile's `allowed_classifications`; it is not above
 the tenant's `max_classification_external`; and the residency part passes when the tenant's `data_residency` is
 `any` (no requirement, as everywhere in the design, 04 §5.1), or the profile's `allowed_residencies` holds `any`,
@@ -3449,9 +3702,13 @@ unreachable, refused or malformed answer is `model.unavailable`. It is not a mod
 daily lifecycle check uses it to find a pinned profile whose group is configured with another model, which
 covers the reranker and profiles with no traffic (`aep_model_gateway_config_mismatch`, §17.3).
 
-`structured` sets `response_schema` from the Pydantic model, validates the reply, and on a validation failure
-makes exactly **one** repair call that includes the validation errors. A second failure raises
-`model.output_invalid`. Model output is never passed to execution code without passing this validation (spec rule 4).
+`structured` sets `response_schema` from the Pydantic model — unless the request already carries one, a
+narrower rendering of the same model, which is then sent as it is — validates the reply against the model,
+and on a validation failure makes exactly **one** repair call that includes the validation errors. A second
+failure raises `model.output_invalid`. Model output is never passed to execution code without passing this
+validation (spec rule 4). A caller that must bound its own model calls reads the reply of `chat` and validates
+it itself: the planner does (05 §5.1), whose plan validator is the validation, and whose three attempts
+include a reply that does not parse.
 
 `embed` takes `input_type` because many embedding models encode a question and a passage differently. An
 embedding profile's `default_params` may hold `query_prefix` and `document_prefix`; the gateway prepends the
@@ -3550,6 +3807,7 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `understanding.review_read` · `understanding.review_labelled` | A reviewer lists the review queue or labels an item (item ids and the label, never text) | success, denied |
 | `quality.review_read` · `quality.review_labelled` | A reviewer opens an answer-review item, or gives a verdict (item id, request id, verdict, failure mode — never text) | success, denied |
 | `evaluation.baseline_approved` | A run was approved as the baseline for its suites (run, pack, suites, actor, reason, the numbers of cases removed and of cases that turned to fail against the baseline it replaces; tenant `_platform`). The actor is the signed-in subject (`sub:<subject id>`) when the endpoint of §6 was used, and `cli:<name>` when the command was | success, denied |
+| `evaluation.started` · `guards.containment_started` | A candidate evaluation or a containment check of a release was started through the endpoints of §6 (release, pack, mode, suites; the caller as actor; tenant `_platform`) | success, denied |
 | `quality.exported` | Reviewed items were written out for a pack's suites (actor, reason, the reviewer they were exported for, pack, number of items — never text). The actor is the signed-in reviewer when the reviewer's own endpoint of §6 was used, and the reviewer is then the actor | success |
 | `request.record_read` | A request record was read (request id, whether captured content was included) | success, denied |
 | `requests.searched` | A search for requests (§5.11) named `subject_id`: the filters and the number returned — never text | success, denied |
@@ -3810,10 +4068,10 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_METRICS_PORT` | `9464` | Internal Prometheus listener |
 | `AEP_LOG_LEVEL` | `INFO` | |
 | `AEP_CORS_ORIGINS` | `http://localhost:3000,http://localhost:5173` | |
-| `AEP_DB_RUNTIME_URL` | `postgresql+asyncpg://aep_app:aep_app@localhost:5432/aep` | Runtime pool |
-| `AEP_DB_CONTROL_URL` | `postgresql+asyncpg://aep_control:aep_control@localhost:5432/aep` | Control-plane pool |
-| `AEP_DB_OPS_URL` | `postgresql+asyncpg://aep_ops:aep_ops@localhost:5432/aep` | Worker maintenance pool |
-| `AEP_DB_MIGRATIONS_URL` | `postgresql+psycopg://aep_migrator:aep_migrator@localhost:5432/aep` | Alembic only |
+| `AEP_DB_RUNTIME_URL` | `postgresql+asyncpg://aep_app:aep_app@localhost:5440/aep` | Runtime pool |
+| `AEP_DB_CONTROL_URL` | `postgresql+asyncpg://aep_control:aep_control@localhost:5440/aep` | Control-plane pool |
+| `AEP_DB_OPS_URL` | `postgresql+asyncpg://aep_ops:aep_ops@localhost:5440/aep` | Worker maintenance pool |
+| `AEP_DB_MIGRATIONS_URL` | `postgresql+psycopg://aep_migrator:aep_migrator@localhost:5440/aep` | Alembic only |
 | `AEP_VALKEY_URL` | `redis://localhost:6379/0` | Rate limits, short-lived caches |
 | `AEP_AUTH_ISSUER` | `http://localhost:8180/realms/aep` | Expected `iss` |
 | `AEP_AUTH_JWKS_URL` | `http://localhost:8180/realms/aep/protocol/openid-connect/certs` | In compose: `http://keycloak:8080/…` |
@@ -3824,7 +4082,9 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_AUTH_GROUP_ATTRIBUTES` | `team=/teams,department=/departments,region=/regions` | Attribute name = group prefix. The attribute is the last segment of the one group the caller is in directly under the prefix |
 | `AEP_AUTH_ROLES_CLAIM` | `roles` | The roles of a service account; a person's roles only with `AEP_AUTH_ROLES_SOURCE=claim` |
 | `AEP_AUTH_ATTRIBUTE_CLAIMS` | `team,department,region` | Only with `AEP_AUTH_ROLES_SOURCE=claim`: claims copied into `Principal.attributes` |
-| `AEP_AUTH_ALLOWED_CLIENTS` | `aep-portal,aep-console,aep-dev-cli` | The `azp` values a person's token may carry. `aep-dev-cli` is refused outside `dev`/`test` |
+| `AEP_AUTH_ALLOWED_CLIENTS` | `aep-portal,aep-console,aep-dev-cli,aepctl` | The `azp` values a person's token may carry. `aep-dev-cli` is refused outside `dev`/`test`; `aepctl` (the client command line, 04 §2.1, ADR-028) is allowed everywhere, for a person who holds `platform.cli.use` (§6, "The command line") |
+| `AEP_STREAM_MAX_PER_SUBJECT` | `5` | Progress streams (§5.4) one subject may hold open at once in one API process; 1–50 |
+| `AEP_STREAM_MAX_SECONDS` | `900` | The longest a progress stream lives before the server ends it for the client to resume; 30–3600 |
 | `AEP_AUTH_DPOP_EXEMPT_CLIENTS` | `aep-console` | The clients whose tokens are accepted without proof of possession when `AEP_AUTH_DPOP=require`. Confidential clients only — one with no server holds its tokens in a browser and is not exempt; the platform refuses to start if a client with no server is listed. The console is exempt because its tokens never reach a browser |
 | `AEP_OPERATOR_TENANT` | *(none; `acme` when unset in `dev`/`test`)* | The tenant whose subjects may hold operator permissions (§21.1). It has no default outside `dev`/`test`: a deployment that forgets it does not start, rather than quietly making some tenant the operator |
 | `AEP_ADMIN_MAX_AUTH_AGE_S` | `900` | How recent a person's sign-in must be for the calls listed in §6 (300–86400) |
@@ -3837,7 +4097,7 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_CELL_REGION` | `any` | Its region. A tenant whose `data_residency` is neither `any` nor this value cannot be created or served here. `any` is refused outside `dev`/`test` |
 | `AEP_TENANT_PURGE_GRACE_DAYS` | `30` | Days between offboarding and the earliest purge (§21.6), fixed for a tenant when its offboarding starts. A value below 7 is refused outside `dev`/`test` |
 | `AEP_DB_STATEMENT_TIMEOUT_MS` | `10000` | `statement_timeout` on the runtime pool's connections |
-| `AEP_DB_PURGE_URL` | `postgresql+asyncpg://aep_purge:aep_purge@localhost:5432/aep` in `dev`/`test`; none elsewhere | The purge role's connection (03 §1.2). Read by `aep tenants purge` and by nothing else; outside `dev`/`test` it is given to the one-off job that runs an authorised purge and is absent from the API's and the worker's environment |
+| `AEP_DB_PURGE_URL` | `postgresql+asyncpg://aep_purge:aep_purge@localhost:5440/aep` in `dev`/`test`; none elsewhere | The purge role's connection (03 §1.2). Read by `aep tenants purge` and by nothing else; outside `dev`/`test` it is given to the one-off job that runs an authorised purge and is absent from the API's and the worker's environment |
 | `AEP_AUTH_LEEWAY_SECONDS` | `30` | Clock-skew tolerance |
 | `AEP_POLICY_ENGINE` | `opa` | `opa` \| `static` (`static` only when `AEP_ENV=test`) |
 | `AEP_OPA_URL` | `http://localhost:8181` | |
@@ -3874,8 +4134,9 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_TXN_KEY_ID` | `dev-1` | |
 | `AEP_TXN_TTL_S` | `120` | Maximum 300 |
 | `AEP_TXN_RETIRING_KEYS` | *(empty)* | `kid=path` pairs of public keys that stay in the published key set during rotation |
-| `AEP_FIRST_PARTY_HOSTS` | `api,cube` | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these. Exact names or `*.suffix` patterns with at least two labels after the star, like `AEP_INTERNAL_HOSTS` |
+| `AEP_FIRST_PARTY_HOSTS` | `api,cube` (the local stack's compose file passes both host settings into `aep-api` and `aep-worker`; a use case's names are added in `.env`, 07 §2.6) | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these. Exact names or `*.suffix` patterns with at least two labels after the star, like `AEP_INTERNAL_HOSTS` |
 | `AEP_INTERNAL_HOSTS` | `localhost` | Hosts inside the enterprise, as exact names or `*.suffix`, in addition to `AEP_FIRST_PARTY_HOSTS`. A tool that can reach any other host is *external* (§20.8), and no other host is reached at a private or loopback address (05 §9). The operator's statement of where the boundary is |
+| `AEP_RELEASE_CHECK_STARTS_PER_DAY` | `10` | Starts of a candidate evaluation, and of a containment check, per release and kind per day (§6); one more is `429 rate_limit.exceeded`; 1–1000 |
 | `AEP_GUARD_DETECTOR_URL` | *(empty)* | Base URL of an external detector (§20.3). Empty: built-in heuristics only. Its host must be internal |
 | `AEP_GUARD_DETECTOR_TIMEOUT_MS` | `300` | Per call on the request path; ingestion allows 5 000 |
 | `AEP_GUARD_FINDING_RETENTION_DAYS` | `90` | `runtime.guard_findings` rows older than this are deleted |
@@ -4132,7 +4393,12 @@ At `tool_output` the two redactions apply to free text only — a string whose s
 that does must reach the next step as it was: a field that holds an identifier declares its `pattern`.
 Cleaning (§20.2) applies to every string.
 
-Numbers are covered separately, by `response.numericGrounding` (05 §8).
+Numbers are covered separately, by `response.numericGrounding` (05 §8) and, for a plan's summary, on every
+request (05 §13). An answer with a figure no result holds is flagged, never blocked: the warning
+`ungrounded_numbers`, and a finding recorded like any other (§20.6) with guard `numeric_grounding`, label
+`ungrounded_numbers`, action `flag`, stage `output`, source `model` and no mode — it is a rule, not a
+detector. Its `guard.flagged` event has two details of its own: `answer` (`agent` or `plan_summary`) and
+`count`, how many figures had no evidence. Never the figures, never the text.
 
 ### 20.6 What is recorded, and who may look
 
@@ -4274,7 +4540,7 @@ service clients), `aep.policies` (permission scopes, bindings, replay, the acces
 ```python
 OPERATOR_PERMISSIONS: frozenset[str]
 MACHINE_PERMISSIONS: frozenset[str]             # the platform permissions a service: principal may be bound:
-                                                # platform.registry.submit, platform.registry.read,
+                                                # platform.registry.submit, platform.registry.read (and platform.registry.evaluate_live when given),
                                                 # platform.knowledge.ingest, platform.audit.read, platform.subjects.lock
 def is_operator_permission(p: str) -> bool      # true for a wildcard that could match one: 'platform.*', 'platform.registry.*'
 def is_operator(tenant_id: str, settings) -> bool   # tenant_id == AEP_OPERATOR_TENANT
@@ -4627,6 +4893,7 @@ list the token's `azp` is on, not by the shape of the token:
 | Token's `azp` | Further condition | Outcome |
 |---|---|---|
 | In `AEP_AUTH_ALLOWED_CLIENTS` | — | A user principal; tenant from the organization claim |
+| `aepctl` (in the list) | The subject holds `platform.cli.use` in the tenant the token names | A user principal, held to the three rules of §6 "The command line" (never a recent sign-in; no non-`GET` unless marked `x-aep-cli`); without the permission `403 policy.denied`, reason `client.not_permitted` |
 | In `AEP_AUTH_ALLOWED_CLIENTS` **and** registered | — (a misconfiguration, §19) | `401 auth.invalid_token`, reason `client_not_allowed`, and an ERROR log line |
 | A registered service client, `active` | The token is the client's own: its `client_id` claim equals `azp` | A service principal of the registered tenant |
 | … | … and an organization claim naming another tenant | `403 auth.tenant_unresolved` |

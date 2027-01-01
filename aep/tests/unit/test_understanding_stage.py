@@ -43,13 +43,23 @@ def test_the_stored_gazetteer_carries_its_entries_and_the_hash_does_not_move() -
         "danang": ["Da Nang", "Danang"],
         "hcmc": ["Ho Chi Minh City", "Saigon", "HCMC"],
     }
-    raw = next(m.raw for m in bundle.manifests if m.kind == "EntityType")
+    raw = next(
+        m.raw
+        for m in bundle.manifests
+        if m.kind == "EntityType" and m.raw["metadata"]["id"] == "sample.location"
+    )
     assert stored.contract_hash == contract_hash(raw["spec"], None, None)  # hashed as written
 
 
 def test_the_runtime_reads_intents_and_entity_types_from_the_snapshot() -> None:
     intents, types = sample_pack_views()
-    (weather,) = intents
+    # The weather intent, since WP-4.3 the planner's sales comparison, and since WP-4.4 the briefing agent's.
+    assert sorted(i.intent_id for i in intents) == [
+        "sales.compare_periods",
+        "sample.briefing_request",
+        "weather.current_conditions",
+    ]
+    (weather,) = [i for i in intents if i.intent_id == "weather.current_conditions"]
     assert weather.not_for is not None and weather.patterns and weather.negative_examples
     assert [(e.name, e.type, e.required) for e in weather.entities] == [
         ("location", "sample.location", True),

@@ -516,9 +516,10 @@ def rule_C9(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                                 f"the agent's input has no {m.group(1)!r}",
                             )
                         )
-            cap = ix.caps.get(call.capability)
-            if cap is not None:
-                c_in, _ = ix.cap_schemas(cap)
+            # The capability's own inputs, whether it is this pack's or a dependency's as registered.
+            found = ix.callee(call.capability)
+            if found is not None:
+                _, c_in = found
                 missing = [r for r in required(c_in) if r not in call.arguments]
                 if missing:
                     out.append(
@@ -526,7 +527,7 @@ def rule_C9(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                             "C9",
                             agent.file,
                             f"{base}/arguments",
-                            f"the call leaves required inputs of {cap.id} unset: {missing}",
+                            f"the call leaves required inputs of {call.capability} unset: {missing}",
                         )
                     )
     return out
@@ -546,8 +547,21 @@ def rule_C10(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
             if ex.error is not None:
                 out.append(error("C10", intent.file, path, f"{ex.file}: {ex.error}"))
                 continue
-            used = {t.get("capability_id") for t in ex.tasks}
-            outside = sorted(str(u) for u in used if u not in intent.spec.capabilities)
+            ids = [t.get("capability_id") for t in ex.tasks]
+            not_ids = [n for n, cid in enumerate(ids) if not isinstance(cid, str)]
+            if not_ids:
+                shown = ", ".join(str(n) for n in not_ids[:5])
+                out.append(
+                    error(
+                        "C10",
+                        intent.file,
+                        path,
+                        f"{ex.file}: the capability_id of task {shown} is not a string",
+                    )
+                )
+                continue
+            used = {cid for cid in ids if isinstance(cid, str)}
+            outside = sorted(u for u in used if u not in intent.spec.capabilities)
             if outside:
                 out.append(
                     error(
@@ -558,17 +572,23 @@ def rule_C10(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                     )
                 )
             elif env.plan_checker is not None:
-                for issue in env.plan_checker.check(ex.tasks, intent.spec, ex.entities, ex.request, bundle):
+                found = env.plan_checker.check(
+                    ex.tasks, intent.spec, ex.entities, ex.request, bundle, existing=env.existing
+                )
+                for issue in found:
                     out.append(error("C10", intent.file, path, f"{ex.file}: {issue}"))
     return out
 
 
 def rule_C11(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """`planning.freeTextInputs` names top-level string properties no longer than 500 characters."""
+    """`planning.freeTextInputs` names top-level string properties no longer than 500 characters;
+    `planning.boundInputs` names top-level properties of the input schema, none of them also free text
+    (08 §4.2): an input a plan may fill only through a binding cannot be one it may write itself."""
     ix, out = env.ix, []
     for cap in ix.caps.values():
         c_in, _ = ix.cap_schemas(cap)
-        for n, name in enumerate(cap.spec.planning.free_text_inputs):
+        planning = cap.spec.planning
+        for n, name in enumerate(planning.free_text_inputs):
             path = f"/spec/planning/freeTextInputs/{n}"
             prop = props(c_in).get(name) if c_in is not None else None
             if prop is None:
@@ -577,6 +597,13 @@ def rule_C11(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                 out.append(error("C11", cap.file, path, f"{name!r} is not a string"))
             elif not isinstance(prop.get("maxLength"), int) or prop["maxLength"] > 500:
                 out.append(error("C11", cap.file, path, f"{name!r} needs a maxLength of at most 500"))
+        free = set(planning.free_text_inputs)
+        for n, name in enumerate(planning.bound_inputs):
+            path = f"/spec/planning/boundInputs/{n}"
+            if c_in is None or name not in props(c_in):
+                out.append(error("C11", cap.file, path, f"{name!r} is not a property of the input schema"))
+            elif name in free:
+                out.append(error("C11", cap.file, path, f"{name!r} is also a free-text input"))
     return out
 
 
@@ -872,6 +899,41 @@ def rule_C15(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
+def rule_C16(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """An agent's output schema is an object with a required top-level `cited_calls`: `type: array` (that one
+    type, not a list of types) whose items are `type: string` — the ids of the calls the answer rests on,
+    which the runtime checks (05 §8). A `final_answer` cannot be accepted uncited because the schema let a
+    string through."""
+    ix, out = env.ix, list[Issue]()
+    for agent in ix.agents.values():
+        schema = ix.schema(agent.spec.output_schema)
+        if schema is None:
+            continue  # a schema file that is not there is R2's
+        properties = schema.get("properties")
+        cited = properties.get("cited_calls") if isinstance(properties, dict) else None
+        items = cited.get("items") if isinstance(cited, dict) else None
+        required = schema.get("required")
+        if not (
+            schema.get("type") == "object"
+            and isinstance(required, list)
+            and "cited_calls" in required
+            and isinstance(cited, dict)
+            and cited.get("type") == "array"
+            and isinstance(items, dict)
+            and items.get("type") == "string"
+        ):
+            out.append(
+                error(
+                    "C16",
+                    agent.file,
+                    "/spec/outputSchema",
+                    "the output schema must be an object with a required top-level `cited_calls` of "
+                    "`type: array` whose items are `type: string`",
+                )
+            )
+    return out
+
+
 RULES: list[Rule] = [
     ("C1", rule_C1),
     ("C2", rule_C2),
@@ -888,4 +950,5 @@ RULES: list[Rule] = [
     ("C13", rule_C13),
     ("C14", rule_C14),
     ("C15", rule_C15),
+    ("C16", rule_C16),
 ]

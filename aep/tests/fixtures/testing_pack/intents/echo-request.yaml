@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: testing.echo_request
+  version: 1.0.0
+  owner: platform-tests
+  title: Echo a word
+  description: The user asks the testing tool to echo one word back.
+spec:
+  strategy: single
+  capabilities:
+  - testing.echo.run
+  examples:
+  - echo apple
+  - echo banana please
+  - please echo cherry
+  - echo the word damson
+  - can you echo elderberry
+  - echo fig for me
+  - I want you to echo grape
+  - echo honeydew now
+  negativeExamples: []
+  patterns:
+  - \becho\b
+  excludePatterns: []
+  entities:
+  - name: message
+    type: testing.echo_text
+    required: true
+    mapsTo: text
+    prompt:
+      en: Which word should I echo?

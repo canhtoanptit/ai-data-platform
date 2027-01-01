@@ -5,6 +5,7 @@ from typing import Any
 from aep.registry.rules.context import ExistingItem
 from tests.unit.rules_support import (
     DELETE,
+    DEP_CAPABILITY,
     MIN_CAP,
     MIN_ENTITY,
     MIN_INTENT,
@@ -12,7 +13,9 @@ from tests.unit.rules_support import (
     Case,
     call,
     case,
+    dependency,
     edit,
+    registered,
     text_replace,
     write,
     write_yaml,
@@ -512,6 +515,43 @@ CASES: list[Case] = [
         "valid_semantic",
         edit(AGENT, **{"spec.context.0": {"capability": "collections.metrics.values", "arguments": {}}}),
     ),
+    case(
+        "context-leaves-a-dependencys-required-input-unset",
+        "C9",
+        "valid_semantic",
+        dependency(),
+        call(AGENT, lambda d: d["spec"]["allowedCapabilities"].append(DEP_CAPABILITY)),
+        call(AGENT, lambda d: d["spec"]["context"].append({"capability": DEP_CAPABILITY, "arguments": {}})),
+        existing=registered(),
+    ),
+    # C16 -----------------------------------------------------------------------------------------
+    case(
+        "agent-output-without-cited-calls",
+        "C16",
+        "valid_semantic",
+        call(
+            "schemas/ask-output.json",
+            lambda d: (d["properties"].pop("cited_calls"), d["required"].remove("cited_calls")),
+        ),
+    ),
+    case(
+        "cited-calls-not-required",
+        "C16",
+        "valid_semantic",
+        call("schemas/ask-output.json", lambda d: d["required"].remove("cited_calls")),
+    ),
+    case(
+        "cited-calls-a-list-of-types",
+        "C16",
+        "valid_semantic",
+        edit("schemas/ask-output.json", **{"properties.cited_calls.type": ["array", "string"]}),
+    ),
+    case(
+        "cited-calls-items-not-strings",
+        "C16",
+        "valid_semantic",
+        edit("schemas/ask-output.json", **{"properties.cited_calls.items": {"type": "integer"}}),
+    ),
     # C10 -----------------------------------------------------------------------------------------
     case("plan-example-does-not-parse", "C10", "valid_plan", write(PLAN, "tasks: []\n")),
     case("plan-example-is-not-yaml", "C10", "valid_plan", write(PLAN, "request: [unclosed\n"), also=("V1",)),
@@ -563,6 +603,24 @@ CASES: list[Case] = [
             "schemas/weather-current-input.json", lambda d: d["properties"]["location"].update(maxLength=2000)
         ),
         edit(MIN_CAP, **{"spec.planning.freeTextInputs": ["location"]}),
+    ),
+    case(
+        "bound-input-missing",
+        "C11",
+        "valid_minimal",
+        edit(MIN_CAP, **{"spec.planning.boundInputs": ["missing"]}),
+    ),
+    case(
+        "bound-input-also-free-text",
+        "C11",
+        "valid_minimal",
+        call(
+            "schemas/weather-current-input.json", lambda d: d["properties"]["location"].update(maxLength=200)
+        ),
+        edit(
+            MIN_CAP,
+            **{"spec.planning.freeTextInputs": ["location"], "spec.planning.boundInputs": ["location"]},
+        ),
     ),
     # C12 -----------------------------------------------------------------------------------------
     case(
@@ -647,6 +705,12 @@ CASES: list[Case] = [
 
 # Passing cases: each of these is valid, and says what the rule lets through.
 PASSING: list[Case] = [
+    case(
+        "bound-input-named",
+        "C11",
+        "valid_minimal",
+        edit(MIN_CAP, **{"spec.planning.boundInputs": ["location"]}),
+    ),
     case(
         "link-destination-with-url", "C13", "valid_minimal", _with_template("[map]({{ location | url }})\n")
     ),

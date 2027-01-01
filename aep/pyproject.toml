@@ -28,9 +28,16 @@ dependencies = [
     # The example index is one float32 matrix and a matrix-vector product (05 §3.6); no vector database.
     "numpy>=2",
     # An HTTP client of the LiteLLM proxy only (ADR-003): `litellm` itself is never installed. Below 3: the 3.x
-    # line moved to `httpx2`, a second HTTP stack the platform does not otherwise carry and that `respx`,
-    # which the gateway's tests use, cannot intercept.
+    # line sends through `httpx2`, which `respx`, the mock the gateway's tests use, cannot intercept. `httpx2`
+    # is installed all the same, because `langsmith` (below) depends on it; nothing of the platform's sends
+    # through it.
     "openai>=2,<3",
+    # The agent loop's control flow only (ADR-002, 05 §8): the nodes are the platform's own coroutines. It
+    # brings `langchain-core`, `langchain-protocol`, `langsmith`, `langgraph-checkpoint`, `langgraph-prebuilt`
+    # and `langgraph-sdk`. `aep` imports none of them, with one exception: `langsmith.run_helpers.
+    # tracing_context`, to switch the library's own tracing off around every run (05 §8). No LangChain model,
+    # tool or agent package is installed, and `langgraph-prebuilt`'s agents are never used.
+    "langgraph==1.2.25",
 ]
 
 [project.scripts]

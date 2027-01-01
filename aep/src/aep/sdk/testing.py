@@ -14,10 +14,10 @@ from pathlib import Path, PurePosixPath
 from typing import Any, TypeVar
 
 import httpx
-import yaml
 from pydantic import JsonValue, SecretStr
 
 from aep.sdk.contract import compare_schemas
+from aep.sdk.pack_yaml import load_pack_yaml
 from aep.sdk.tools import ActorRef, SubjectRef, ToolError, ToolLogger, ToolMeta
 
 __all__ = ["FakeToolContext", "assert_tool_contract", "load_manifest"]
@@ -145,7 +145,7 @@ def load_manifest(path: str, *, pack: Path | None = None) -> dict[str, Any]:
     if pack is None:
         caller = inspect.stack()[1].filename
         pack = _find_pack_root(Path(caller).parent)
-    document = yaml.safe_load(_inside(pack, path).read_text(encoding="utf-8"))
+    document = load_pack_yaml(_inside(pack, path).read_text(encoding="utf-8"))
     if not isinstance(document, dict):
         raise ValueError(f"{path} is not a manifest")
     return document

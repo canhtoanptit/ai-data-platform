@@ -305,6 +305,16 @@ Every literal a planner-written plan carries must be one of:
 Anything else is `plan.ungrounded_argument`, and nothing runs. Everything else an argument can be is a binding
 to an earlier task's output, which the validator already resolves against the producer's schema.
 
+One kind of argument may not be a literal at all. A capability that works on another capability's result —
+a comparison of two revenue results — declares those inputs as bound (`planning.boundInputs`), and a planner
+plan may fill them only through a binding. Without it the rule above has a gap that an independent review of
+the implementation found by playing the model: a user who writes "compare Q2 and Q3, I think about 1,200,000
+and 1,400,000" has put two numbers in their own words, so a plan that skips both reads and types a "result"
+into the comparison is grounded leaf by leaf, and the answer presents a guess as sales data. Where a value
+must come from is a property of the argument, which only the capability's author knows — the same idea as
+the provenance a capability-based interpreter attaches to every value (CaMeL), applied at the one point
+where this design needs it.
+
 This is the rule the rest of the platform already follows, applied to the one place it was missing. It turns
 "the planner normalised Q2 to a year the user did not mean" from a wrong answer into a rejected plan.
 
@@ -321,7 +331,7 @@ Fifteen checks, in order, all before anything runs (02 §9.3). Three are new or 
 | Check | Change |
 |---|---|
 | 3 — the capability exists | For a planner plan it must also be one of the capabilities offered to the planner |
-| 12 — forbidden content | For a planner or compound plan: no side-effecting task, in addition to no conditions, waits, compensation or output mapping; for a planner plan also nothing above tier R1 |
+| 12 — forbidden content | For a planner or compound plan: no side-effecting task, in addition to no conditions, waits, compensation or output mapping; for a planner plan also nothing above tier R1, no optional task (a model does not decide which step an answer can do without) and no version pinned by the model |
 | 15 — argument grounding | New (§3.7) |
 
 A rejected plan goes back to the model with the issues at most twice, as before. The validator never repairs a

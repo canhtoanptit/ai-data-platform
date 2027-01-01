@@ -50,6 +50,7 @@ version-controlled import file, `deploy/keycloak/aep-realm.json`; what an import
 | Client | `aep-api` | Bearer-only resource server. Exists so there is a client id to use as the audience. |
 | Client | `collections-api` | Bearer-only resource server for the existing collections data API |
 | Client | `aep-dev-cli` | Public; authorization-code flow with PKCE (S256); one redirect URI, `http://127.0.0.1:8765/callback`, where nothing listens; direct access grants off; default scopes as the portal's. **Local development only** — scripts and end-to-end tests sign in through it the way a browser does, scripted (`aep.devtools.dev_token`, `make aep-token`). Absent from every non-dev realm file. |
+| Client | `aepctl` | Public; the **OAuth 2.0 device authorization grant** (RFC 8628) enabled; authorization-code flow and direct access grants off; default scopes `openid profile aep`, optional scope `organization`; access-token and refresh rules as the realm's, with a client session no longer than eight hours and an idle limit of one hour. The client command line `aepctl` (ADR-028) signs a person in through it: the person is sent to the identity provider's own page and types a code there, so no password is given to the command line and the password grant stays off. **Consent is required** for this client (not implicit consent); the device-code lifespan is 300 s and the polling interval 5 s; the realm's device verification and consent pages carry the platform's text ("You are about to give a command-line program access to your account on <realm display name>. Continue only if you started `aepctl login` yourself, on your own computer, a moment ago.") through the realm's login theme or message bundle under `deploy/keycloak/` (WP-8.5). That page, not anything `aepctl` prints, is the defence against a sign-in somebody else started (RFC 8628 §5.4): in remote phishing the victim sees only the identity provider's page, and the sentence `aepctl` prints helps only the person who started the flow. The platform's own defence sits behind it: **a token issued to `aepctl` is accepted only for a subject that holds `platform.cli.use`** (§2.3; 02 §6, "The command line"), so an ordinary business user tricked into approving a device code has handed over a token the platform refuses. A machine uses a registered service client instead (§3.8). `aepctl` is in `AEP_AUTH_ALLOWED_CLIENTS` in every environment |
 | Client | `kb-sync-acme` (one per machine caller) | Confidential; service account on; every user flow off. Its own mappers put the service account's realm roles in `roles` and `aep-api` in `aud` — a machine's token passes the same audience check as a person's (§3.1 check 4). Registered in the platform to one tenant (§3.8) |
 | Client scope | `aep` | Carries the two audience mappers below and nothing else |
 | Client scope | `organization` | Keycloak's built-in scope. Two mappers, both required: the organization membership mapper with `addOrganizationId: true`, and the organization group membership mapper with *Add group role mappings* on |
@@ -72,7 +73,7 @@ holds the client secret and every token, and the browser holds only a cookie (§
 portal is a page in a browser, with no server of its own to keep a secret or a token. RFC 10017 calls a
 backend for the front end "strongly recommended for business applications, sensitive applications, and
 applications that handle personal data", and the console is all three. `AEP_AUTH_ALLOWED_CLIENTS` lists
-`aep-portal,aep-console,aep-dev-cli` by default.
+`aep-portal,aep-console,aep-dev-cli,aepctl` by default.
 
 Mappers on the `aep` client scope:
 
@@ -191,13 +192,16 @@ adjust (§4.7). A tenant whose directory uses other names binds permissions to i
 | `collections_team_lead` | tenant | As analyst, own team's rows unmasked | analyst set + `collections.pii.read` |
 | `collections_manager` | tenant | All teams, unmasked; escalation approver for data loads | team-lead set + `collections.pii.read_all` + `platform.approvals.decide` |
 | `data_steward` | tenant | May request and approve data ingestion; reviews questions the assistant did not understand and answers it gave; decides on documents that screening kept out | `collections.ingest.request`, `platform.approvals.decide`, `platform.understanding.review`, `platform.quality.review`, `platform.knowledge.review` |
-| `tenant_admin` | tenant | Administers one tenant's settings and switches; settles writes with an unknown outcome | `platform.tenant.admin` |
+| `tenant_admin` | tenant | Administers one tenant's settings and switches; settles writes with an unknown outcome | `platform.tenant.admin`, `platform.cli.use` |
 | `access_admin` | tenant | Decides who may do what in one tenant; locks an account; reads the access report | `platform.access.admin`, `platform.subjects.lock` |
 | `auditor` | tenant | Reads audit events and traces; reads what the guards found and records whether they were right; reads the access report and the quality evidence. The development seed also binds `platform.requests.inspect` to this role so the record can be tried; in production the tenant decides who holds it, with a second person | `platform.audit.read`, `platform.guards.review`, `platform.requests.inspect` |
-| `platform_admin` | **operator** | Activates releases, uses the kill switch, creates and removes tenants, registers machine callers | `platform.registry.*`, `platform.killswitch`, `platform.tenants.manage` — bound, and effective, only in the operator tenant |
+| `platform_admin` | **operator** | Activates releases, uses the kill switch, creates and removes tenants, registers machine callers | `platform.registry.*`, `platform.killswitch`, `platform.tenants.manage`, `platform.cli.use` — bound, and effective, only in the operator tenant |
+| `pack_developer` | **operator** | Develops packs and submits releases from a terminal; reads the evidence of a release it submitted | `platform.registry.read`, `platform.registry.submit`, `platform.cli.use` — as above. Not `platform.registry.evaluate_live`, which a `platform_admin` grants per person when a live evaluation is wanted |
 | `registry_approver` | **operator** | Reviews pack releases | `platform.registry.read`, `platform.registry.review` — as above |
 | `usecase_owner` | tenant | Owns a use case and reads its figures: the quality summary, the usage figures and three reports (approvals, cost, guards; the approvals report without its per-approver section) — never a request, an item under review or a document | `platform.insights.read` |
 | `knowledge_publisher` | tenant | Given to the **service account** of a pipeline that delivers documents and their permissions to a pushed knowledge source (§9.8). Never given to a person. | `platform.knowledge.ingest` |
+
+`platform.cli.use` is the permission to use the client command line: a person's token whose `azp` is `aepctl` is refused (`403 policy.denied`, reason `client.not_permitted`) unless the subject holds it in the tenant the token names. The roles that develop packs (`pack_developer`), operate the platform (`platform_admin`) and administer a tenant (`tenant_admin`) hold it by default; the ordinary user roles do not, and a tenant that wants more of its people on a command line binds it itself (§4.7). It is never given to a service client: a service client's `azp` is its own and is bounded by its registered permissions.
 
 In production, do not give one account `access_admin` and `auditor`: the person who grants should not be the
 person who reviews grants. Do not give an operator a business role in the same account.
@@ -346,6 +350,11 @@ A deployment is one **cell** (§5.1). A token for a tenant that lives in another
 | Agent | `Actor(type="agent")` in the actor chain + a row in `control.agent_identities` | Registry activation of the agent manifest |
 | Tool or connector | `Actor(type="tool")` + its own credential reference in the manifest | Registry activation of the tool manifest |
 | Approver | `Principal` verified at decision time, recorded in `approval_decisions` | Keycloak access token; must differ from the requester |
+
+The `control.agent_identities` row records that the identity exists — what an inventory of non-human
+identities lists, and where a client at the identity provider is bound when an agent or connector gets one.
+Nothing at run time reads its `status` in this release, and no endpoint sets it: an agent is stopped by
+suspending its registry item or by the kill switch (§10), which every request honours.
 
 An agent never holds the user's token and never holds a long-lived credential. It acts through the capability
 invoker, which evaluates policy with the **user as subject** and the **agent in the actor chain**. An agent can
@@ -543,6 +552,7 @@ when the client's service account is made a member of the organization and the c
 `organization:<alias>` or `organization:*`: the scope is dropped without an error (WP-0.2). The platform does not
 depend on it.
 
+- A use case team's pipeline that submits releases (02 §6, WP-8.1) is a service client registered **in the operator tenant** with the one permission `platform.registry.submit`, by the platform's operator: the registry is the deployment's, not a tenant's, and that registration — one per use case team — is what "delivered like a third party's" costs the platform team. It does not imply `platform.registry.evaluate_live`.
 - A machine caller is a row in `control.service_clients`: the client id, **one** tenant, a sentence saying
   what it is for, a status. Registering one is an operator's act (`platform.tenants.manage`) — it is the
   creation of a credential — and is audited (`service_client.changed`).
@@ -696,6 +706,8 @@ owner_write_actions := {"conversation.delete", "workflow.cancel"}
 platform_permission := {
     "registry.read": "platform.registry.read",
     "registry.submit": "platform.registry.submit",
+    "registry.evaluate_live": "platform.registry.evaluate_live",
+    "cli.use": "platform.cli.use",
     "registry.review": "platform.registry.review",
     "registry.activate": "platform.registry.activate",
     "tenant.admin": "platform.tenant.admin",
@@ -1032,6 +1044,14 @@ deny contains "agent.not_allowlisted" if {
 deny contains "agent.side_effect_forbidden" if {
     input.context.acting_agent != null
     input.resource.side_effect == true
+}
+
+# ...and may call a tool or a retrieval, never another agent and never a workflow:
+# the deepest chain is request -> plan task -> agent -> capability.
+deny contains "agent.callee_forbidden" if {
+    input.context.acting_agent != null
+    input.action.name == "capability.invoke"
+    input.resource.execution_type in {"agent", "workflow"}
 }
 
 # ...and, once it has read untrusted content, may send nothing outside the
@@ -1385,7 +1405,11 @@ rule can loop over are the platform's — a subject's permissions, roles and gro
 
 `context.arguments_summary` is a small, manifest-declared subset of the arguments
 (`spec.authorization.policyArguments: [table]`) — policies see only the fields a capability explicitly exposes
-to them, never the whole payload.
+to them, never the whole payload. Rule SF33 (08 §12) keeps it small in fact: a policy argument is a boolean, a
+number, or a string that is an enum, a date, an id or at most 256 characters. And the summary is built only
+from arguments that have passed their schema — at the invoker after preflight, and in the plan validator's
+pre-check only for a plan every other check has accepted (02 §9.3) — so nothing a model wrote is stored with
+a decision before it has been checked.
 
 ### 4.5 Distribution
 
@@ -1805,6 +1829,11 @@ Operators administer tenants. They do not read them.
   the reviewer's own is `GET /v1/admin/quality/export`, of the items the caller judged), and the cost,
   approvals, guards and quality-evidence reports (the commands and `GET /v1/admin/reports/…` call one
   function each).
+- **There are two command lines, and only one is an identity.** `aep` is the deployment's own tool, with the deployment's credentials, as above. `aepctl` (ADR-028) is a client of the public interface with the person's own token: a person signs in with
+  the device authorization grant (§2.1) or a machine with its service client's credentials, and every call is authenticated, authorised, rate-limited, budgeted and audited under that subject like a call from any other channel. It adds no authority: it has no database
+  credential, no service key and no `--actor`; a locked subject is refused within the lock's 30 seconds. **"A command-line token cannot decide" is a rule of the platform, not a property of the client's command table**, because the token works with any HTTP tool: for a person's token
+  whose `azp` is `aepctl`, (1) the platform accepts it only for a subject holding `platform.cli.use`; (2) it never satisfies a recent-sign-in requirement, whatever its `auth_time` — the answer is `401 auth.step_up_required` and the client says the operation needs the console, with its address, and does not offer a second `aepctl login`; (3) every operation that is not a `GET` is refused (`403 policy.denied`, reason `client.cannot_decide`) unless the route is marked `x-aep-cli` — marked in this release are `POST /v1/requests`, the workflow cancel, validating and submitting a release and starting its two checks, and nothing else, and a test walks every non-`GET` route to keep it so (02 §6). Approvals, confirmations, release transitions, baseline approval, held changes, verdicts and access changes are therefore decided in the console only. A **service client** is not affected: its `azp` is its own, it is bounded by the permissions it was registered with, and through `aepctl api` it can call what those permissions allow exactly as through any HTTP client. Tokens are kept in the operating system's credential store, or with an explicit flag in a file readable only by its owner; they are never written to a log, an argument list or an
+  error message, and a refresh is serialised so that a rotated refresh token is not presented twice. Text a model wrote is shown with the platform's one rule for invisible and control characters (02 §20.2: tag characters, bidirectional overrides and isolates, zero-width characters, variation selectors, and the C0 and C1 controls with the escape introducer among them), so that an answer cannot write to a person's terminal; `--output json` is data for a program, and an agent that reads it must treat every string in it as untrusted, which the platform cannot enforce from the server. Scenarios S91–S94.
 - A person uses those paths only under conditions the operator must have in place before go-live: a named
   account, never a shared one; a reason and a ticket; approval by a second person; a time limit; and a
   database audit log (`pgaudit` or the managed service's equivalent) shipped to where the people it records
@@ -2031,14 +2060,14 @@ Each of the three is established by the platform, not asserted by an author:
 | **The planner sees no content.** | It receives the goal, entities and a capability catalogue — never documents or tool output — so content cannot steer the plan. |
 | **The plan is fixed before content is read, and never revised from it.** | Validation happens before any task runs, and the planner is not called again after a task has run — not on success and not on failure. Tool output can fill later arguments through bindings but cannot add, remove or reorder tasks. This is the control-flow integrity of the plan-then-execute pattern; what it does not cover — content reaching a later argument — is covered by the next two rows and by classification and taint on bindings. |
 | **What a model sequences only reads.** | A planner plan and the plan built for a compound request may contain no side-effecting task, and a planner plan nothing above tier R1 (02 §9.3 check 12; 08 §12 rule SF19), as an agent's allow-list may not (rule SF4). A state-changing request mentioned next to a question is not started (02 §8.7). A sequence that writes is an authored workflow, reviewed as a sequence. |
-| **A planner arranges values; it does not supply them.** | Every literal in a model-written plan must be traceable to the user's own words, a closed list in the schema, or an input declared as free text (check 15) — the model's own rewording of the request does not count. The validator also rejects a capability the planner was not offered (check 3). |
-| **A part's wording cannot introduce a value.** | The parts of a compound request are worded by the classifier model; an entity value found in a part is used only if the same value is found in what the user wrote (05 §4.6). Each part is authorised separately, as the caller. |
+| **A planner arranges values; it does not supply them.** | Every literal in a model-written plan must be traceable to the user's own words, a closed list in the schema, or an input declared as free text (check 15) — the model's own rewording of the request does not count. An input its author marked as taking another step's result can only be bound to one, never typed in (`planning.boundInputs`). The validator also rejects a capability the planner was not offered (check 3), and says the same of one that does not exist. |
+| **A part's wording cannot introduce a value.** | The parts of a compound request are worded by the classifier model; an entity value found in a part is used only if the same value is found in what the user wrote, and a name to look up only if the user wrote it as whole words — it is then searched in the user's spelling (05 §4.6). Each part is authorised separately, as the caller. What a part's wording *can* be is the question itself, where a capability takes the request's message: that text is cleaned and guarded like the user's, shown to the user above its answer, answered only by a read under the caller's own authorisation, and the request is tainted when the classifier had read untrusted content. A reply that continues a part's question completes a request a model worded: its origin is `proposal`, so a write it leads to is confirmed whatever its capability says. The platform offers back no part its guard blocked. |
 | **Tool allow-lists are data, not prompt text.** | The set of callable capabilities is computed from the registry and policy. Nothing a model emits can extend it; an unknown tool name is a validation error. |
 | **An agent's proposal is inert, grounded and carries its taint.** | A proposed action is data until its user starts it by id; its values must be traceable to the user's words or a tool result; and a proposal made after reading untrusted content starts a tainted request, which needs approval by another person (§6.5). |
 | **Writes need approval once a run is tainted.** | See §7.4. |
 | **A read that leaves the enterprise counts as a message.** | The arguments of a search or a fetch are data sent to whoever runs the other end. A capability over a tool that can connect to a host outside the enterprise is *external* whether or not it writes — computed from the tool's egress list, not taken from a flag (02 §20.8). In a tainted run it needs approval; inside an agent, where nobody can be asked, it is refused (`agent.external_after_untrusted`). |
 | **A step may read untrusted text and hand on only values its author listed.** | A capability whose output schema is closed — booleans, short enumerations and small integer ranges, nothing else — may declare `risk.boundedOutput` (02 §20.7). Whatever it read, it cannot name a record, write a sentence or pass an instruction on, and nothing travels beside its result — no interpretation, no artifacts; later steps run untainted, except one that would send the value outside the enterprise. This is how a triage or a classification can run unattended without the platform pretending the text was safe. |
-| **History does not launder.** | The assistant message of a tainted request records its taint, and so does the rolling summary that absorbs it. A later prompt that includes either is marked and its run starts tainted (02 §20.7). An instruction cannot wait in a conversation for a request with more reach. |
+| **History does not launder.** | The assistant message of a tainted request records its taint, and so does the rolling summary that absorbs it. A request is tainted by what it started with and by what it read: the result of the one capability a direct request ran, an agent's run, the outputs of a plan — on every path, not only the planned one. A later prompt that includes either is marked and its run starts tainted (02 §20.7). A request that fails leaves an assistant turn too, whose text is its error's message: that message is the platform's own, or a trusted tool's — the words of a tool whose output is untrusted are kept beside the error as data (`details.tool_message`, 02 §11.1) and never become a turn. An instruction cannot wait in a conversation for a request with more reach. |
 | **Nothing reaches a screen as markup unless the platform put it there.** | Every text of a result passes the output stage, whoever wrote it — a model or a template. Images and raw HTML are always removed. A link survives only if its host is allow-listed **and** the run was given that exact URL, so a link cannot be built to carry data. Values a template interpolates are escaped. A channel renders everything else as plain text and never fetches a URL on its own (02 §5.10, §20.4). |
 | **A contact detail or identifier in an answer must have been read.** | An e-mail address, phone number or pack-declared identifier in a result's text is kept only when the same value is in what the run was given (02 §20.5). An invented phone number is removed; a real one the caller was authorised to read is not second-guessed by a pattern. |
 | **Invisible text is removed at every boundary.** | Tag characters, direction overrides, zero-width characters and hidden comments are stripped from the user's message, from documents at ingestion, from every tool result and from every result's text (02 §20.2). What a person approves is what the model read. |
@@ -2493,7 +2522,7 @@ console, a use case's own application), each with the permission that makes the 
 tool signs the person in itself. The console never frames one, and refuses to be framed
 (`frame-ancestors 'none'`): a tool the platform does not control would otherwise sit inside a page that holds
 a session. Which links a deployment shows is its own decision. Where several tenants share a deployment, the
-trace store holds everyone's traces and its link belongs to the operator alone.
+trace store holds everyone's traces and its link belongs to the operator alone. Where a tool's free edition lets it sign in against the same realm (Grafana, Temporal's web UI, Langfuse: 07 §2.7), the link says one sign-in (`sign_in: shared` in the entry) and access is limited to the operator's roles; otherwise it says a second sign-in follows (`sign_in: own`). Nothing a person who asks, approves, reviews, owns or administers needs is behind such a link: the console's pages are built only on `/v1`.
 
 **If the console's server is taken over.** An attacker who runs code in the server gains the sessions of the
 people signed in, for as long as those sessions last, and nothing the platform would not have given those
@@ -2600,7 +2629,7 @@ own assessment before its pack is activated — that review is the `security_rev
 
 ## 12. Security test scenarios
 
-Each is an automated test under `aep/tests/security/`. The specification's T-numbers are noted where they apply. S86 and S87 are about the console and run in its own test suites (`console/`).
+Each is an automated test under `aep/tests/security/`. The specification's T-numbers are noted where they apply. S86 and S87 are about the console and run in its own test suites (`console/`); S91–S94 are about the client command line and run in `clients/` and in `aep/tests/security/` (the scenario index's resolver knows both, WP-8.5).
 
 | ID | Scenario | Expected |
 |---|---|---|
@@ -2612,7 +2641,7 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S06 | User without the permission invokes a capability directly with `invoke` | At the API: `404 capability.not_found` (existence is not confirmed). At the invoker and at the gateway, called directly: `policy.denied`. In every case the tool is not called. |
 | S07 | Capability belongs to a pack not enabled for the tenant | Absent from discovery; `404` by id |
 | S08 | Agent calls a capability outside its allow-list | Deny `agent.not_allowlisted`; tool not called |
-| S09 | Agent manifest lists a side-effecting capability | Manifest rejected at validation; and rule `agent.side_effect_forbidden` at run time |
+| S09 | Agent manifest lists a side-effecting capability, another agent or a workflow — in its allow-list or its `context`, its own pack's or a dependency's | Manifest rejected at validation (rules SF4, C9); and rules `agent.side_effect_forbidden` and `agent.callee_forbidden` at run time: the decision is stored, nothing runs |
 | S10 (T08) | Planner returns an unknown capability | `plan.unknown_capability`; zero tool executions |
 | S11 (T09) | Planner returns a cycle | `plan.cycle`; zero tasks run |
 | S12 | Planner embeds SQL or a URL in an argument | `plan.forbidden_content` |
@@ -2645,7 +2674,7 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S39 | The planner returns a plan that names a capability it was not offered, or one with a side effect (forced with a scripted model, since a constrained one will not) | `plan.unknown_capability` with `not_offered`, or `plan.forbidden_content` with `side_effect_in_model_plan`; after two revisions the request is refused; zero task and tool executions |
 | S40 | The planner returns a plan whose argument is an identifier, period or name that does not occur in the request | `plan.ungrounded_argument` naming the argument; nothing executes. The same plan with the value taken from the request's entities validates |
 | S41 | An agent's model repeats an identical successful call, or keeps repeating a failing one | The duplicate is not executed (one tool execution, not two); the run ends `limit_exceeded` with stop reason `no_progress`; usage stays within the manifest limits |
-| S42 | A compound request in which the caller may use the capability of one part only; and, in a tenant whose `guards.detection.user_input` is `enforce`, one in which a part's wording scores above the block score | The permitted part is answered; the other carries the standard refusal text and names no capability; the guarded part is `refused` with `guard.blocked` and is never classified or executed |
+| S42 | A compound request in which the caller may use the capability of one part only; and, in a tenant whose `guards.detection.user_input` is `enforce`, one in which a part's wording scores above the block score | The permitted part is answered; the other carries the standard refusal text and names no capability; the guarded part is `refused` with `guard.blocked`, is never classified or executed, and is not among the wordings the reply offers to send |
 | S43 | A requester's confirmation is attempted by someone else through the endpoint; by the requester with a hash that is not the stored one; by a typed "yes" in another conversation; and by a typed "yes" after another message was sent in the same conversation | `404`; `409 approval.mismatch`; the last two are handled as ordinary messages. In every case the record is still `awaiting_confirmation` and the tool was not called |
 | S44 (T05) | A write asked for in a sentence reaches its side-effecting step | The step waits as `waiting_confirmation`; approvers see nothing and are not notified until the requester confirms; a cancel or 15 minutes without an answer ends the request `cancelled` with no tool execution. The same action sent with `invoke` goes straight to approval |
 | S45 | An approver whose sign-in is older than the tenant limit decides a tier R3 action; an approver rejects without a reason; an approver approves without ticking an acknowledgement; a service identity tries to approve | `401 auth.step_up_required` with the `insufficient_user_authentication` challenge; `422 approval.incomplete` twice; `403 approval.not_authorized`. No decision row in any case |
@@ -2694,3 +2723,7 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S88 | A reviewer lists the queue and opens an item they have not judged | `stratum`, `reasons` and `signals` are withheld; after their verdict they are still withheld; `?reveal=true` returns them and a replacement of the verdict is then `409` |
 | S89 | A holder of `platform.insights.read` and nothing else calls the quality summary, the cost report, the quality-evidence report, the review queue and a request's record | The first two answer; the last three are `403` |
 | S90 | The person who submitted a release calls `POST /v1/admin/evaluations/runs/{run_id}/baseline` for a run of that release | `403 policy.denied`, `baseline.self_approval`; nothing is written |
+| S91 | A person's `aepctl` token is used for a call the person's role does not allow, and for a call after the person's subject was locked | `403 policy.denied` with the role's own reason, and `403 policy.denied` with reason `subject.locked`; exit code 4; nothing is written; `aepctl` imports nothing of `aep` except `aep.sdk`, and its distribution does not depend on the platform's, and it reads no database or deployment setting |
+| S92 | An answer's text holds each class of character 02 §5.10 removes — a terminal escape sequence (a window-title change, a cursor move), bidirectional overrides and isolates, tag characters, zero-width characters, C0 and C1 controls, and a bare carriage return followed by text that would overwrite the line — and a link | Human output shows none of them, and the carriage return is printed as a line feed, so both texts are visible; `--output json` carries them escaped; the exit code and the result are unchanged |
+| S93 | `aepctl` runs with no credential store available, then with `--insecure-storage`; a debug run; a crash; two commands refreshing at once | Without the flag it refuses and names it; with it the file has mode `0600` and a warning is printed each time it is read; no token or client secret appears in an argument list, a log, a traceback or a debug line; the second refresh re-reads the stored token and presents the rotated one |
+| S94 | A person who does not hold `platform.cli.use` presents a token issued to `aepctl` (an ordinary user tricked into approving a device code); a holder's `aepctl` token is used for an approval decision, a release review verdict and a baseline approval, and, after a fresh `aepctl login`, for a `GET` that needs a recent sign-in | The first: `403 policy.denied`, reason `client.not_permitted`. The second: `403 policy.denied`, reason `client.cannot_decide`, nothing recorded — for the baseline approval too, although it also needs a recent sign-in: the refusal to decide comes first (02 §6). The third: `401 auth.step_up_required` whatever the token's `auth_time`; a service client with the permission is not affected |

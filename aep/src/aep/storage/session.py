@@ -23,7 +23,9 @@ TENANT_ID_PATTERN = re.compile(r"[a-z0-9][a-z0-9_-]{1,62}")  # 02 §2; `_platfor
 # The jobs that may use the bypass role (04 §5 rule 2). A job that works tenant by tenant lists the tenants
 # here once and opens a tenant session for each; the bypass role is for the statement that has to span
 # tenants, not for convenience.
-ALLOWED_OPS_JOBS: frozenset[str] = frozenset({"retention_sweep", "usage_rollup", "audit_export", "janitor"})
+ALLOWED_OPS_JOBS: frozenset[str] = frozenset(
+    {"retention_sweep", "usage_rollup", "audit_export", "janitor", "outbox_relay"}
+)
 
 _SET_TENANT = text("select set_config('app.tenant_id', :tenant_id, true)")
 

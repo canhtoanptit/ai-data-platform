@@ -469,6 +469,13 @@ class _Eval:
 
         if (
             agent is not None
+            and action == "capability.invoke"
+            and self.get("resource", "execution_type") in ("agent", "workflow")
+        ):
+            out.add("agent.callee_forbidden")
+
+        if (
+            agent is not None
             and self.get("context", "taint", "untrusted_content") is True
             and self.get("resource", "external_communication") is True
         ):

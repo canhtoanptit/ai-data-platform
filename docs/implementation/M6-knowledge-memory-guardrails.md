@@ -195,7 +195,7 @@ requirements"); `test_sample_fixtures_score_as_intended`.
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_chunking.py \
   tests/unit/test_injection_heuristics.py tests/integration/test_knowledge_provider.py tests/integration/test_ingestion.py
-make aep-up && docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+make aep-up && docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge ingest --tenant acme --all        # "sample.company_policies: 7 documents, N chunks, 1 flagged"
 ```
 
@@ -974,9 +974,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_calibration_mat
   tests/integration/test_knowledge_calibration.py tests/integration/test_knowledge_check.py \
   tests/integration/test_knowledge_context_and_judge.py
 make aep-up
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge calibrate --tenant acme --capability kb.policies.search      # prints thresholds and both shares
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge check --tenant acme --source sample.company_policies          # prints every section; lists the fixtures that are quarantined on purpose. `--strict` exits 0 from WP-6.10 on, whose seed records the decision for each (the strict rule itself is tested here, with decisions the test records)
 ```
 
@@ -1149,8 +1149,8 @@ it did not read — whoever wrote the text. Scenario T12 in full; security scena
 | `aep/src/aep/guardrails/values.py` | `ValueGuard`: the five classes of 02 §20.5; `find_values(text, kind, identifiers) -> list[Match]`; `luhn_ok(digits)` |
 | `aep/src/aep/guardrails/material.py` | `Material`; `material_urls(m)`, `material_values(m, kind, identifiers)`; builders `for_answer(user_message, passages)`, `for_agent(user_message, input, results, history)`, `for_summary(outputs, user_message)`, `for_template(output_data, template_source, user_message)` — `user_message` is always the message as the user typed it, never a model's rewording |
 | `aep/src/aep/guardrails/pipeline.py` | The `output` stage becomes `SanitizeGuard` → `MarkupGuard` → `ValueGuard` |
-| `aep/src/aep/common/templates.py` | `template_environment(kind: Literal["markdown", "plain"])`, `escape_markdown`, the `url` filter (05 §13) — moved here from `response/renderer.py` (WP-3.3) because `approvals`, a lower layer than `response`, renders with it too |
-| `aep/src/aep/response/renderer.py` | Uses `template_environment("markdown")`; runs the `output` stage on `output.text`, each part's text and `output.interpretation`, in every mode. A `passthrough` result whose output has a top-level string `answer` first has it copied to `output.text` (05 §13), so it passes the stage with the agent's `Material` and is what `numericGrounding` checks |
+| `aep/src/aep/common/templates.py` | `template_environment(kind: Literal["markdown", "plain"])` and the `url` filter (05 §13) — the environment moves here from `response/renderer.py` (WP-3.3, which interpolates values as they are) because `approvals`, a lower layer than `response`, renders with it too. `markdown_value` is already in this module (WP-4.5 built it for the part wordings a compound answer quotes): it becomes the `markdown` environment's `finalize`, and `sanitize_text` replaces the `clean_text` it calls today |
+| `aep/src/aep/response/renderer.py` | Uses `template_environment("markdown")`; runs the `output` stage on `output.text`, each part's text and `output.interpretation`, in every mode. A `passthrough` result whose output has a top-level string `answer` already has it as `output.text` (WP-4.4, 05 §13), so it passes the stage with the agent's `Material`; `numericGrounding` checks that text (WP-4.4, unchanged) |
 | `aep/tests/security/test_answer_verification.py` | Remove the `xfail(strict=True)` mark of the Markdown-image case (WP-6.2) |
 | `aep/src/aep/response/summariser.py`, `response/compound.py`, `agents/langgraph_runtime.py`, `knowledge/answerer.py` | Build the `Material` and call the stage; add `content_removed` |
 | `aep/src/aep/approvals/rendering.py`, `approvals/proposals.py` | Use `template_environment("plain")` in place of their own sandbox: values cleaned, line breaks collapsed, nothing escaped |

@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: testing.search_request
+  version: 1.0.0
+  owner: platform-tests
+  title: Search the people list
+  description: The user asks to search the fixed list of testing people for one person.
+spec:
+  strategy: single
+  capabilities:
+  - testing.search.run
+  examples:
+  - search for Ann Lee
+  - search the list for Bob Stone
+  - please search for Carla Reyes
+  - run a search for Ann Marie
+  - do a people search for Bob
+  - search people for Carla
+  - I need a search for Ann
+  - quick search for Stone
+  negativeExamples: []
+  patterns:
+  - \bsearch\b
+  excludePatterns: []
+  entities:
+  - name: person
+    type: testing.person
+    required: true
+    mapsTo: q
+    prompt:
+      en: Whom should I search for?

@@ -1,0 +1,13 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: sample.fiscal_quarter
+  version: 1.5.0
+  owner: platform-samples
+  title: Fiscal quarter
+  description: A quarter of the 2026 fiscal year.
+spec:
+  extractor: gazetteer
+  gazetteer: entities/quarters.yaml
+  label:
+    en: quarter

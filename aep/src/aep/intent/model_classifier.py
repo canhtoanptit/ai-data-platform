@@ -25,6 +25,7 @@ from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from aep.common.ports import NullTextGuard, TextGuard
 from aep.common.routing_types import IntentCandidate, IntentResult, RequestPart
+from aep.common.text import clean_text
 from aep.common.types import RequestContext
 from aep.intent.calls import call_context
 from aep.intent.entities import EntityTypes, Extraction, Slot, When, extract_span
@@ -246,7 +247,7 @@ class ModelClassifier:
 
         flags: list[str] = []
         standalone = self._standalone(data["standalone"], text, ctx, flags)
-        parts = self._parts(data["parts"]) if allow_parts else []
+        parts, dropped = self._parts(data["parts"]) if allow_parts else ([], 0)
         language = data["language"].strip().lower()
         return IntentResult(
             candidates=candidates,
@@ -256,6 +257,7 @@ class ModelClassifier:
             language=language if _LANGUAGE.fullmatch(language) else ctx.locale.split("-")[0].lower(),
             standalone_text=standalone,
             parts=parts,
+            parts_dropped=dropped,
             safety_flags=flags,
             classifier="llm",
             classifier_version=CLASSIFIER_VERSION,
@@ -288,7 +290,8 @@ class ModelClassifier:
         return out
 
     def _standalone(self, wording: str, text: str, ctx: RequestContext, flags: list[str]) -> str | None:
-        wording = wording.strip()[:MAX_TEXT_CHARACTERS].strip()
+        # Cleaned as a request's text is (05 §2.2 step 3, §3.4) before anything reads it.
+        wording = clean_text(wording)[:MAX_TEXT_CHARACTERS].strip()
         if not wording or fold(wording) == fold(text):
             return None
         verdict = self._guard.check(wording, ctx)
@@ -299,15 +302,23 @@ class ModelClassifier:
         return wording
 
     @staticmethod
-    def _parts(raw: Sequence[Mapping[str, Any]]) -> list[RequestPart]:
+    def _parts(raw: Sequence[Mapping[str, Any]]) -> tuple[list[RequestPart], int]:
+        """The parts the model named, each text cleaned as a request's text is (05 §2.2 step 3, §3.4) and cut
+        to its limit; a part empty after cleaning is no part. At most `MAX_PARTS` are kept, in order, and how
+        many non-empty ones were named beyond them is returned with them (`IntentResult.parts_dropped`), so
+        the answer can say that something was left out. Fewer than two parts is no split: none, and nothing
+        dropped."""
         parts = [
             RequestPart(
-                text=str(p["text"]).strip()[:MAX_TEXT_CHARACTERS].strip(),
+                text=clean_text(str(p["text"]))[:MAX_TEXT_CHARACTERS].strip(),
                 depends_on_previous=bool(p["depends_on_previous"]),
             )
             for p in raw
         ]
-        kept = [p for p in parts if p.text][:MAX_PARTS]
-        # One part is not a split. Whether a blocked part is refused is routing's to say (WP-4.5), because it
-        # must be reported, not dropped; so the parts are returned unchecked here.
-        return kept if len(kept) >= 2 else []
+        named = [p for p in parts if p.text]
+        kept = named[:MAX_PARTS]
+        # Whether a blocked part is refused is routing's to say (WP-4.5), because it must be reported, not
+        # dropped; so the parts are returned unchecked here.
+        if len(kept) < 2:
+            return [], 0
+        return kept, len(named) - len(kept)

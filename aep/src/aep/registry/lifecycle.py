@@ -43,7 +43,7 @@ from aep.common.types import Actor, JsonValue, Principal
 from aep.observability.audit import AuditEmitter, AuditEvent
 from aep.policies.ports import BundleMeta
 from aep.policies.scopes import MACHINE_PERMISSIONS, has_permission, is_operator
-from aep.registry.manifests import DomainPackManifest
+from aep.registry.manifests import DomainPackManifest, ToolManifest
 from aep.registry.repository import ItemRecord, RegistryRepository, ReleaseRecord, ReleaseStatus, TrustTier
 from aep.registry.snapshot import RegistrySnapshot
 from aep.storage.engine import Engines
@@ -552,6 +552,24 @@ class Lifecycle:
                 description=manifest.metadata.description,
                 trust_tier=granted,
             )
+            await self._identities(conn, release)
+
+    async def _identities(self, conn: AsyncConnection, release: ReleaseRecord) -> None:
+        """A distinct identity for each agent and each connector the release brings (04 §3.3, 03 §4): an
+        agent's by its id, a tool's by its `connector.identity`. Activating a release that names one already
+        on record adds nothing."""
+        wanted: dict[tuple[str, str], None] = {}
+        for item in await self._repo.items_of_release(conn, release.release_id):
+            if item.kind == "agent":
+                wanted[("agent", item.item_id)] = None
+            elif item.kind == "tool":
+                wanted[("connector", ToolManifest.model_validate(item.manifest).spec.connector.identity)] = (
+                    None
+                )
+        added = await self._repo.ensure_identities(
+            conn, [(self._new_id(IdPrefix.AGENT_IDENTITY), kind, ref) for kind, ref in wanted]
+        )
+        _log.info("registry.identities", release_id=release.release_id, wanted=len(wanted), added=added)
 
     async def _move(
         self,

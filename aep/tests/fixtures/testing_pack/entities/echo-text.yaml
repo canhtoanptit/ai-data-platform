@@ -1,0 +1,13 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: testing.echo_text
+  version: 1.0.0
+  owner: platform-tests
+  title: Echo text
+  description: The one word written after "echo".
+spec:
+  extractor: regex
+  pattern: \becho\s+(?P<value>[a-z0-9]+)\b
+  label:
+    en: word

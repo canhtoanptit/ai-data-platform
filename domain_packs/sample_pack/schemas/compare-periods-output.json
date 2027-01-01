@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "previous_period": {"type": "string"},
+    "previous_total": {"type": "integer", "minimum": 0},
+    "current_period": {"type": "string"},
+    "current_total": {"type": "integer", "minimum": 0},
+    "currency": {"type": "string"},
+    "absolute_change": {"type": "integer"},
+    "percent_change": {"type": ["number", "null"]},
+    "by_region": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "region": {"type": "string"},
+          "absolute_change": {"type": "integer"},
+          "percent_change": {"type": ["number", "null"]}
+        },
+        "required": ["region", "absolute_change", "percent_change"]
+      }
+    },
+    "interpretation": {"type": "string"}
+  },
+  "required": [
+    "previous_period",
+    "previous_total",
+    "current_period",
+    "current_total",
+    "currency",
+    "absolute_change",
+    "percent_change",
+    "by_region",
+    "interpretation"
+  ]
+}

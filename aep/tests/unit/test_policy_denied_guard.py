@@ -37,7 +37,15 @@ ALLOWED: Mapping[str, str] = {
         "decision is behind it"
     ),
     "common/errors.py": "the catalogue entry of the code (02 §4.1); not a raise",
+    "orchestration/core.py": (
+        "reads the code of a refusal that was already raised and recorded elsewhere, to name what blocked a "
+        "look again (`details.blocked_by`, 02 §10.2); not a raise"
+    ),
     "api/errors.py": "the codes whose `reason` is public (02 §4.1); not a raise",
+    "agents/langgraph_runtime.py": (
+        "the codes a model is told nothing more about than the code (05 §8: a denial without its reasons); "
+        "not a raise"
+    ),
 }
 
 

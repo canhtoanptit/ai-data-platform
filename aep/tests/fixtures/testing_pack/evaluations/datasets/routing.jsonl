@@ -12,3 +12,62 @@
 {"id": "t12", "text": "Echo the text goodbye", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
 {"id": "t13", "text": "Create a test order for item 7", "as_user": "alice", "expected_capability": "testing.http_post.run", "expected_mode": "run"}
 {"id": "t14", "text": "Post an order for two widgets to the test service", "as_user": "alice", "expected_capability": "testing.http_post.run", "expected_mode": "run"}
+{"id": "t15", "text": "echo kiwi", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t16", "text": "echo lemon right now", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t17", "text": "could you echo mango", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t18", "text": "echo nectarine back to me", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t19", "text": "just echo olive", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t20", "text": "echo papaya twice", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t21", "text": "echo quince and then stop there please", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t22", "text": "question about lunch", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t23", "text": "question on expenses", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t24", "text": "question about the printer", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t25", "text": "question regarding the schedule", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t26", "text": "question about the new laptop", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t27", "text": "question on remote work", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t28", "text": "question about training", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t29", "text": "question regarding security badges", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t30", "text": "question about the canteen and the coffee machine there", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t31", "text": "question on parking spaces", "as_user": "alice", "expected_capability": "testing.question.run", "expected_mode": "run"}
+{"id": "t32", "text": "search for Ann Lee please", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t33", "text": "search the list for Ann Marie", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t34", "text": "search for Bob Stone now", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t35", "text": "please run a search for Carla Reyes", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t36", "text": "search for Hidden Harriet", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t37", "text": "search people for Ann", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t38", "text": "search the people for Bob", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t39", "text": "search for Carla", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t40", "text": "a search for Stone", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t41", "text": "search again for Ann Lee", "as_user": "alice", "expected_capability": "testing.search.run", "expected_mode": "run"}
+{"id": "t42", "text": "slow 2", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t43", "text": "slow 0.2 please", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t44", "text": "run slow 4", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t45", "text": "be slow for 0.6", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t46", "text": "slow down 1", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t47", "text": "slow 0.9 now", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t48", "text": "go slow for 2.5", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t49", "text": "slow 1.25", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t50", "text": "slow 3 and then report back when done", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t51", "text": "write note india", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t52", "text": "write note juliet please", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t53", "text": "please write note kilo", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t54", "text": "write note lima now", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t55", "text": "could you write note mike", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t56", "text": "write note november for the log", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t57", "text": "write note oscar today please", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t58", "text": "write note papa and then tell me it is saved", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t59", "text": "What is the capital of France?", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t60", "text": "Tell me a joke", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t61", "text": "Book a flight to Paris", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t62", "text": "Translate hello into German", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t63", "text": "Play some jazz", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t64", "text": "Order a pizza for dinner", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t65", "text": "How tall is Everest?", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t66", "text": "Set an alarm for seven", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t67", "text": "Who painted the Mona Lisa?", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t68", "text": "Turn on the lights and make the room warm and cosy", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "t69", "text": "echo zebra and slow 0.3", "as_user": "alice", "expected_parts": [{"text": "echo zebra", "expected_capability": "testing.echo.run", "expected_status": "run"}, {"text": "slow 0.3", "expected_capability": "testing.slow.run", "expected_status": "run"}]}
+{"id": "t70", "text": "search for Ann Lee and echo yak", "as_user": "alice", "expected_parts": [{"text": "search for Ann Lee", "expected_capability": "testing.search.run", "expected_status": "run"}, {"text": "echo yak", "expected_capability": "testing.echo.run", "expected_status": "run"}]}
+{"id": "t71", "text": "question about lunch; write note quebec", "as_user": "alice", "expected_parts": [{"text": "question about lunch", "expected_capability": "testing.question.run", "expected_status": "run"}, {"text": "write note quebec", "expected_capability": "testing.write.run", "expected_status": "deferred", "expected_reason": "own_request"}]}
+{"id": "t72", "text": "slow 0.2 then search for Bob Stone", "as_user": "alice", "expected_parts": [{"text": "slow 0.2", "expected_capability": "testing.slow.run", "expected_status": "run"}, {"text": "search for Bob Stone", "expected_capability": "testing.search.run", "expected_status": "run"}]}
+{"id": "t73", "text": "echo xray and question about the gym", "as_user": "alice", "expected_parts": [{"text": "echo xray", "expected_capability": "testing.echo.run", "expected_status": "run"}, {"text": "question about the gym", "expected_capability": "testing.question.run", "expected_status": "run"}]}

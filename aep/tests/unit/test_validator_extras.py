@@ -19,7 +19,14 @@ class Checker:
         self.issues, self.seen = issues, []  # type: ignore[var-annotated]
 
     def check(
-        self, tasks: Any, intent_spec: Any, entities: Any, request: str, bundle: PackBundle
+        self,
+        tasks: Any,
+        intent_spec: Any,
+        entities: Any,
+        request: str,
+        bundle: PackBundle,
+        *,
+        existing: Any = None,
     ) -> list[str]:
         self.seen.append((len(tasks), request, entities))
         return self.issues

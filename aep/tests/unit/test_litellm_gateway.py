@@ -117,13 +117,37 @@ async def test_sends_tools_and_returns_the_models_tool_calls(proxy: respx.MockRo
     assert [(c.id, c.name, c.arguments) for c in result.tool_calls] == [("call_1", "lookup", {"q": "x"})]
 
 
-async def test_malformed_tool_arguments_are_output_invalid(proxy: respx.MockRouter) -> None:
+async def test_malformed_tool_arguments_are_marked(proxy: respx.MockRouter) -> None:
+    """02 §15: arguments that are not one JSON object — not JSON, an array, a NaN or an infinity — give a call
+    marked `malformed` with empty arguments; the reply is not refused, and the text is not kept."""
+    recorder = ListRecorder()
+    gateway, _, _ = make_gateway(recorder=recorder)
+    written = ["{not json", '["hanoi"]', '{"q": NaN}', '{"q": -Infinity}', '{"q": 1e999}', "", '"x"']
+    calls = [
+        {"id": f"call_{n}", "type": "function", "function": {"name": "lookup", "arguments": text}}
+        for n, text in enumerate(written)
+    ]
+    calls.append(
+        {"id": "call_ok", "type": "function", "function": {"name": "lookup", "arguments": '{"q": 1.5}'}}
+    )
+    proxy.post(CHAT).respond(200, json=completion(None, tool_calls=calls, finish_reason="tool_calls"))
+    async with in_request():
+        result = await gateway.chat(ask(), make_call_ctx())
+    assert [(c.arguments, c.malformed) for c in result.tool_calls] == [
+        *[({}, True)] * len(written),
+        ({"q": 1.5}, False),
+    ]
+    assert "NaN" not in result.model_dump_json() and "hanoi" not in result.model_dump_json()
+    assert [(row.status, row.error_code) for _, row in recorder.rows] == [("ok", None)]
+
+
+async def test_structured_is_unchanged_by_malformed_tool_arguments(proxy: respx.MockRouter) -> None:
+    """`structured` has no conversation to answer in: an answer that is not valid JSON is still refused."""
     gateway, _, _ = make_gateway()
-    call = {"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{not json"}}
-    proxy.post(CHAT).respond(200, json=completion(None, tool_calls=[call]))
+    proxy.post(CHAT).respond(200, json=completion('{"city": "Hanoi", "days": NaN}'))
     async with in_request():
         with pytest.raises(PlatformError) as caught:
-            await gateway.chat(ask(), make_call_ctx())
+            await gateway.structured(ask(), Answer, make_call_ctx())
     assert caught.value.code == "model.output_invalid"
 
 

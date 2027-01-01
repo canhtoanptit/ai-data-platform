@@ -28,17 +28,18 @@ The target is two layers:
 The test of the split (specification, final design test): adding an HR, manufacturing or B2B2C use case must
 not require editing the platform's planner, router or orchestrator. It is enforced mechanically — an
 import-linter contract in CI forbids `aep` from importing any domain pack, and forbids packs from importing
-anything but `aep.sdk`.
+anything but `aep.sdk`. It is also a matter of running and delivering: the platform has its own local runtime, a use case is built outside the platform's tree and reaches a running platform
+as a release ([ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md), §3.3).
 
 ### 1.1 What changes for each existing component
 
 | Existing component | Today | In the target architecture |
 |---|---|---|
-| `postgres` (warehouse) | One database, one superuser | Same server; new databases `aep`, `keycloak`, `litellm` beside the warehouse. The platform never queries the warehouse directly. |
+| `postgres` (warehouse) | One database, one superuser | **Unchanged, and no longer shared.** The demonstration application keeps its Postgres and the warehouse; the platform has a Postgres of its own with `aep`, `aep_test`, `keycloak` and `litellm` (07 §2.2). The platform never queries the warehouse directly. |
 | `anz_banking/` (dbt) | Builds the marts | Unchanged. It is a *data product* owned by the collections domain. |
-| `cube/` | Example models against Snowflake | Becomes the **governed data-access path for agents**: runs locally against Postgres, verifies platform-issued tokens, enforces row- and column-level policy from the user's identity. |
-| `api/` (FastAPI) | Unauthenticated read layer + `/api/chat` | Becomes the **collections data API**, a domain service that platform tools call. Gains token verification. `/api/chat` is retired in favour of the platform (strangler pattern). |
-| `web/` (React) | Anonymous dashboard | Becomes the collections use case's **portal**: sign-in through Keycloak for its own pages — the Ingest page and its existing data pages. Asking, approving and reviewing are the console's, not the portal's. |
+| `cube/` | Example models against Snowflake | Becomes the **governed data-access path for agents**: runs locally against the warehouse's Postgres, verifies platform-issued tokens, enforces row- and column-level policy from the user's identity. It is the collections use case's system: the use case's compose fragment runs it, not the platform's. |
+| `api/` (FastAPI) | Unauthenticated read layer + `/api/chat` | Becomes the **collections data API**, a domain service that platform tools call, by the name `collections-api` on the network `aep-usecases`. Gains token verification. `/api/chat` is retired in favour of the platform (strangler pattern). |
+| `web/` (React) | Anonymous dashboard | Becomes the collections use case's **portal** (its own application, joined to the platform's network): sign-in through Keycloak for its own pages — the Ingest page and its existing data pages. Asking, approving and reviewing are the console's, not the portal's. |
 | *(new)* `console/` | — | The **console**: the platform's own web application for every person's work around the assistant — asking, confirming, approving, reviewing, owning a use case, administering a tenant, auditing, operating. A channel over the public interface. |
 | `airflow/` | Runs `file_ingest` on upload | Unchanged role — data-pipeline orchestration. The platform triggers it through a registered tool inside a governed, approved workflow. |
 | `platform_ops.llm_calls` + token budget | One table, one global budget | Superseded by `runtime.model_calls`, per-tenant budgets in the model gateway, and traces. |
@@ -228,6 +229,44 @@ image (`aep-console`) and its own dependencies, and it does not import `aep`. It
 interface, like the portal, the chat adapters and the MCP server, and it is not in the request path of any
 other channel: when it is down, the API, every other channel, every job and every command go on working
 (07 §2).
+
+### 3.3 The boundary, and the ways in
+
+Two lines are drawn here, both by [ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md) and [ADR-028](../decisions/ADR-028-interface-description-clients-and-command-line.md).
+
+**The platform and a use case are apart.** The platform is `aep/` (with `console/`, `deploy/`, `sdk/`, `clients/`) and its own compose project. A use case is `usecases/<name>/`: its pack, its compose fragment for the systems it needs, its tests, its
+pipeline. It depends on the platform in exactly two ways: the SDK (`aep-sdk`, a wheel; a pack imports nothing else) and the public interface (a release submitted through the registry API; calls from its tests and its systems over the network).
+The platform knows no use case: the only pack its development compose autoloads is `domain_packs/sample_pack`, its own conformance sample. A use case's systems are reached by the names its manifest lists, which the operator admits
+(`AEP_INTERNAL_HOSTS`: may be called; `AEP_FIRST_PARTY_HOSTS`: may be sent the platform's transaction token); locally those names resolve on the network `aep-usecases` that the platform declares, which is a convenience of the local stack and not a control (07 §2.6).
+
+**Four ways in, one interface, one identity.** Every way in calls the same public interface with a token of the person or the service, so the same permission, policy and audit rules apply to each, and none adds authority. A release delivers a pack's manifests; a pack's policy and Python code reach the deployment through its bundle build and its image (08 §2).
+
+```mermaid
+flowchart LR
+    P[a person at work] --> C[console]
+    D[a developer, an operator, a pipeline] --> K[aepctl]
+    S[a script, a service, a test] --> L[aep-client / @aep/client]
+    A[an agent or an IDE assistant] --> M[MCP server]
+    C --> API[public interface /v1]
+    K --> API
+    L --> API
+    M --> REG[capability registry] --> API
+    DESC[(openapi.json)] -. generates .-> L
+    DESC -. types .-> C
+    DESC -. typed layer .-> K
+    API --> ID[Keycloak: one identity]
+    C --> ID
+    K --> ID
+```
+
+| Way in | For | Signs in with | Built from |
+|---|---|---|---|
+| The console (ADR-026) | People's work: ask, approve, review, own, administer, audit, release | Authorization code, tokens held by its server | The committed description, through the TypeScript client |
+| `aepctl` (ADR-028) | A developer's or operator's day at a terminal; a pipeline; a coding agent | The device authorization grant, for a person who holds `platform.cli.use`; or a service client's credentials. A person's command-line token cannot decide anything and is never a recent sign-in: the platform refuses every non-`GET` not marked `x-aep-cli` (02 §6) | The Python client |
+| The clients (ADR-028) | Code | Any token source: static, client credentials, refreshing, cookie session | The committed description |
+| The MCP server (ADR-017, WP-10.1) | Agents: the caller's authorised read-only capabilities | OAuth, as an MCP resource server | **The capability registry, not the description**: a server generated from the description would offer administration endpoints as tools |
+
+`aep` (the operator's command) is not a way in: it runs inside the deployment with the deployment's credentials, for jobs and break-glass (04 §5.3).
 
 ---
 
@@ -456,15 +495,16 @@ Full detail, ports and environment variables: [07-deployment-operations.md](./07
 
 ### 7.1 Local (Docker Compose)
 
-Compose profiles keep the default start fast and make every heavy subsystem opt-in.
+The platform is one compose project, `aep` (`deploy/compose/aep.yml`), started alone with `make aep-up`; it contains its own Postgres (07 §2.2). Profiles keep the heavy subsystems opt-in.
 
 | Profile | Services | Start with |
 |---|---|---|
-| *(default)* | `postgres`, `api`, `web` — the existing stack | `make stack-up` |
-| `aep` | `db-init`, `keycloak`, `opa`, `valkey`, `console-valkey`, `mock-llm`, `litellm`, `cube`, `otel-lgtm`, `aep-migrate`, `aep-api`, `aep-console` | `make aep-up` |
+| *(default)* | `postgres`, `db-init`, `keycloak`, `opa`, `valkey`, `console-valkey`, `mock-llm`, `litellm`, `otel-lgtm`, `aep-migrate`, `aep-api`, `aep-console` | `make aep-up` |
 | `durable` | `temporal`, `aep-worker` | `make aep-durable-up` |
-| `pipeline` | `airflow` — existing | `make pipeline-up` |
 | `llmops` | The engineering workbench (Langfuse) and its stores | `make llmops-up` |
+
+Not the platform's, and started separately: the demonstration application (`postgres`, `api`, `web`, and `airflow` with the `pipeline` profile — `make stack-up`, `make pipeline-up`) and a use case's systems (for collections, `make collections-up`, which
+adds `cube` and joins the network `aep-usecases`). The two stacks run side by side; the platform does not need the demonstration application to start, test or run.
 
 The whole platform runs with **no paid credentials**: model profiles route to `mock-llm`, a small
 OpenAI-compatible stub in this repository that answers from scripted fixtures, and embeddings are a

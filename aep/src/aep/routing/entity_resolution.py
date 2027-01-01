@@ -59,6 +59,23 @@ async def _one(
         return NotFound(failed=True)
 
 
+def searchable(
+    intent: IntentResult, intent_spec: IntentView, types: Mapping[str, EntityTypeView]
+) -> list[tuple[str, str, LookupEntitySpec, str]]:
+    """The mentions a lookup would search, in the intent's order: `(entity name, type id, lookup, mention)`.
+    A `many` lookup entity is not searched: its mention is several values in one string, and one search
+    cannot tell them apart. How many there are is what a part of a compound request claims from the
+    request's limit (05 §4.6) before it searches."""
+    wanted: list[tuple[str, str, LookupEntitySpec, str]] = []
+    for slot in intent_spec.entities:
+        raw = intent.unresolved_mentions.get(slot.name)
+        view = types.get(slot.type)
+        if raw is None or slot.many or view is None or view.lookup is None:
+            continue
+        wanted.append((slot.name, slot.type, view.lookup, raw))
+    return wanted
+
+
 async def resolve_lookups(
     intent: IntentResult,
     intent_spec: IntentView,
@@ -70,16 +87,8 @@ async def resolve_lookups(
 ) -> Resolution:
     """`intent` with each searchable mention moved into `entities` (resolved) or `ambiguous_mentions`; a
     mention not found stays in `unresolved_mentions`. Only the first `limit` mentions are searched; further
-    ones stay unresolved. A `many` lookup entity is not searched: its mention is several values in one
-    string, and one search cannot tell them apart."""
-    wanted: list[tuple[str, str, LookupEntitySpec, str]] = []
-    for slot in intent_spec.entities:
-        raw = intent.unresolved_mentions.get(slot.name)
-        view = types.get(slot.type)
-        if raw is None or slot.many or view is None or view.lookup is None:
-            continue
-        wanted.append((slot.name, slot.type, view.lookup, raw))
-    wanted = wanted[: max(limit, 0)]
+    ones stay unresolved (`searchable`)."""
+    wanted = searchable(intent, intent_spec, types)[: max(limit, 0)]
     if not wanted:
         return Resolution(intent)
     outcomes = await asyncio.gather(*(_one(resolver, spec, raw, ctx) for _, _, spec, raw in wanted))

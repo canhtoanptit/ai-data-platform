@@ -19,6 +19,7 @@ from aep.common.types import ExecutionBudget, JsonValue, RequestContext
 from aep.orchestration.direct import DirectExecutor
 from aep.orchestration.retry import NAMED_POLICIES, delay_ms
 from aep.runtime.container import Container
+from aep.runtime.ports import ExecutorResult
 from aep.runtime.service import RequestService
 from tests.integration.test_requests_api import count, rows
 from tests.support.audit_rows import audit_rows
@@ -276,10 +277,10 @@ class Gate:
         *,
         message: str | None,
         arguments: Mapping[str, JsonValue] | None = None,
-    ) -> RequestOutput:
+    ) -> ExecutorResult:
         await self.release.wait()
         self.finished += 1
-        return RequestOutput(text="done")
+        return ExecutorResult(RequestOutput(text="done"))
 
 
 class Hang:
@@ -290,7 +291,7 @@ class Hang:
         *,
         message: str | None,
         arguments: Mapping[str, JsonValue] | None = None,
-    ) -> RequestOutput:
+    ) -> ExecutorResult:
         await asyncio.sleep(3600)
         raise AssertionError("not reached")
 

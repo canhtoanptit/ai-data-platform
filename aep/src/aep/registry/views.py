@@ -6,8 +6,11 @@ view and a validation never disagree about a field. Views are immutable; the sna
 """
 
 from collections.abc import Mapping
+from datetime import date, datetime
 from types import MappingProxyType
+from typing import Any
 
+import yaml
 from pydantic import Field, field_validator
 
 from aep.common.entities import LookupEntitySpec
@@ -23,6 +26,7 @@ from aep.registry.manifests import (
     WorkflowManifest,
 )
 from aep.registry.repository import ItemRecord, ReleaseRecord
+from aep.sdk.pack_yaml import PackYamlError, load_pack_yaml
 
 
 def _read_only(files: Mapping[str, str]) -> Mapping[str, str]:
@@ -70,6 +74,22 @@ class CapabilityView(ContractModel):
     approval_expiry_seconds: int | None = None
     response_mode: str = "template"
     response_template: str | None = None
+    # `response.numericGrounding` (08 §4.2, 05 §8): every number of an agent's answer must be in the results
+    # it cites, or the answer is flagged `ungrounded_numbers` (WP-4.4).
+    numeric_grounding: bool = False
+    # What the plan validator reads (02 §9.3 checks 11, 14, 15), each defaulting to the manifest's own default
+    # (08 §4): the classification an input may carry at most, the inputs a planner may write itself (the
+    # manifest's `planning.freeTextInputs`; `aep.planning.grounding.free_text_inputs` adds a retrieval's
+    # `question`), the inputs a planner may fill only through a binding (`planning.boundInputs`, read through
+    # `aep.planning.grounding.bound_inputs`), and the look-up that settles a write whose outcome is unknown
+    # (`reconcile.capability`).
+    max_input_classification: str = "restricted"
+    # The manifest's `data.redactInputFields` (WP-4.2): what a task's stored input shows redacted, with the
+    # tool's own `redaction.inputFields` and the global patterns.
+    redact_input_fields: list[str] = Field(default_factory=list)
+    declared_free_text_inputs: list[str] = Field(default_factory=list)
+    declared_bound_inputs: list[str] = Field(default_factory=list)
+    reconcile_capability: str | None = None
     input_schema: dict[str, JsonValue] | None = None
     output_schema: dict[str, JsonValue] | None = None
     contract_hash: str
@@ -119,6 +139,12 @@ class CapabilityView(ContractModel):
             approval_expiry_seconds=spec.approval.expiry_seconds,
             response_mode=spec.response.mode,
             response_template=spec.response.template,
+            numeric_grounding=spec.response.numeric_grounding,
+            max_input_classification=spec.data.max_input_classification,
+            redact_input_fields=list(spec.data.redact_input_fields),
+            declared_free_text_inputs=list(spec.planning.free_text_inputs),
+            declared_bound_inputs=list(spec.planning.bound_inputs),
+            reconcile_capability=None if spec.reconcile is None else spec.reconcile.capability,
             input_schema=item.input_schema,
             output_schema=item.output_schema,
             contract_hash=item.contract_hash,
@@ -231,6 +257,14 @@ class ToolView(ContractModel):
         )
 
 
+class AgentContextCall(ContractModel):
+    """One entry of an agent's `context` (08 §6): a capability called before the first model step, with
+    arguments that are literals or `$input.<property>` references to the agent's own input."""
+
+    capability: str
+    arguments: dict[str, JsonValue] = Field(default_factory=dict)
+
+
 class AgentView(ContractModel):
     agent_id: str
     version: str
@@ -246,6 +280,15 @@ class AgentView(ContractModel):
     input_schema: dict[str, JsonValue] | None = None
     output_schema: dict[str, JsonValue] | None = None
     contract_hash: str
+    # What the agent runtime reads (05 §8, WP-4.4), each defaulting to the manifest's own default (08 §6): the
+    # prompt's path as the manifest writes it (its text is in `files`), the context calls, the three hard
+    # limits, and whether the run is given the conversation's history.
+    prompt: str = ""
+    context: list[AgentContextCall] = Field(default_factory=list)
+    max_steps: int = 8
+    max_tool_calls: int = 10
+    max_runtime_seconds: int = 90
+    session_memory: bool = False
     # The text of the templates and prompts this item's manifest names, by the path it writes (08 §2): what
     # the request path reads instead of the pack's files. Read-only, and served from the snapshot.
     files: Mapping[str, str] = Field(default_factory=dict)
@@ -275,6 +318,15 @@ class AgentView(ContractModel):
             output_schema=item.output_schema,
             contract_hash=item.contract_hash,
             files=item.files,
+            prompt=spec.prompt,
+            context=[
+                AgentContextCall(capability=entry.capability, arguments=dict(entry.arguments))
+                for entry in spec.context
+            ],
+            max_steps=spec.limits.max_steps,
+            max_tool_calls=spec.limits.max_tool_calls,
+            max_runtime_seconds=spec.limits.max_runtime_seconds,
+            session_memory=spec.memory.session_memory,
         )
 
 
@@ -319,9 +371,48 @@ class IntentEntityView(ContractModel):
     prompt: dict[str, str] | None = None
 
 
+class IntentPlanExample(ContractModel):
+    """One plan example of a plan intent (08 §8.1) as the installer stored it: the request, the values found
+    in it, and the tasks an expert expects, as JSON. The planner shows it to the model (05 §5.1); rule C10 has
+    checked it against the plan validator when the pack was validated."""
+
+    request: str
+    entities: dict[str, JsonValue] = Field(default_factory=dict)
+    tasks: list[dict[str, JsonValue]] = Field(default_factory=list)
+
+
+def _json_of(value: Any) -> Any:
+    """YAML reads `2026-12-01` as a date; an example means the text (as the plan validator reads it)."""
+    if isinstance(value, datetime | date):
+        return value.isoformat()
+    if isinstance(value, Mapping):
+        return {str(k): _json_of(v) for k, v in value.items()}
+    if isinstance(value, list | tuple):
+        return [_json_of(v) for v in value]
+    return value
+
+
+def _plan_examples(paths: list[str], files: Mapping[str, str]) -> list[IntentPlanExample]:
+    """The examples a plan intent names, read from the text the installer stored with the item (08 §2.1) -
+    never from the pack's directory. One that is not stored or does not read is left out: the pack validator
+    reported it (rules V3, C10) before the release could be activated."""
+    examples: list[IntentPlanExample] = []
+    for path in paths:
+        text = files.get(path)
+        if text is None:
+            continue
+        try:
+            document = load_pack_yaml(text)
+            examples.append(IntentPlanExample.model_validate(_json_of(document)))
+        except (PackYamlError, yaml.YAMLError, ValueError, TypeError):
+            continue
+    return examples
+
+
 class IntentView(ContractModel):
     """An intent as the classifier reads it (05 §3): what it is for, how users ask for it, what it is not for,
-    and the entities it takes. The manifest's `metadata` and `spec` in one place."""
+    and the entities it takes. The manifest's `metadata` and `spec` in one place. A plan intent's examples are
+    what the planner reads (`plan_examples`, WP-4.3)."""
 
     intent_id: str
     version: str
@@ -338,6 +429,7 @@ class IntentView(ContractModel):
     patterns: list[str] = Field(default_factory=list)
     exclude_patterns: list[str] = Field(default_factory=list)
     entities: list[IntentEntityView] = Field(default_factory=list)
+    plan_examples: list[IntentPlanExample] = Field(default_factory=list)
 
     @classmethod
     def from_item(cls, item: ItemRecord) -> "IntentView":
@@ -370,6 +462,7 @@ class IntentView(ContractModel):
                 )
                 for e in spec.entities
             ],
+            plan_examples=_plan_examples(list(spec.plan_examples), item.files),
         )
 
 

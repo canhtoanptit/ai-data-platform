@@ -43,8 +43,10 @@ def test_the_registry_view_carries_what_the_adapter_needs() -> None:
 
 def test_loads_entrypoint() -> None:
     loaded = PythonToolAdapter(PACKS).load(_weather_view())
-    # 1.1.0 since WP-3.1: the sample pack's policy file is new content, and a release never changes.
-    assert (loaded.tool_id, loaded.version) == ("weather_provider.current", "1.1.0")
+    # 1.5.0 since WP-4.5: the mock model's compound fixture (1.4.0 since WP-4.4: the briefing answers as
+    # `answer`; 1.3.0: the briefing agent; 1.2.1 since WP-4.3), and every item of a release gets a new version
+    # with it (00-plan rule 7a).
+    assert (loaded.tool_id, loaded.version) == ("weather_provider.current", "1.5.0")
     assert loaded.input_model.__name__ == "CurrentWeatherInput"
 
 

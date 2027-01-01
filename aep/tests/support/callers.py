@@ -6,6 +6,7 @@ direct path) that need no database.
 repeating: a `PlatformError` is raised, anything else is the output of a successful `CapabilityResult`.
 """
 
+from collections.abc import Sequence
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,7 +18,7 @@ from aep.common.capabilities import (
 )
 from aep.common.entities import LookupEntitySpec
 from aep.common.errors import PlatformError
-from aep.common.types import RequestContext
+from aep.common.types import ActingAgent, RequestContext
 
 DEFAULTS_AT = datetime(2026, 1, 1, tzinfo=UTC)
 
@@ -62,6 +63,11 @@ class ScriptedCaller:
         if isinstance(outcome, PlatformError):
             raise outcome
         return CapabilityResult(output=outcome, output_ref="out_1", tainted=False)
+
+    async def may_invoke(
+        self, capability_ids: Sequence[str], ctx: RequestContext, *, acting_agent: ActingAgent
+    ) -> frozenset[str]:
+        return frozenset(capability_ids)
 
 
 LOOKUP_SPEC = LookupEntitySpec(

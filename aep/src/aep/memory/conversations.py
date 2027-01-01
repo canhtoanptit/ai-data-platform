@@ -15,7 +15,8 @@ from typing import Any, Literal
 
 import structlog
 from pydantic import JsonValue
-from sqlalchemy import RowMapping, delete, func, insert, select, update
+from sqlalchemy import RowMapping, cast, delete, func, insert, literal, select, update
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aep.common.clock import Clock
@@ -31,6 +32,8 @@ from aep.storage.tables import conversations, messages
 _log = structlog.get_logger(__name__)
 
 MessageRole = Literal["user", "assistant", "system", "tool"]  # 03 §5
+# Merged into a user message's `content_meta` (JSONB `||`): the flag of 05 §2.3; nothing else of it changes.
+_MODEL_WORDED = cast(literal('{"model_worded": true}'), JSONB)
 
 
 class Conversation(ContractModel):
@@ -224,6 +227,20 @@ class ConversationRepository:
                 token_count=estimate_tokens(content),
                 created_at=created_at,
             )
+        )
+
+    async def mark_model_worded(self, conn: AsyncConnection, tenant_id: str, request_id: str) -> None:
+        """The user message of a request that was the platform's offered wording sent back (05 §2.3): a model
+        worded it, so from now on it is not among the user's own words (`content_meta.model_worded`, 05
+        §5.1). Written in the transaction that stores the request's routing decision."""
+        await conn.execute(
+            update(messages)
+            .where(
+                messages.c.tenant_id == tenant_id,
+                messages.c.request_id == request_id,
+                messages.c.role == "user",
+            )
+            .values(content_meta=messages.c.content_meta.op("||")(_MODEL_WORDED))
         )
 
     async def touch(

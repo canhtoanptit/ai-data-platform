@@ -101,7 +101,12 @@ async def test_an_unknown_request_is_refused_and_names_only_what_the_caller_may_
         await ask(client, token_headers("alice"), {"input": {"text": "Book me a flight to Rome"}})
     ).json()
     assert result["status"] == "refused" and result["error"]["code"] == "capability.not_found"
-    assert result["error"]["message"].endswith("Here is what I can do for you: Current weather.")
+    # The sample pack's routable capabilities, in the snapshot's order (the two reads of its plan intent since
+    # WP-4.3, the briefing since WP-4.4).
+    assert result["error"]["message"].endswith(
+        "Here is what I can do for you: Compare two periods; Sales revenue; Location briefing;"
+        " Current weather."
+    )
     # Another tenant has not enabled the pack: nothing to list, and no capability named.
     other = (
         await ask(client, token_headers("dave"), {"input": {"text": "What is the weather in Hanoi?"}})

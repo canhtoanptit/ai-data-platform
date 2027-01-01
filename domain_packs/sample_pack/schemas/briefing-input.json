@@ -1,0 +1,10 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "location": {"type": "string", "maxLength": 100},
+    "question": {"type": "string", "maxLength": 4000}
+  },
+  "required": ["location"]
+}

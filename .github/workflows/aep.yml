@@ -96,12 +96,11 @@ jobs:
       postgres:
         image: pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
         env:
-          POSTGRES_USER: platform
-          POSTGRES_PASSWORD: platform
-          POSTGRES_DB: platform
-        ports: ["5432:5432"]
+          POSTGRES_USER: aep_admin
+          POSTGRES_PASSWORD: aep_admin
+        ports: ["5440:5432"]
         options: >-
-          --health-cmd "pg_isready -U platform -d platform"
+          --health-cmd "pg_isready -U aep_admin -d postgres"
           --health-interval 5s --health-timeout 5s --health-retries 10
       # Rate limits and caches (AEP_VALKEY_URL's default, redis://localhost:6379/0): the tests that need it
       # fail without it (plan rule 21). The same image and digest as deploy/compose/aep.yml.
@@ -113,7 +112,7 @@ jobs:
           --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       AEP_ENV: test   # no default (02 §19)
-      AEP_TEST_ADMIN_DB_URL: postgresql://platform:platform@localhost:5432/aep_test
+      AEP_TEST_ADMIN_DB_URL: postgresql://aep_admin:aep_admin@localhost:5440/aep_test
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
@@ -125,10 +124,10 @@ jobs:
         working-directory: .
         env:
           PGHOST: localhost
-          PGUSER: platform
-          PGPASSWORD: platform
-          PGDATABASE: platform
-          MARTS_SCHEMA: analytics_marts
+          PGPORT: 5440
+          PGUSER: aep_admin
+          PGPASSWORD: aep_admin
+          PGDATABASE: postgres
         run: bash deploy/postgres/init-aep.sh
       - name: The OPA command line, from the pinned image (rule SF9 runs it)
         run: |

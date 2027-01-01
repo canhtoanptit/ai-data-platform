@@ -327,6 +327,23 @@ class RegistryRepository:
         )
         return [_item(row) for row in (await conn.execute(query)).all()]
 
+    async def ensure_identities(
+        self, conn: AsyncConnection, identities: Sequence[tuple[str, str, str]]
+    ) -> int:
+        """A `control.agent_identities` row for each `(agent_identity_id, kind, ref_id)` whose `(kind,
+        ref_id)` has none (03 §4, 04 §3.3). One that has a row keeps it — its id, and its status: an identity
+        an operator disabled is not enabled again by a release. Returns how many rows were added."""
+        if not identities:
+            return 0
+        rows = [{"agent_identity_id": i, "kind": k, "ref_id": r} for i, k, r in identities]
+        statement = (
+            pg_insert(t.agent_identities)
+            .values(rows)
+            .on_conflict_do_nothing(index_elements=["kind", "ref_id"])
+        )
+        result = await conn.execute(statement)
+        return int(result.rowcount or 0)
+
     async def set_items_status(
         self,
         conn: AsyncConnection,

@@ -9,7 +9,7 @@ application roles, never as the owner or a superuser.
 
 A database test never skips. A test that was asked for and could not run is a failure, on a laptop as in CI:
 a run in which every database test skipped looks green and proves nothing. Without the variable the helper
-uses the Compose stack's superuser (the same default `make aep-test-int` supplies), so a bare
+uses the platform's own stack's superuser (the same default `make aep-test-int` supplies), so a bare
 `pytest tests/integration/…` runs against the local stack; in CI (`CI` set) the variable must be set
 explicitly (07 §6.2). An unreachable server fails the test and says what to start.
 """
@@ -67,10 +67,12 @@ def unavailable(reason: str) -> NoReturn:
 
 
 def local_admin_url() -> str:
-    """The Compose stack's superuser, as `make aep-test-int` builds it (development values)."""
-    user = os.environ.get("POSTGRES_USER") or "platform"
-    password = os.environ.get("POSTGRES_PASSWORD") or "platform"
-    port = os.environ.get("POSTGRES_PORT") or "5432"
+    """The platform's own Postgres superuser (deploy/compose/aep.yml, port 5440), as `make aep-test-int`
+    builds it (development values). The variables are the platform's own: the root `.env` also holds the
+    demonstration application's `POSTGRES_*`, which this never reads (07 §2.2)."""
+    user = os.environ.get("AEP_PG_SUPERUSER") or "aep_admin"
+    password = os.environ.get("AEP_PG_PASSWORD") or "aep_admin"
+    port = os.environ.get("AEP_PG_PORT") or "5440"
     return f"postgresql://{user}:{password}@localhost:{port}/{TEST_DATABASE}"
 
 
@@ -86,7 +88,7 @@ def admin_server() -> Server:
     url = urlsplit(raw)
     return Server(
         host=url.hostname or "localhost",
-        port=url.port or 5432,
+        port=url.port or 5440,
         user=unquote(url.username or ""),
         password=unquote(url.password or ""),
     )

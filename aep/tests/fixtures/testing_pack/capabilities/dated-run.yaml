@@ -1,0 +1,37 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.dated.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Dated
+  description: Echo the day the call is for; the day defaults to the request's today.
+spec:
+  domain: testing
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: testing.dated@1
+  inputSchema: schemas/dated-in.json
+  outputSchema: schemas/dated-out.json
+  inputDefaults:
+    day: $ctx.today
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields:
+    - memo
+  response:
+    mode: passthrough

@@ -34,6 +34,7 @@ from aep.auth.context import PLATFORM_ACTOR
 from aep.common.clock import Clock
 from aep.common.errors import PlatformError
 from aep.common.ids import IdPrefix, new_id
+from aep.common.ports import PlanExampleChecker
 from aep.common.settings import Settings
 from aep.common.types import Actor, JsonValue, TenantSettings
 from aep.observability import counters
@@ -62,6 +63,7 @@ from aep.registry.repository import (
 from aep.registry.rules.context import PACK_ID_RE, Index
 from aep.registry.snapshot import DatabaseSnapshotSource, RegistryCache, RegistrySnapshot
 from aep.registry.validator import validate_pack
+from aep.sdk.pack_yaml import load_pack_yaml
 from aep.storage.engine import Engines
 from aep.storage.session import PLATFORM_TENANT, control_session
 
@@ -142,7 +144,7 @@ def _gazetteer_values(bundle: PackBundle, spec: Mapping[str, Any]) -> dict[str, 
     if text is None:
         return None
     try:
-        document = yaml.safe_load(text)
+        document = load_pack_yaml(text)
     except yaml.YAMLError:
         return None
     if not isinstance(document, dict):
@@ -213,7 +215,7 @@ def load_pack_from_files(files: Mapping[str, str]) -> PackBundle:
         raise PlatformError("request.invalid", f"A pack has at most {MAX_UPLOADED_FILES} files.")
     name = "pack"
     try:
-        document = yaml.safe_load(files.get("pack.yaml", ""))
+        document = load_pack_yaml(files.get("pack.yaml", ""))
         candidate = document["metadata"]["id"] if isinstance(document, dict) else None
         if isinstance(candidate, str) and PACK_ID_RE.match(candidate):
             name = candidate
@@ -391,6 +393,7 @@ class Installer:
         *,
         on_change: Callable[[], None] | None = None,
         id_factory: Callable[[str], str] = new_id,
+        plan_checker: PlanExampleChecker | None = None,
     ) -> None:
         self._engines = engines
         self._settings = settings
@@ -400,6 +403,9 @@ class Installer:
         self._lifecycle = lifecycle
         self._on_change = on_change or (lambda: None)
         self._new_id = id_factory
+        # Rule C10 in full needs the planner's validator (WP-4.1); the composition roots pass it. Without it
+        # C10 checks only that each example parses and uses the intent's capabilities.
+        self._plan_checker = plan_checker
 
     # ------------------------------------------------------------------------------------ validation
 
@@ -419,6 +425,7 @@ class Installer:
             granted_tier=tier,
             existing=existing,
             internal_hosts=self._settings,
+            plan_checker=self._plan_checker,
             clock=self._clock,
         )
 
@@ -811,6 +818,7 @@ def build_registry(
     pins: PinnedVersions | None = None,
     bundle: BundleMeta | None = None,
     id_factory: Callable[[str], str] = new_id,
+    plan_checker: PlanExampleChecker | None = None,
 ) -> RegistryServices:
     repository = RegistryRepository()
     cache = RegistryCache(DatabaseSnapshotSource(engines, repository), clock)
@@ -834,6 +842,14 @@ def build_registry(
         id_factory=id_factory,
     )
     installer = Installer(
-        engines, settings, clock, audit, repository, lifecycle, on_change=changed, id_factory=id_factory
+        engines,
+        settings,
+        clock,
+        audit,
+        repository,
+        lifecycle,
+        on_change=changed,
+        id_factory=id_factory,
+        plan_checker=plan_checker,
     )
     return RegistryServices(cache, lifecycle, installer, repository)

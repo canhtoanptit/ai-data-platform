@@ -74,7 +74,12 @@ def test_a_missing_entity_is_asked_for_and_the_reply_completes_it() -> None:
 def test_an_unknown_request_is_refused_naming_only_what_the_caller_may_use() -> None:
     result = ask("alice", {"input": {"text": "Book me a flight to Rome"}}).json()
     assert result["status"] == "refused" and result["error"]["code"] == "capability.not_found"
-    assert result["error"]["message"].endswith("Here is what I can do for you: Current weather.")
+    # The sample pack's routable capabilities, in the snapshot's order (its plan intent's two reads since
+    # WP-4.3, the briefing since WP-4.4).
+    assert result["error"]["message"].endswith(
+        "Here is what I can do for you: Compare two periods; Sales revenue; Location briefing;"
+        " Current weather."
+    )
 
 
 def test_a_structured_call_to_a_capability_that_is_not_there_is_404() -> None:

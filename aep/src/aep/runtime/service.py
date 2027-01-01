@@ -18,6 +18,29 @@ Four things hold throughout:
   it answers with the request as it stands (`running`, which the route makes a `202`) and the run goes on. A
   caller who leaves cancels nothing (05 §2.2 step 9).
 - **No message text is logged or audited.** Audit details and log fields are identifiers, codes and counts.
+
+**The planned path** (`planned_multi_step`, WP-4.3): plan → `ExecutionService.start(…, source="planner")` →
+`finalize_request` → respond. The planner's goal is the classifier's stand-alone wording routing handed on
+(`Routed.standalone_text`), else the message; the grounding's user text is the message followed by the user
+messages among the turns the classifier was shown (`routing.plan_values.user_turns`), never the goal. A plan
+the planner declined or could not make valid refuses the request with nothing run. A valid plan is started
+with what the request has spent so far (the run's counters start from it) and waited for: the inline run ends
+the request itself through `finalize_request`, and `_finish` then writes nothing. `options.plan_only` stops
+after the planning loop: the request is `completed` with no output, and its result's `plan` is the last
+stored attempt, read back from `runtime.plans` (02 §5.2) — a valid plan stays `validated` and nothing runs.
+
+**The compound path** (`compound`, WP-4.5, 02 §8.7): the runnable parts become the platform's own plan
+(`compile_compound`), validated with `source = "compound"` — a plan that fails is a defect, `internal.error`,
+its issue codes logged — and started like any other with what the request has spent so far, so the parts
+share one budget with routing's classifications and lookups. Once the run has started, the first part that
+asks for a value is stored as the conversation's pending clarification (routing handed it over, the routing
+transaction only dropped the one the message was answering). The run's ending answers the request
+(`finalize_request`, `aep.response.compound.CompoundAnswer`). `options.plan_only` stores the compiled plan
+`validated` and stops: nothing runs and no clarification is kept.
+
+**Offered wording sent back** (05 §2.3): a message routing recognised as wording the platform offered
+(reason code `offered_wording`) has its user message marked `content_meta.model_worded` in the transaction
+that stores its routing, so nothing later takes a value from it.
 """
 
 import asyncio
@@ -28,15 +51,25 @@ from typing import Final
 
 import structlog
 from pydantic import JsonValue
+from sqlalchemy.ext.asyncio import AsyncConnection
 
-from aep.common.budget import budget_scope
+from aep.common.budget import budget_scope, current_budget
 from aep.common.clock import Clock
 from aep.common.errors import ErrorInfo, PlatformError
 from aep.common.hashing import canonical_json, sha256_hex
 from aep.common.ids import IdPrefix, new_id
+from aep.common.plan import PlanSource, PlanTask, PlanValidationReport
 from aep.common.ports import ConfirmationReplies, ProposalStore
-from aep.common.request_models import RequestBody, RequestOutput, RequestResult
-from aep.common.routing_types import Routed, RoutingDecision
+from aep.common.redaction import redact
+from aep.common.request_models import (
+    PlanTaskView,
+    PlanValidationView,
+    PlanView,
+    RequestBody,
+    RequestOutput,
+    RequestResult,
+)
+from aep.common.routing_types import Routed, RoutingDecision, conceals_target
 from aep.common.text import normalise_input
 from aep.common.types import (
     ExecutionBudget,
@@ -48,26 +81,32 @@ from aep.common.types import (
 )
 from aep.memory.context_window import ContextWindow, ConversationContext
 from aep.memory.conversations import ConversationRepository
-from aep.observability.audit import AuditEmitter, AuditEvent, Outcome
+from aep.observability.audit import AuditEmitter, AuditEvent
+from aep.orchestration.service import ExecutionService
+from aep.orchestration.tasks import tool_of
+from aep.orchestration.views import WorkflowViews
+from aep.planning.compiler import compile_compound
+from aep.planning.planner import PlanRejected
+from aep.planning.validator import PlanValidator
+from aep.registry.snapshot import CurrentSnapshot, RegistrySnapshot
+from aep.routing.plan_values import user_words
 from aep.runtime.context import build_request_context
+from aep.runtime.finalize import Ending, RequestFinisher
 from aep.runtime.outcomes import status_for_decision
-from aep.runtime.ports import Executor, Responder, Router
-from aep.runtime.results import to_result
+from aep.runtime.ports import Executor, Planning, Responder, Router
+from aep.runtime.results import routing_summary, to_result
 from aep.storage.engine import Engines
+from aep.storage.outbox import Outbox
 from aep.storage.repositories.requests import (
     NewRequest,
     RequestRepository,
     StoredRequest,
     StoredStatus,
 )
+from aep.storage.repositories.workflows import PlanRepository, PlanRow
 from aep.storage.session import tenant_session
 
 _log = structlog.get_logger(__name__)
-
-# The assistant message's `content_meta` keys this module writes (03 §5): what a later turn reads back.
-_MESSAGE_ROLE_ASSISTANT: Final = "assistant"
-# A completion must sort after the user message of the same request even when a test's clock is fixed.
-_MESSAGE_GAP: Final = timedelta(milliseconds=1)
 
 
 @dataclass(frozen=True)
@@ -92,6 +131,17 @@ class _Rejected(Exception):
         self.error = error
 
 
+def _joined(base: Taint, added: Taint) -> Taint:
+    """The request's taint with what a result added: untrusted if either is, the sources of both."""
+    if not added.untrusted_content and not added.contained:
+        return base
+    return Taint(
+        untrusted_content=base.untrusted_content or added.untrusted_content,
+        sources=list(dict.fromkeys([*base.sources, *added.sources])),
+        contained=list(dict.fromkeys([*base.contained, *added.contained])),
+    )
+
+
 def _redact(text: str) -> str:
     """Where secret redaction drops in (WP-6.4, 05 §2.2 step 8). The text stored and used downstream is what
     this returns; until the guard stage exists nothing is removed, and nothing is logged either way."""
@@ -100,6 +150,30 @@ def _redact(text: str) -> str:
 
 # What a structured call's routing may refuse with an HTTP answer of its own (02 §5.1).
 _STRUCTURED_REFUSALS: Final = frozenset({"capability.not_found", "request.invalid"})
+# Routing recognised the message as wording the platform offered, sent back (05 §2.3, WP-2.4).
+_OFFERED_WORDING: Final = "offered_wording"
+# The modes whose plan `options.plan_only` shows (02 §5.1), and the plan source each is stored under.
+_PLAN_SOURCES: Final[Mapping[str, PlanSource]] = {"planned_multi_step": "planner", "compound": "compound"}
+
+
+def _parts_summary(decision: RoutingDecision, *, concealed: bool) -> list[JsonValue]:
+    """A compound request's parts as an event carries them (WP-4.5): index, status, reason, intent and
+    capability — never a part's text. `concealed`: as a result shows them, without what a refusal must not
+    name (the progress stream, which the caller reads); the audit trail keeps the decision's own."""
+    summary: list[JsonValue] = []
+    for part in decision.parts:
+        target = part.decision
+        hidden = target is None or (concealed and conceals_target(target))
+        summary.append(
+            {
+                "index": part.index,
+                "status": part.status,
+                "reason": part.reason,
+                "intent": None if hidden or target is None else target.intent,
+                "capability": None if hidden or target is None else target.capability,
+            }
+        )
+    return summary
 
 
 def _routing_event(ctx: RequestContext, routed: Routed) -> AuditEvent:
@@ -126,14 +200,27 @@ def _routing_event(ctx: RequestContext, routed: Routed) -> AuditEvent:
             "origin": routed.origin,
             "tainted": routed.taint.untrusted_content,
             "decision_table_version": decision.decision_table_version,
+            **({"parts": _parts_summary(decision, concealed=False)} if decision.parts else {}),
         },
     )
 
 
-def _audit_outcome(status: StoredStatus) -> Outcome:
-    if status in ("completed", "waiting_input", "waiting_approval"):
-        return "success"
-    return "denied" if status == "refused" else "failure"
+def _routing_data(decision: RoutingDecision) -> dict[str, JsonValue]:
+    """`routing.decided` on the progress stream (02 §5.4): what the result's `routing` shows — a refusal that
+    must not say what it is about shows no intent and no capability (02 §12.4) — without the entities, whose
+    values come from the message: an event carries identifiers and codes (ADR-008)."""
+    summary = routing_summary(decision)
+    data: dict[str, JsonValue] = {
+        "execution_mode": summary.execution_mode,
+        "intent": summary.intent,
+        "capability": summary.capability,
+        "capability_version": summary.capability_version,
+        "intent_confidence": summary.intent_confidence,
+        "reason_codes": list(summary.reason_codes),
+    }
+    if decision.parts:
+        data["parts"] = _parts_summary(decision, concealed=True)
+    return data
 
 
 @dataclass(frozen=True)
@@ -169,8 +256,26 @@ class RequestService:
         background: asyncio.TaskGroup | None = None,
         sync_timeout_s: float = 25.0,
         inline_detached_max_per_subject: int = 3,
+        outbox: Outbox | None = None,
+        finisher: RequestFinisher | None = None,
+        workflow_views: WorkflowViews | None = None,
+        planning: Planning | None = None,
+        execution: ExecutionService | None = None,
+        registry: CurrentSnapshot | None = None,
+        plans: PlanRepository | None = None,
+        validator: PlanValidator | None = None,
     ) -> None:
         self._engines = engines
+        self._workflow_views = workflow_views
+        # The compound path (WP-4.5): the validator the platform's own plan goes through (`source =
+        # "compound"`); without it, or the execution service, a compound request is `capability.unavailable`.
+        self._validator = validator
+        # The planned path (WP-4.3): the planning loop, the engine that runs its plan, and what a plan's view
+        # reads (titles, redaction). Without them a planned request is `capability.unavailable`.
+        self._planning = planning
+        self._execution = execution
+        self._registry = registry
+        self._plans = plans or PlanRepository()
         self._clock = clock
         self._audit = audit
         self._router = router
@@ -184,6 +289,11 @@ class RequestService:
         self._background = background
         self._sync_timeout_s = sync_timeout_s
         self._detached_max = inline_detached_max_per_subject
+        # One outbox per process, shared with the workflow repository: its stamps order a request's events.
+        self._outbox = outbox or Outbox(engines, clock)
+        self._finisher = finisher or RequestFinisher(
+            audit, self._outbox, requests=self._requests, conversations=self._conversations
+        )
 
     # --- steps 2-8: accept ----------------------------------------------------------------------------------
 
@@ -308,20 +418,20 @@ class RequestService:
     async def _current(self, ctx: RequestContext) -> RequestResult:
         async with tenant_session(self._engines, ctx.tenant_id) as conn:
             stored = await self._requests.get(conn, ctx.tenant_id, ctx.principal.subject_id, ctx.request_id)
-        if stored is None:  # accepted a moment ago, in a transaction that committed
-            raise PlatformError("internal.error")
-        return to_result(stored)
+            if stored is None:  # accepted a moment ago, in a transaction that committed
+                raise PlatformError("internal.error")
+            return await self.result(stored, conn=conn)
 
     async def _replay(self, principal: Principal, key: str, payload_hash: str) -> RequestResult | None:
         async with tenant_session(self._engines, principal.tenant_id) as conn:
             stored = await self._requests.by_idempotency_key(
                 conn, principal.tenant_id, principal.subject_id, key
             )
-        if stored is None:
-            return None
-        if stored.input_meta.get("payload_hash") != payload_hash:
-            raise PlatformError("conflict.idempotency_mismatch")
-        return to_result(stored)
+            if stored is None:
+                return None
+            if stored.input_meta.get("payload_hash") != payload_hash:
+                raise PlatformError("conflict.idempotency_mismatch")
+            return await self.result(stored, conn=conn)
 
     async def _accept(
         self,
@@ -454,6 +564,14 @@ class RequestService:
                     },
                 ),
             )
+            await self._outbox.emit(
+                conn,
+                "request.accepted",
+                tenant_id=tenant_id,
+                request_id=ctx.request_id,
+                trace_id=ctx.trace_id,
+                data={"status": "running"},
+            )
         return ctx
 
     # --- steps 9-10: run and persist ------------------------------------------------------------------------
@@ -508,17 +626,32 @@ class RequestService:
         # itself and the clarification it asks, in one transaction (05 §2.3): a workflow resumed days later
         # rebuilds its context from this row and must find what routing found.
         ctx = ctx.model_copy(update={"origin": routed.origin, "taint": routed.taint})
+        compound = decision.execution_mode == "compound"
         async with tenant_session(self._engines, ctx.tenant_id) as conn:
             await self._requests.record_routing(
                 conn, ctx.tenant_id, ctx.request_id, decision, origin=ctx.origin, initial_taint=ctx.taint
             )
+            if ctx.conversation_id is not None and _OFFERED_WORDING in decision.reason_codes:
+                # The classifier worded this message, not the person (05 §2.3): from now on it is not among
+                # the user's own words, and no later request grounds a value in it (05 §5.1).
+                await self._conversations.mark_model_worded(conn, ctx.tenant_id, ctx.request_id)
             await self._audit.emit(conn, _routing_event(ctx, routed))
+            await self._outbox.emit(
+                conn,
+                "routing.decided",
+                tenant_id=ctx.tenant_id,
+                request_id=ctx.request_id,
+                trace_id=ctx.trace_id,
+                data=_routing_data(decision),
+            )
             if ctx.conversation_id is not None:
-                if routed.pending is not None:
+                if routed.pending is not None and not compound:
                     await self._conversations.set_pending_clarification(
                         conn, ctx.tenant_id, ctx.conversation_id, routed.pending
                     )
-                elif routed.clear_pending:
+                elif routed.clear_pending or routed.pending is not None:
+                    # A compound request's part question is kept once its run has started (02 §8.7 step 5);
+                    # the one this message arrived to is used up now, whatever happens next.
                     await self._conversations.clear_pending_clarification(
                         conn, ctx.tenant_id, ctx.conversation_id
                     )
@@ -546,91 +679,188 @@ class RequestService:
                 ctx=ctx,
                 offered=offered,
             )
-        if body.options.route_only or body.options.plan_only:
-            # Classify and route, then stop (02 §5.1). The plan `plan_only` also builds arrives with the
-            # planner (WP-4.3): until then it stops where `route_only` does.
+        planned = decision.execution_mode == "planned_multi_step"
+        if body.options.route_only or (body.options.plan_only and not (planned or compound)):
+            # Classify and route, then stop (02 §5.1). `plan_only` builds the plan of a planned or a compound
+            # request (below); a workflow's arrives with WP-5.3, and a single read has none, so for those it
+            # stops where `route_only` does.
             return _Outcome("completed", decision, None, None, ctx=ctx)
+        if planned:
+            return await self._planned(ctx, body, message, routed, window, offered)
+        if compound:
+            return await self._compound(ctx, body, message, routed, offered)
         # A structured call's own arguments; a message's are the decision's entities (05 §4.1).
         given = None if body.invoke is None or body.invoke.capability_id is None else body.invoke.arguments
-        output = await self._executor.execute(ctx, decision, message=message, arguments=given or {})
+        # The reply to a part's question continues that part (02 §8.5): a capability that takes the request's
+        # message is given the part's wording followed by the reply, never the compound message.
+        text = (
+            message
+            if routed.continued_part is None or message is None
+            else f"{routed.continued_part}\n{message}"
+        )
+        executed = await self._executor.execute(ctx, decision, message=text, arguments=given or {})
+        # What the result read taints the request's ending, as a planned request's outputs do (04 §7.2):
+        # the assistant message then carries it, and a later turn that shows it starts tainted.
+        ctx = ctx.model_copy(update={"taint": _joined(ctx.taint, executed.taint)})
+        output = executed.output
         return _Outcome("completed", decision, output, None, text=output.text, ctx=ctx)
+
+    async def _planned(
+        self,
+        ctx: RequestContext,
+        body: RequestBody,
+        message: str | None,
+        routed: Routed,
+        window: ConversationContext,
+        offered: tuple[str, ...],
+    ) -> _Outcome:
+        """The planned path (see the module). Nothing runs before a plan validated, and the planner is never
+        called again once a task has run: a failed step fails the request through `finalize_request`."""
+        decision = routed.decision
+        if self._planning is None or self._execution is None:
+            raise PlatformError(
+                "capability.unavailable", details={"reason": "planned_multi_step_not_available"}
+            )
+        if body.mode == "async" and not self._execution.durable_available:
+            # `async` needs the durable engine (02 §5.1): refused before the planner is called, so no model
+            # call is spent on a plan that could not start (05 §5.1).
+            raise PlatformError("workflow.durable_engine_unavailable")
+        text = message or ""
+        # The user's own words, which alone may ground a number (02 §9.3): never the reworded goal.
+        user_text = user_words(text, window)
+        goal = planner_goal(routed, text, window)
+        try:
+            plan, report = await self._planning.plan(ctx, decision, goal=goal, user_text=user_text)
+        except PlanRejected as rejected:
+            if body.options.plan_only:
+                # Showing the plan was what was asked: the refused plan is shown with its issues (05 §5.4).
+                return _Outcome("completed", decision, None, None, ctx=ctx, offered=offered)
+            error = rejected.to_error_info()
+            return _Outcome("refused", decision, None, error, text=error.message, ctx=ctx, offered=offered)
+        if body.options.plan_only:
+            return _Outcome("completed", decision, None, None, ctx=ctx, offered=offered)
+        handle = await self._execution.start(
+            plan,
+            report,
+            ctx,
+            source="planner",
+            requested_mode=body.mode,
+            stored=True,
+            usage=current_budget().usage(),
+        )
+        if handle.engine != "inline":
+            # A model-written plan only reads and runs inline (05 §6.5); no durable engine is built before
+            # WP-5.2, whose hand-over will leave the request open here. Never a completion nobody ran.
+            raise PlatformError("internal.error", details={"reason": "planned_run_not_inline"})
+        await handle.wait()
+        # The run's ending has finished the request (`finalize_request`) and `_finish` writes nothing. This is
+        # what is written only when that ending could not be, so the request never stays open.
+        lost = PlatformError("internal.error", details={"reason": "run_not_finished"}).to_error_info()
+        return _Outcome("failed", decision, None, lost, ctx=ctx, offered=offered)
+
+    async def _compound(
+        self,
+        ctx: RequestContext,
+        body: RequestBody,
+        message: str | None,
+        routed: Routed,
+        offered: tuple[str, ...],
+    ) -> _Outcome:
+        """The compound path (see the module). Each part was routed and authorised as the caller by routing;
+        here the runnable ones become one plan of reads, which the validator and then the engine hold to the
+        same rules as any plan, inside the request's one budget."""
+        decision = routed.decision
+        if self._validator is None or self._execution is None or self._registry is None:
+            raise PlatformError("capability.unavailable", details={"reason": "compound_not_available"})
+        if body.mode == "async" and not self._execution.durable_available:
+            # `async` needs the durable engine (02 §5.1): refused before a plan is built or stored.
+            raise PlatformError("workflow.durable_engine_unavailable")
+        snapshot = await self._registry.current()
+        plan = compile_compound(decision.parts, snapshot, ctx, goal=message or "")
+        report = await self._validator.validate(plan, ctx, source="compound")
+        if not report.valid:
+            # Routing sends only reads that passed the table: a plan of them that fails is the platform's
+            # defect, not the user's. Codes and task ids only — an issue never carries a value (02 §9.3).
+            _log.error(
+                "compound.plan_invalid",
+                request_id=ctx.request_id,
+                issues=[(issue.code, issue.task_id, issue.details.get("reason")) for issue in report.issues],
+            )
+            raise PlatformError("internal.error", details={"reason": "compound_plan_invalid"})
+        plan = self._validator.normalise(plan, report)
+        if body.options.plan_only:
+            # Showing the plan was what was asked (05 §5.4): stored `validated`; nothing runs, nothing is
+            # asked of the user later.
+            async with tenant_session(self._engines, ctx.tenant_id) as conn:
+                await self._plans.insert(
+                    conn,
+                    plan=plan,
+                    report=report,
+                    tenant_id=ctx.tenant_id,
+                    request_id=ctx.request_id,
+                    source="compound",
+                    source_ref=None,
+                    status="validated",
+                    created_at=self._clock.now(),
+                )
+            return _Outcome("completed", decision, None, None, ctx=ctx, offered=offered)
+        handle = await self._execution.start(
+            plan,
+            report,
+            ctx,
+            source="compound",
+            requested_mode=body.mode,
+            usage=current_budget().usage(),
+        )
+        if routed.pending is not None and ctx.conversation_id is not None:
+            # The first part that asks for a value, kept once the run has started (02 §8.7 step 5): the
+            # reply continues it as an ordinary request.
+            async with tenant_session(self._engines, ctx.tenant_id) as conn:
+                await self._conversations.set_pending_clarification(
+                    conn, ctx.tenant_id, ctx.conversation_id, routed.pending
+                )
+        if handle.engine != "inline":
+            # Every part only reads, so the run is inline unless `async` asked otherwise; no durable engine is
+            # built before WP-5.2. Never a completion nobody ran.
+            raise PlatformError("internal.error", details={"reason": "compound_run_not_inline"})
+        await handle.wait()
+        lost = PlatformError("internal.error", details={"reason": "run_not_finished"}).to_error_info()
+        return _Outcome("failed", decision, None, lost, ctx=ctx, offered=offered)
 
     async def _finish(
         self, ctx: RequestContext, outcome: _Outcome, usage_so_far: UsageSummary, started: datetime
     ) -> RequestResult:
+        """Step 10, the one way every request ends (`RequestFinisher`, shared with `finalize_request` and the
+        janitor). A request another ending closed first is read back as that ending left it."""
         completed_at = self._clock.now()
         latency_ms = max(0, int((completed_at - started).total_seconds() * 1000))
-        usage = usage_so_far.model_copy(update={"latency_ms": latency_ms})
-        text = outcome.text
-        if text is None and outcome.error is not None:
-            text = outcome.error.message
-        retention = timedelta(days=ctx.tenant_settings.retention.conversation_days)
+        decision = outcome.decision
+        ending = Ending(
+            tenant_id=ctx.tenant_id,
+            request_id=ctx.request_id,
+            subject_id=ctx.principal.subject_id,
+            conversation_id=ctx.conversation_id,
+            actor_chain=ctx.actor_chain,
+            trace_id=ctx.trace_id,
+            received_at=ctx.received_at,
+            retention_days=ctx.tenant_settings.retention.conversation_days,
+            status=outcome.status,
+            output=outcome.output,
+            error=outcome.error,
+            usage=usage_so_far.model_copy(update={"latency_ms": latency_ms}),
+            completed_at=completed_at,
+            text=outcome.text,
+            taint=ctx.taint,
+            offered=outcome.offered,
+            execution_mode=None if decision is None else decision.execution_mode,
+            reason_codes=() if decision is None else tuple(decision.reason_codes),
+        )
         async with tenant_session(self._engines, ctx.tenant_id) as conn:
-            await self._requests.finish(
-                conn,
-                ctx.tenant_id,
-                ctx.request_id,
-                status=outcome.status,
-                result=outcome.output,
-                error=outcome.error,
-                usage=usage,
-                completed_at=completed_at,
-            )
-            if ctx.conversation_id is not None and text is not None:
-                meta: dict[str, JsonValue] = {"status": outcome.status}
-                if outcome.output is not None:
-                    if outcome.output.interpretation is not None:
-                        meta["interpretation"] = outcome.output.interpretation
-                    if outcome.output.citations:
-                        meta["citations"] = [c.model_dump(mode="json") for c in outcome.output.citations]
-                if ctx.taint.untrusted_content:
-                    meta["taint"] = ctx.taint.model_dump(mode="json")
-                if outcome.offered:
-                    # The sentences this answer put in the user's mouth: what a later message equal to one of
-                    # them is recognised by (05 §2.3).
-                    meta["offered"] = list(outcome.offered)
-                at = max(completed_at, ctx.received_at + _MESSAGE_GAP)
-                await self._conversations.append_message(
-                    conn,
-                    message_id=new_id(IdPrefix.MESSAGE),
-                    conversation_id=ctx.conversation_id,
-                    tenant_id=ctx.tenant_id,
-                    request_id=ctx.request_id,
-                    role=_MESSAGE_ROLE_ASSISTANT,
-                    content=text,
-                    content_meta=meta,
-                    created_at=at,
-                )
-                await self._conversations.touch(
-                    conn, ctx.tenant_id, ctx.conversation_id, updated_at=at, expires_at=at + retention
-                )
-            details: dict[str, JsonValue] = {
-                "status": outcome.status,
-                "error_code": None if outcome.error is None else outcome.error.code,
-                "execution_mode": None if outcome.decision is None else outcome.decision.execution_mode,
-                "reason_codes": [] if outcome.decision is None else list(outcome.decision.reason_codes),
-                "model_calls": usage.model_calls,
-                "tool_calls": usage.tool_calls,
-                "latency_ms": latency_ms,
-            }
-            await self._audit.emit(
-                conn,
-                AuditEvent(
-                    tenant_id=ctx.tenant_id,
-                    event_type="request.completed",
-                    outcome=_audit_outcome(outcome.status),
-                    actor=ctx.actor_chain,
-                    subject_id=ctx.principal.subject_id,
-                    target={"type": "request", "id": ctx.request_id},
-                    request_id=ctx.request_id,
-                    trace_id=ctx.trace_id,
-                    details=details,
-                ),
-            )
+            await self._finisher.finish(conn, ending)
             stored = await self._requests.get(conn, ctx.tenant_id, ctx.principal.subject_id, ctx.request_id)
-        if stored is None:  # written a statement ago, in this transaction
-            raise PlatformError("internal.error")
-        return to_result(stored)
+            if stored is None:  # written a statement ago, in this transaction
+                raise PlatformError("internal.error")
+            return await self.result(stored, conn=conn)
 
     # --- reading ------------------------------------------------------------------------------------------
 
@@ -645,9 +875,40 @@ class RequestService:
             stored: StoredRequest | None = await self._requests.get(
                 conn, principal.tenant_id, principal.subject_id, request_id
             )
-        if stored is None:
-            raise PlatformError("resource.not_found")
-        return to_result(stored)
+            if stored is None:
+                raise PlatformError("resource.not_found")
+            return await self.result(stored, conn=conn)
+
+    async def result(self, stored: StoredRequest, *, conn: AsyncConnection | None = None) -> RequestResult:
+        """The request as the API answers it (02 §5.2), with its run — `workflow` — when it has one: on the
+        answer to `POST /v1/requests` and on `GET /v1/requests/{id}` alike. The caller has decided the reader
+        may see the request; its run is the request's, so the same decision covers it."""
+        workflow = None
+        if stored.workflow_id is not None and self._workflow_views is not None:
+            workflow = await self._workflow_views.of(stored.workflow_id, stored.tenant_id, conn=conn)
+        result = to_result(stored, workflow=workflow)
+        if _shows_plan(stored):
+            result = result.model_copy(update={"plan": await self._plan_view(stored, conn=conn)})
+        return result
+
+    async def _plan_view(self, stored: StoredRequest, *, conn: AsyncConnection | None) -> PlanView | None:
+        """`RequestResult.plan` of a `plan_only` planned request (02 §5.2): its last stored attempt, each task
+        with its capability's title and its literal input redacted as `task_runs` would show it."""
+        mode = stored.routing.execution_mode if stored.routing is not None else ""
+        source = _PLAN_SOURCES.get(mode, "planner")
+        if conn is None:
+            async with tenant_session(self._engines, stored.tenant_id) as own:
+                row = await self._plans.latest_for_request(
+                    own, stored.tenant_id, stored.request_id, source=source
+                )
+        else:
+            row = await self._plans.latest_for_request(
+                conn, stored.tenant_id, stored.request_id, source=source
+            )
+        if row is None:
+            return None
+        snapshot = None if self._registry is None else await self._registry.current()
+        return plan_view(row, snapshot)
 
 
 async def find_request(
@@ -661,6 +922,102 @@ async def find_request(
         if own is not None:
             return own
         return await repository.get_in_tenant(conn, principal.tenant_id, request_id)
+
+
+def planner_goal(routed: Routed, message: str, window: ConversationContext) -> str:
+    """The planner's goal (05 §5.1 item 7). After a clarification ("Which quarters should I compare?" —
+    "Q2 and Q3"): the user message of the request that asked, a line break, then the reply — both the user's
+    own words, and the reply alone says with what but not what to do; the reply alone when that message is no
+    longer in the window. When the question was asked for a part of a compound request, the part's wording
+    and the reply — never the whole message, which held other requests (`Routed.continued_part`). Otherwise
+    the classifier's stand-alone wording, else the message. Not stored."""
+    if routed.continued_part is not None:
+        return f"{routed.continued_part}\n{message}"
+    if routed.answered_request_id is not None:
+        asked = next(
+            (
+                m.content
+                for m in window.messages
+                if m.role == "user" and m.request_id == routed.answered_request_id
+            ),
+            None,
+        )
+        return f"{asked}\n{message}" if asked else message
+    return routed.standalone_text or message
+
+
+def _shows_plan(stored: StoredRequest) -> bool:
+    """A completed `plan_only` request that routed to the planner, or to the parts of a compound request,
+    shows its plan (02 §5.1, §5.2)."""
+    options = stored.input_meta.get("options")
+    return (
+        stored.status == "completed"
+        and isinstance(options, dict)
+        and options.get("plan_only") is True
+        and stored.routing is not None
+        and stored.routing.execution_mode in _PLAN_SOURCES
+    )
+
+
+def _task_view(task: PlanTask, snapshot: RegistrySnapshot | None, *, accepted: bool) -> PlanTaskView:
+    """One task of a stored plan. A task whose capability the validator did not accept (check 3, or the
+    version check 4 reads) is shown by the id as it was written, with no title looked up and no input: a
+    refused plan never says what exists outside the list the planner was given (02 §5.2)."""
+    bindings = {name: b.model_dump(mode="json") for name, b in task.input_bindings.items()}
+    if not accepted:
+        return PlanTaskView(
+            task_id=task.task_id,
+            capability_id=task.capability_id,
+            title=task.capability_id,
+            depends_on=list(task.depends_on),
+            input={},
+            input_bindings=bindings,
+        )
+    view = None
+    if snapshot is not None:
+        try:
+            view = snapshot.capability(task.capability_id, task.capability_version)
+        except PlatformError:
+            view = None  # a version stopped since: the task is shown by its capability id
+    fields = [] if view is None else list(view.redact_input_fields)
+    tool = None if view is None or snapshot is None else tool_of(snapshot, view)
+    fields += [] if tool is None else [f for f in tool.redact_input_fields if f not in fields]
+    shown = redact(dict(task.input), field_paths=fields).value
+    return PlanTaskView(
+        task_id=task.task_id,
+        capability_id=task.capability_id,
+        title=view.title if view is not None else task.capability_id,
+        depends_on=list(task.depends_on),
+        input=shown if isinstance(shown, dict) else {},
+        input_bindings=bindings,
+    )
+
+
+def plan_view(row: PlanRow, snapshot: RegistrySnapshot | None) -> PlanView:
+    """A stored plan as `RequestResult.plan` shows it. A task of a refused attempt that does not read as a
+    plan task is left out; the issues say what was wrong with it. Titles and redaction fields are looked up
+    only for the tasks the validator resolved a capability version for (`resolved_versions`: checks 3 and 4
+    accepted them); any other task is shown by its id as written."""
+    report = PlanValidationReport.model_validate(row.validation)
+    written = row.plan.get("tasks")
+    tasks: list[PlanTaskView] = []
+    for item in written if isinstance(written, list) else []:
+        try:
+            task = PlanTask.model_validate(item)
+        except ValueError:
+            continue
+        tasks.append(_task_view(task, snapshot, accepted=task.task_id in report.resolved_versions))
+    return PlanView(
+        plan_id=row.plan_id,
+        source=row.source,
+        tasks=tasks,
+        validation=PlanValidationView(
+            valid=report.valid,
+            issues=list(report.issues),
+            approvals_required=list(report.approvals_required),
+            estimated=dict(report.estimated),
+        ),
+    )
 
 
 def _invocation_summary(invoke: Mapping[str, JsonValue]) -> dict[str, JsonValue]:

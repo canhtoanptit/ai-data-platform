@@ -14,6 +14,7 @@ from aep.common.errors import PlatformError
 from aep.common.routing_types import EntityOption
 from aep.common.tools import ToolCall
 from aep.common.types import (
+    ActingAgent,
     Actor,
     ContractModel,
     JsonValue,
@@ -32,8 +33,10 @@ _log = structlog.get_logger(__name__)
 class PlanExampleChecker(Protocol):
     """Checks a pack's plan example with the planner's own validator (02 §9.3).
 
-    The registry never imports `aep.planning`: the composition root injects an implementation (WP-4.1).
-    Each returned issue is a one-line message; an empty list means the example passes.
+    The registry never imports `aep.planning`: the composition root injects an implementation
+    (`aep.planning.validator.ExampleChecker`, WP-4.1). Each returned issue is a one-line message; an empty
+    list means the example passes. `existing` is what the registry holds (`RuleEnv.existing`, the validator's
+    `Existing`): a capability of a pack the bundle declares it depends on is resolved from it (08 §12 C10).
     """
 
     def check(
@@ -43,6 +46,8 @@ class PlanExampleChecker(Protocol):
         entities: Mapping[str, Any],
         request: str,
         bundle: Any,
+        *,
+        existing: Mapping[tuple[str, str], Any] | None = None,
     ) -> list[str]: ...
 
 
@@ -336,3 +341,12 @@ class CapabilityCaller(Protocol):
         approval_id: str | None = None,
         defaults_at: datetime | None = None,
     ) -> CapabilityResult: ...
+
+    async def may_invoke(
+        self, capability_ids: Sequence[str], ctx: RequestContext, *, acting_agent: ActingAgent
+    ) -> frozenset[str]:
+        """Which of `capability_ids` policy would let the subject invoke with `acting_agent` acting (WP-4.4):
+        the functions an agent is offered (05 §8). A *check* of `capability.invoke` for each (02 §12.5) —
+        the same input and rules as the decision every call still gets at its preflight, nothing stored. It
+        filters a list and authorises nothing."""
+        ...

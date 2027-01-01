@@ -103,19 +103,19 @@ async def test_pinned_deprecated_version_still_resolves(stack: Stack, tmp_path: 
     container = stack.container
     second = tmp_path / "testing_pack"
     shutil.copytree(FIXTURES / "testing_pack", second, ignore=shutil.ignore_patterns("__pycache__"))
-    bump_versions(second, "1.3.0")
+    bump_versions(second, "1.5.0")  # above the fixture's own 1.4.0
     for source in second.rglob("*.py"):  # `@tool(version=...)` must say what the manifest says (rule C1)
-        source.write_text(source.read_text().replace('version="1.0.0"', 'version="1.3.0"'))
+        source.write_text(source.read_text().replace('version="1.0.0"', 'version="1.5.0"'))
     await container.registry.installer.autoload(tmp_path, ["testing_pack"])
     await container.registry.cache.refresh()
     snapshot = await container.registry.cache.current()
     assert snapshot.capability("testing.echo.run") is not None
-    assert snapshot.capability("testing.echo.run").version == "1.3.0"  # type: ignore[union-attr]
+    assert snapshot.capability("testing.echo.run").version == "1.5.0"  # type: ignore[union-attr]
     assert snapshot.capability("testing.echo.run", "1.0.0").status == "deprecated"  # type: ignore[union-attr]
     pinned = await preflight(stack, call("testing.echo.run", {"text": "hi"}, capability_version="1.0.0"))
     assert isinstance(pinned, PreflightPassed) and pinned.capability_version == "1.0.0"
     newest = await preflight(stack, call("testing.echo.run", {"text": "hi"}))
-    assert isinstance(newest, PreflightPassed) and newest.capability_version == "1.3.0"
+    assert isinstance(newest, PreflightPassed) and newest.capability_version == "1.5.0"
 
 
 class AllMet:
@@ -317,15 +317,15 @@ async def test_the_result_carries_the_outputs_ref_and_usage(stack: Stack) -> Non
 
 
 async def test_unimplemented_execution_types_are_unavailable(stack: Stack) -> None:
-    """`retrieval`, `agent` and `workflow` capabilities (the routing pack has one of each) are not dispatched
-    here yet: `capability.unavailable`, and nothing ran."""
+    """`retrieval` and `workflow` capabilities (the routing pack has one of each) are not dispatched here
+    (yet, or ever): `capability.unavailable`, and nothing ran. An `agent` one is, since WP-4.4
+    (`test_agent_capability.py`)."""
     container = stack.container
     await container.registry.installer.autoload(FIXTURES, ["routing_pack"])
     await make_enable_pack(container.registry)("acme", "routing_pack")
     await container.registry.cache.refresh()
     for capability, arguments in (
         ("rt.kb.search", {"question": "what is our policy?"}),
-        ("rt.briefing.create", {"question": "brief me"}),
         ("rt.order.create", {"sku": "SKU-1042"}),
     ):
         view: CapabilityView | None = (await container.registry.cache.current()).capability(capability)

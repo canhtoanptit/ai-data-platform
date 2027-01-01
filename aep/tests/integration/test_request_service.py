@@ -18,7 +18,7 @@ from aep.common.routing_types import Routed, RoutingDecision
 from aep.common.types import ExecutionBudget, JsonValue, RequestContext, Taint
 from aep.memory.context_window import ContextWindow, ConversationContext
 from aep.runtime.container import Container
-from aep.runtime.ports import NullRouter, TemplateResponder
+from aep.runtime.ports import ExecutorResult, NullRouter, TemplateResponder
 from aep.runtime.service import RequestService
 from tests.integration.test_requests_api import count, rows
 from tests.support.context import make_ctx
@@ -76,12 +76,12 @@ class ScriptedExecutor:
         *,
         message: str | None,
         arguments: Mapping[str, JsonValue] | None = None,
-    ) -> RequestOutput:
+    ) -> ExecutorResult:
         self.calls += 1
         current_budget().record_tool_call()
         if isinstance(self.output, Exception):
             raise self.output
-        return self.output
+        return ExecutorResult(self.output)
 
 
 def service_with(

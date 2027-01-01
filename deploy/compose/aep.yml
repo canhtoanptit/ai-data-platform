@@ -1,14 +1,19 @@
-# The agentic enterprise platform's local subsystems (07 §2.3). Merged into the root file, never run alone:
+# The agentic enterprise platform's whole local stack (07 §2.2, ADR-027): a compose project of its own, `aep`, with
+# its own Postgres. It is started alone, never merged over the repository's root docker-compose.yml, which
+# belongs to another application (the demonstration data application):
 #
-#   docker compose -f docker-compose.yml -f deploy/compose/aep.yml --profile aep up -d --wait
+#   docker compose --project-directory . -f deploy/compose/aep.yml up -d --wait
 #
-# `make aep-up` does exactly that and then applies deploy/keycloak/bootstrap.py. Every service is behind the
-# `aep` profile, so `make stack-up` (the root file alone) still starts only postgres, api and web. Relative
-# paths resolve from the repository root, because the root file comes first.
+# `make aep-up` does exactly that and then applies deploy/keycloak/bootstrap.py. `--project-directory .` makes
+# every relative path below resolve from the repository root and reads its `.env`; without it Compose resolves
+# them from this directory and cannot find them. The two stacks may run at the same time: no host port, container
+# name or volume is shared.
 #
 # Not here yet, each added by the work package that needs it: `temporal` and `aep-worker` (WP-5.2, profile
 # `durable`), `cube` (WP-9.1), `console-valkey` and `aep-console` (WP-11.3). Third-party images are pinned by
 # tag and digest (01 §5.2); a digest is replaced only after pulling the new tag.
+
+name: aep
 
 # One environment for every process that runs the platform, so aep-api and aep-worker (WP-5.2) cannot drift.
 x-aep-env: &aep-env
@@ -30,21 +35,40 @@ x-aep-env: &aep-env
   AEP_TXN_SIGNING_KEY_FILE: /run/aep/txn_signing_key.pem
   OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-lgtm:4318
   OTEL_SERVICE_NAME: aep-api
+  # Compose does not forward .env into a container, so the host settings are named here (07 §2.6). The first
+  # says a host may be called; the second, that a host may be sent the platform's transaction token.
+  AEP_INTERNAL_HOSTS: ${AEP_INTERNAL_HOSTS:-localhost}
+  AEP_FIRST_PARTY_HOSTS: ${AEP_FIRST_PARTY_HOSTS:-api,cube}
 
 services:
+  postgres:
+    image: pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+    environment:
+      POSTGRES_USER: ${AEP_PG_SUPERUSER:-aep_admin}
+      POSTGRES_PASSWORD: ${AEP_PG_PASSWORD:-aep_admin}
+    ports:
+      - "127.0.0.1:${AEP_PG_PORT:-5440}:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d postgres"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+      start_period: 10s
+    restart: unless-stopped
+
   # One-shot: databases, roles, extensions. A job rather than an image init script because an existing
   # `pgdata` volume never re-runs init scripts.
   db-init:
     image: pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
-    profiles: ["aep"]
     depends_on:
       postgres: { condition: service_healthy }
     environment:
       PGHOST: postgres
-      PGUSER: ${POSTGRES_USER:-platform}
-      PGPASSWORD: ${POSTGRES_PASSWORD:-platform}
-      PGDATABASE: ${POSTGRES_DB:-platform}
-      MARTS_SCHEMA: ${MARTS_SCHEMA:-analytics_marts}
+      PGUSER: ${AEP_PG_SUPERUSER:-aep_admin}
+      PGPASSWORD: ${AEP_PG_PASSWORD:-aep_admin}
+      PGDATABASE: postgres
     volumes:
       - ./deploy/postgres/init-aep.sh:/init-aep.sh:ro
     entrypoint: ["bash", "/init-aep.sh"]
@@ -52,12 +76,13 @@ services:
 
   keycloak:
     image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
-    profiles: ["aep"]
     # Imports deploy/keycloak/aep-realm.json only when the realm does not exist yet: after editing the file,
     # `make aep-reset-identity`.
     command: ["start-dev", "--import-realm"]
     environment:
       KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      # A development value. Keycloak is on `aep-usecases`, so its administration console is reachable by every
+      # container there: staging and production take a generated secret (07 §2.6).
       KC_BOOTSTRAP_ADMIN_PASSWORD: admin
       KC_DB: postgres
       KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
@@ -72,6 +97,7 @@ services:
       - ./deploy/keycloak:/opt/keycloak/data/import:ro
     ports:
       - "${KEYCLOAK_PORT:-8180}:8080"
+    networks: [default, usecases]
     depends_on:
       db-init: { condition: service_completed_successfully }
     healthcheck:
@@ -85,7 +111,6 @@ services:
 
   opa:
     image: openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d
-    profiles: ["aep"]
     # `--authorization=basic`: every call to the engine's interface is decided by the bundle's `system.authz`
     # (aep/policies/platform/system_authz.rego, 04 §4.5) — a decision, the bundle's description, health and
     # metrics; every write, list, other read and ad-hoc query is 401.
@@ -100,7 +125,6 @@ services:
 
   valkey:
     image: valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
-    profiles: ["aep"]
     # Rate limits and caches only: nothing here survives a restart, by design.
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     ports:
@@ -114,10 +138,11 @@ services:
   # Scripted model responses behind LiteLLM, so the local stack needs no provider key (05 §12).
   mock-llm:
     build: ./aep
-    profiles: ["aep"]
-    command: ["python", "-m", "aep.devtools.mock_llm", "--port", "8090", "--fixtures", "/srv/domain_packs"]
+    command: ["python", "-m", "aep.devtools.mock_llm", "--port", "8090", "--fixtures", "/srv/domain_packs", "--fixtures", "/srv/extra_fixtures"]
     volumes:
       - ./domain_packs:/srv/domain_packs:ro
+      # A use case's own scripted responses (its pack lives outside domain_packs/); empty by default.
+      - ${AEP_EXTRA_FIXTURES_DIR:-./deploy/compose/no-fixtures}:/srv/extra_fixtures:ro
     ports:
       - "${MOCK_LLM_PORT:-8090}:8090"
     healthcheck:
@@ -128,7 +153,6 @@ services:
 
   litellm:
     image: ghcr.io/berriai/litellm:v1.112.2@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f
-    profiles: ["aep"]
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
       LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:-sk-aep-dev-master}     # must start with sk-
@@ -155,7 +179,6 @@ services:
 
   otel-lgtm:
     image: grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1
-    profiles: ["aep"]
     # No health check here: the image declares its own (/otel-lgtm/docker/healthcheck.sh).
     ports:
       - "3001:3000"
@@ -167,11 +190,12 @@ services:
   # One-shot: migrates `aep` as aep_migrator, then writes the development seed (07 §2.3). aep-api waits for it.
   aep-migrate:
     build: ./aep
-    profiles: ["aep"]
     command: ["sh", "-c", "alembic upgrade head && aep dev seed"]
     environment:
       AEP_ENV: dev   # no default (02 §19); the seed runs only in dev and test
       AEP_DB_MIGRATIONS_URL: postgresql+psycopg://aep_migrator:aep_migrator@postgres:5432/aep
+      AEP_INTERNAL_HOSTS: ${AEP_INTERNAL_HOSTS:-localhost}
+      AEP_FIRST_PARTY_HOSTS: ${AEP_FIRST_PARTY_HOSTS:-api,cube}
       # `aep dev seed` runs in this service after the migration (dev and test only) and needs what the
       # API needs to install and enable the autoloaded packs: the control and ops connections, the
       # pack directory and the list — the same values as on aep-api, with service names, not localhost. The
@@ -193,7 +217,6 @@ services:
 
   aep-api:
     build: ./aep
-    profiles: ["aep"]
     command: ["uvicorn", "aep.api.main:app", "--host", "0.0.0.0", "--port", "8100", "--no-access-log"]
     environment: *aep-env
     volumes:
@@ -202,6 +225,7 @@ services:
       - ./.dev/txn_signing_key.pem:/run/aep/txn_signing_key.pem:ro
     ports:
       - "${AEP_PORT:-8100}:8100"
+    networks: [default, usecases]
     depends_on:
       aep-migrate: { condition: service_completed_successfully }
       keycloak: { condition: service_healthy }
@@ -216,4 +240,10 @@ services:
       start_period: 10s
 
 volumes:
-  lgtm_data:
+  pgdata: {}
+  lgtm_data: {}
+
+# Created by the platform; a use case's services join it to reach aep-api (its key set) and keycloak (07 §2.6).
+networks:
+  usecases:
+    name: aep-usecases

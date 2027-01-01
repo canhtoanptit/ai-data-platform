@@ -19,7 +19,7 @@ from aep.intent.thresholds import DEFAULT_T_LOW, HISTORY_TURNS
 from aep.memory.context_window import ConversationContext
 from aep.observability import counters
 from aep.registry.snapshot import RegistryCache, RegistrySnapshot
-from aep.registry.views import CapabilityView, EntityTypeView
+from aep.registry.views import CapabilityView, EntityTypeView, IntentView
 
 _log = structlog.get_logger(__name__)
 
@@ -41,17 +41,7 @@ class ClassifierUnderstanding:
         self._t_low = t_low
 
     async def understand(self, ctx: RequestContext, text: str, window: ConversationContext) -> IntentResult:
-        snapshot: RegistrySnapshot = await self._registry.current()
-        # The index and the compiled patterns are keyed by revision, so the revision named must be the one the
-        # content below came from, not the one the request started under.
-        served = ctx.model_copy(update={"registry_revision": snapshot.revision})
-        intents = snapshot.intents_for(ctx.tenant_id)
-        entity_types: Mapping[str, EntityTypeView] = {
-            t.entity_type_id: t for t in snapshot.entity_types_for(ctx.tenant_id)
-        }
-        capabilities: Mapping[str, CapabilityView] = {
-            c.capability_id: c for c in snapshot.capabilities_for(ctx.tenant_id)
-        }
+        served, intents, entity_types, capabilities = await self._served(ctx)
         result = await self._classifier.classify(
             text,
             served,
@@ -62,6 +52,37 @@ class ClassifierUnderstanding:
         )
         self._record(ctx, result)
         return result
+
+    async def understand_part(self, ctx: RequestContext, text: str) -> IntentResult:
+        """One part of a compound request (02 §8.1, §8.7), classified as a message of its own by the same
+        cascade: `allow_parts=False` — no compound hint, parts the model returns dropped — and no conversation
+        at all, not even an empty one (a part stands alone). Counted and logged as any classification."""
+        served, intents, entity_types, capabilities = await self._served(ctx)
+        result = await self._classifier.classify(
+            text,
+            served,
+            intents,
+            entity_types=entity_types,
+            capabilities=capabilities,
+            allow_parts=False,
+        )
+        self._record(ctx, result)
+        return result
+
+    async def _served(
+        self, ctx: RequestContext
+    ) -> tuple[RequestContext, list[IntentView], Mapping[str, EntityTypeView], Mapping[str, CapabilityView]]:
+        snapshot: RegistrySnapshot = await self._registry.current()
+        # The index and the compiled patterns are keyed by revision, so the revision named must be the one the
+        # content below came from, not the one the request started under.
+        served = ctx.model_copy(update={"registry_revision": snapshot.revision})
+        entity_types: Mapping[str, EntityTypeView] = {
+            t.entity_type_id: t for t in snapshot.entity_types_for(ctx.tenant_id)
+        }
+        capabilities: Mapping[str, CapabilityView] = {
+            c.capability_id: c for c in snapshot.capabilities_for(ctx.tenant_id)
+        }
+        return served, snapshot.intents_for(ctx.tenant_id), entity_types, capabilities
 
     def _record(self, ctx: RequestContext, result: IntentResult) -> None:
         top = result.candidates[0] if result.candidates else None

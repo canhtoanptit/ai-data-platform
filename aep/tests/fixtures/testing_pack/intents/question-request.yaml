@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: testing.question_request
+  version: 1.0.0
+  owner: platform-tests
+  title: Ask the question tool
+  description: The user asks the question tool, which answers with the question it was given.
+spec:
+  strategy: single
+  capabilities:
+  - testing.question.run
+  examples:
+  - question about apples
+  - question on the weather
+  - question for the team
+  - question about the budget
+  - question regarding holidays
+  - question about parking
+  - question on travel rules
+  - question about the office
+  negativeExamples: []
+  patterns:
+  - ^question\b
+  excludePatterns: []
+  entities: []

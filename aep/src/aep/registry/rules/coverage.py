@@ -12,6 +12,7 @@ from aep.common.stats import wilson
 from aep.common.text import fold
 from aep.registry.issues import Issue, warning
 from aep.registry.loader import PackBundle
+from aep.registry.manifests import CapabilitySpec
 from aep.registry.rules.context import Entry, Rule, RuleEnv
 from aep.registry.rules.contracts import KNOWLEDGE_JUDGE
 from aep.registry.rules.contracts import STEP_REF as _STEP_REF
@@ -445,18 +446,21 @@ def rule_K12(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
-def _untrusted_reader(env: RuleEnv, cap: Entry[Any]) -> bool:
+def _untrusted_reader(env: RuleEnv, spec: CapabilitySpec) -> bool:
+    """A capability that can return untrusted content: a retrieval over a source that is not trusted or not
+    loaded from the pack's own files, a tool with `outputTrust: untrusted`, any MCP tool — its sources and
+    tool this pack's or a dependency's as registered."""
     ix = env.ix
-    if cap.spec.execution_type == "retrieval":
-        for sid in cap.spec.implementation.knowledge_sources or []:
-            src = ix.sources.get(sid)
-            if src is None or not (src.spec.trusted and src.spec.loader.type == "local_files"):
+    if spec.execution_type == "retrieval":
+        for sid in spec.implementation.knowledge_sources or []:
+            src = ix.source_spec(sid)
+            if src is None or not (src.trusted and src.loader.type == "local_files"):
                 return True
         return False
-    tool = ix.tool_of(cap)
-    return tool is not None and (
-        tool.spec.output_trust == "untrusted" or tool.spec.implementation.type == "mcp"
-    )
+    if spec.execution_type != "tool":
+        return False
+    tool = ix.tool_spec(spec.implementation.tool_ref)
+    return tool is not None and (tool.output_trust == "untrusted" or tool.implementation.type == "mcp")
 
 
 def rule_K13(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
@@ -464,9 +468,9 @@ def rule_K13(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     ix, out = env.ix, []
     for agent in ix.agents.values():
         ids = [*agent.spec.allowed_capabilities, *(c.capability for c in agent.spec.context)]
-        caps = [ix.caps[c] for c in dict.fromkeys(ids) if c in ix.caps]
-        if any(_untrusted_reader(env, c) for c in caps) and any(
-            c.spec.risk.external_communication for c in caps
+        specs = [found[0] for c in dict.fromkeys(ids) if (found := ix.callee(c)) is not None]
+        if any(_untrusted_reader(env, s) for s in specs) and any(
+            s.risk.external_communication for s in specs
         ):
             out.append(
                 warning(
@@ -645,4 +649,38 @@ def rule_K17(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
-RULES: list[Rule] = [(f"K{i}", globals()[f"rule_K{i}"]) for i in range(1, 18)]
+def rule_K18(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """`response.numericGrounding: true` with nothing to check: the capability is not an agent's, or it
+    answers by `passthrough` and its output has no top-level string `answer` (08 §4.2) — the setting is then
+    silently without effect."""
+    ix, out = env.ix, list[Issue]()
+    for cap in ix.caps.values():
+        response = cap.spec.response
+        if not response.numeric_grounding:
+            continue
+        if cap.spec.execution_type != "agent":
+            reason = f"it checks an agent's answer, and {cap.id} is a {cap.spec.execution_type}"
+        elif response.mode == "passthrough" and not _has_answer(ix.cap_schemas(cap)[1]):
+            reason = (
+                "a passthrough answer is checked in its top-level string `answer`, which the output lacks"
+            )
+        else:
+            continue
+        out.append(
+            warning(
+                "K18",
+                cap.file,
+                "/spec/response/numericGrounding",
+                f"numericGrounding has no effect: {reason}",
+            )
+        )
+    return out
+
+
+def _has_answer(schema: Any) -> bool:
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    answer = properties.get("answer") if isinstance(properties, dict) else None
+    return isinstance(answer, dict) and answer.get("type") == "string"
+
+
+RULES: list[Rule] = [(f"K{i}", globals()[f"rule_K{i}"]) for i in range(1, 19)]

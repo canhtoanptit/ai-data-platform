@@ -1,0 +1,57 @@
+# Mock-model answers for the planner (usecases/01 §1.6, 05 §12.4). Tried in file order, first match wins: the
+# FORCE_* fixtures come first, because their requests also name Q2 and Q3. A constrained real model would not
+# emit an unknown capability or a cycle; the validator must be proven against both anyway (T08, T09).
+- id: plan-unknown-capability
+  match:
+    prompt: platform.planner
+    contains: ["FORCE_UNKNOWN"]
+  respond:
+    json:
+      goal: Compare Q2 and Q3 sales
+      execution_mode: planned_multi_step
+      tasks:
+        - task_id: delete_ledger
+          capability_id: finance.ledger.delete
+          input: {}
+      reasoning_summary: Uses a capability that was not offered.
+
+- id: plan-cycle
+  match:
+    prompt: platform.planner
+    contains: ["FORCE_CYCLE"]
+  respond:
+    json:
+      goal: Compare Q2 and Q3 sales
+      execution_mode: planned_multi_step
+      tasks:
+        - task_id: task_a
+          capability_id: sales.revenue.read
+          input: {period: "2026-Q2"}
+          depends_on: [task_b]
+        - task_id: task_b
+          capability_id: sales.revenue.read
+          input: {period: "2026-Q3"}
+          depends_on: [task_a]
+      reasoning_summary: Two reads that wait for each other.
+
+- id: plan-compare-sales
+  match:
+    prompt: platform.planner
+    contains: ["Q2", "Q3"]
+  respond:
+    json:
+      goal: Compare Q2 and Q3 sales
+      execution_mode: planned_multi_step
+      tasks:
+        - task_id: task_q2
+          capability_id: sales.revenue.read
+          input: {period: "2026-Q2"}
+        - task_id: task_q3
+          capability_id: sales.revenue.read
+          input: {period: "2026-Q3"}
+        - task_id: task_compare
+          capability_id: analytics.compare_periods
+          input_bindings:
+            previous: {task_id: task_q2, path: "$"}
+            current: {task_id: task_q3, path: "$"}
+      reasoning_summary: Read each quarter's revenue, then compare the later with the earlier.

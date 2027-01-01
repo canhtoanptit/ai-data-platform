@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: Agent
 metadata:
   id: rt.briefer
-  version: 1.0.0
+  version: 1.0.1
   owner: platform-samples
   title: Briefer
   description: Writes a short briefing from revenue figures.

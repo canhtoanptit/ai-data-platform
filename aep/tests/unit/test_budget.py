@@ -4,10 +4,11 @@ import asyncio
 from decimal import Decimal
 
 import pytest
+from pydantic import ValidationError
 
 from aep.common.budget import BudgetTracker, budget_scope, current_budget
 from aep.common.errors import PlatformError
-from aep.common.types import ExecutionBudget, UsageSummary
+from aep.common.types import ExecutionBudget, TenantSettings, UsageSummary
 
 pytestmark = pytest.mark.unit
 
@@ -97,3 +98,23 @@ async def test_concurrent_requests_do_not_share_a_tracker() -> None:
             return current_budget().model_calls
 
     assert await asyncio.gather(request(3), request(5), request(1)) == [3, 5, 1]
+
+
+@pytest.mark.parametrize("field", ["max_tasks", "max_parallel_tasks", "max_runtime_seconds"])
+def test_a_budget_that_could_release_nothing_is_refused(field: str) -> None:
+    """02 §3.5: these three are at least 1 — a run that may release nothing would only wait for its deadline.
+    A tenant's per-request budget is one, so such a setting is refused with the settings' own error."""
+    with pytest.raises(ValidationError):
+        ExecutionBudget.model_validate({field: 0})
+    with pytest.raises(ValidationError):
+        TenantSettings.model_validate({"budget": {"per_request": {field: 0}}})
+    assert getattr(ExecutionBudget.model_validate({field: 1}), field) == 1
+
+
+@pytest.mark.parametrize(
+    "field", ["max_agent_hops", "max_model_calls", "max_tool_calls", "max_tokens", "max_cost_usd"]
+)
+def test_a_count_may_be_zero_never_below(field: str) -> None:
+    assert getattr(ExecutionBudget.model_validate({field: 0}), field) == 0  # nothing of that kind allowed
+    with pytest.raises(ValidationError):
+        ExecutionBudget.model_validate({field: -1})

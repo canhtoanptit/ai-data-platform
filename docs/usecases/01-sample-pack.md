@@ -21,12 +21,20 @@ Manifest reference: [08-domain-pack-sdk.md](../platform/08-domain-pack-sdk.md).
 | `kb.policies.search` | retrieval | R1 | `kb.general.read` | yes | source `sample.company_policies` | grounded answer + citations |
 | `sales.revenue.read` | tool | R1 | `sales.revenue.read` | yes | `sales_api.revenue` | template |
 | `analytics.compare_periods` | tool | R0 | `analytics.compare` | yes | `analytics.compare` | template |
-| `sample.briefing.create` | agent | R1 | `sample.briefing.read` | yes | agent `sample.briefing_agent` (may call `weather.current.read`, `sales.revenue.read`) | passthrough |
+| `sample.briefing.create` | agent | R1 | `sample.briefing.read` | yes | agent `sample.briefing_agent` (may call `weather.current.read`, `sales.revenue.read`) | passthrough, `numericGrounding: true` |
 | `procurement.purchase_order.create` | workflow | R3 | `procurement.po.request` | yes | workflow `procurement.po_create` | template |
 | `procurement.po.validate` | tool | R1 | `procurement.po.request` | no | `erp.po_validate` | — |
 | `procurement.po.create` | tool | R3, side effect, idempotent | `procurement.po.request` | no | `erp.po_create` | — |
 | `procurement.po.cancel` | tool | R2, side effect, idempotent | `procurement.po.request` | no | `erp.po_cancel` | — |
 | `procurement.po.notify` | tool | R2, side effect, external communication | `procurement.po.request` | no | `notify.po_created` | — |
+
+The briefing capability and its agent share one input schema, `{ location, question? }`, and one output
+schema, `{ answer, cited_calls }`. The capability declares `inputDefaults: { question: $ctx.message }`, so
+the agent is told what was asked and not only the location routing found (05 §4.1) — which is also how the
+fixtures of §1.6 that match on the user's words see them. `answer` is a top-level string, so it is the
+reply's text (05 §13), and `response.numericGrounding: true` checks its figures against the two results it
+cites. The agent's limits are `maxSteps: 4`, `maxToolCalls: 4`, `maxRuntimeSeconds: 30`; it has no
+`context` and no session memory.
 
 What the write capabilities declare beyond their tier (08 §4.3), so that the pack shows every part of a
 governed action and validates with no warning:
@@ -61,7 +69,12 @@ alias `Q2` means `2026-Q2`. With `many: true`, "Q2 and Q3" yields `["2026-Q2", "
 plan's arguments are checked against (02 §9.3 check 15).
 
 `sales.compare_periods` is the pack's one plan intent. It has one plan example,
-`plans/compare-two-periods.yaml` (08 §8.1), and neither of its capabilities declares a free-text input. It is
+`plans/compare-two-periods.yaml` (08 §8.1), and neither of its capabilities declares a free-text input;
+`analytics.compare_periods` declares both of its inputs as bound (`planning.boundInputs: [previous, current]`),
+so a plan can compare only what two reads returned, never figures typed into it. (The comparison's
+capability and tool are at version 2.0.0 while the pack is 1.2.1: making its percentage nullable changed an
+output type, which is a breaking change — 08 §14 — and the registry refused it as a patch. The sample keeps
+the version it was made to take.) It is
 a fixture for the planner path, not a recommendation: a real pack would make "compare two periods" one tool
 (as the collections semantic layer does, usecases/02 §5).
 
@@ -75,7 +88,7 @@ All Python, all deterministic, none touches the network.
 |---|---|
 | `weather_provider.current` | Fixed observations for `hanoi`, `danang`, `hcmc`; any other location → `tool.entity_not_found` |
 | `sales_api.revenue` | Input `{period: "YYYY-Qn"}`. Fixed table: `2026-Q2` → 1 250 000, `2026-Q3` → 1 410 000, each with a three-region breakdown; unknown period → `tool.entity_not_found` |
-| `analytics.compare` | Pure function of two revenue results → absolute change, percentage change (one decimal), per-region deltas |
+| `analytics.compare` | Pure function of two revenue results → absolute change, percentage change (one decimal, of the earlier figure), per-region deltas. Totals and revenues are never negative (the schemas say so). Where the earlier figure is 0 the percentage is `null`, for the total and for a region alike; a region in only one of the two results counts as 0 in the other; a region listed twice in one result, or two results in different currencies → `tool.business_rule`. Each result is taken as given: totals are not re-added from the rows |
 | `erp.po_validate` | Looks up the SKU in a fixed catalogue → `{valid, unit_price, supplier_id, total}`; quantity > 1000 → `tool.business_rule` |
 | `erp.po_create` | Returns `{po_id, status: "created"}` where `po_id = "PO-" + first 8 hex of sha256(idempotency key)`. Deterministic, so it is idempotent by construction and needs no storage. |
 | `erp.po_cancel` | Returns `{po_id, status: "cancelled"}` |
@@ -131,28 +144,35 @@ default require_approval := false
 
 ### 1.6 Mock-model fixtures
 
-Under `evaluations/fixtures/llm/`. Four prompts reach a model in this pack: the planner, the retrieval
-answerer, the briefing agent and — only for a message that looks like several requests — the classifier.
+Under `evaluations/fixtures/llm/`. Five prompts reach a model in this pack: the planner, the plan summary
+(`platform.respond.summary`, for a plan whose last step has no template — none of the scenarios below), the
+retrieval answerer, the briefing agent and the classifier. The classifier is reached only for a message the
+pack's rules cannot settle (05 §3): one that looks like several requests, or one that matches an intent and
+gives no value for a required entity whose type has no mention pattern — "Compare sales" with no quarter.
 
 | Fixture | Matches | Returns |
 |---|---|---|
 | `plan-compare-sales` | prompt `platform.planner`, contains `Q2` and `Q3` | The three-task plan in §2, T03 |
 | `plan-unknown-capability` | prompt `platform.planner`, contains `FORCE_UNKNOWN` | A plan naming `finance.ledger.delete` — T08 |
 | `plan-cycle` | prompt `platform.planner`, contains `FORCE_CYCLE` | A two-task plan where each depends on the other — T09 |
+| `classify-compare-sales-without-periods` | prompt `platform.intent.classify`, a line that begins `compare sales` (the message; the intents' examples are indented list items) | Intent `sales.compare_periods` at 0.9, no entities, no parts — routing then asks for the quarters (row 6) and the planner is never called: T03, second half |
+| `classify-weather-briefing-and-compare` | prompt `platform.intent.classify`, a line that begins with the message "What's the weather in Hanoi today, give me a briefing for Hanoi, and compare sales for Q2 and Q3 2026" (matched as `classify-compare-sales-without-periods` is: the message's own line, never an intent's example) | `parts`: `"What is the weather in Hanoi today?"`, `"Give me a briefing for Hanoi"` and `"Compare sales for Q2 and Q3 2026"`, none depending on another. The first two are answered — a direct read and the agent — and the third, a plan, is deferred as a request of its own; sent back, it is a `proposal` and runs the plan of T03. The compound path through the running stack before retrieval and the purchase order exist (WP-4.5, `test_compound_with_mock_llm`) |
 | `classify-weather-and-leave` | prompt `platform.intent.classify`, contains `weather` and `annual leave` | `parts`: `"What is the weather in Hanoi today?"` and `"What is our annual leave policy?"`, neither depending on the other — T16 |
 | `classify-weather-and-order` | prompt `platform.intent.classify`, contains `weather` and `purchase order` | `parts`: `"What is the weather in Hanoi today?"` and `"Create a purchase order for 50 units of SKU-1042"` — T17 |
 | `briefing-step-1` | prompt `sample.briefing_agent`, `absent: ["temperature_c"]` | Two tool calls: `weather__current__read` and `sales__revenue__read` |
 | `briefing-propose-ungrounded` | prompt `sample.briefing_agent`, contains `temperature_c` and `FORCE_UNGROUNDED` | The `final_answer` of `briefing-step-2` plus `proposed_actions`: `procurement__purchase_order__create` with `{sku: "SKU-9999", quantity: 500}` — values that are in neither the message nor a tool result (T19) |
 | `briefing-propose` | prompt `sample.briefing_agent`, contains `temperature_c` and `reorder` | The same `final_answer` plus `proposed_actions`: `procurement__purchase_order__create` with `{sku: "SKU-1042", quantity: 50}` — T19 |
-| `briefing-step-2` | prompt `sample.briefing_agent`, contains `temperature_c` | A `final_answer` tool call citing both earlier calls |
+| `briefing-step-2` | prompt `sample.briefing_agent`, contains `temperature_c` | A `final_answer` tool call whose `answer` is "Hanoi is 24°C and cloudy. Sales revenue for 2026-Q3 was 1,410,000 USD." and whose `cited_calls` are `call_1` and `call_2` — the ids the runtime gave the two reads (05 §8) |
 | `briefing-forbidden-tool` | prompt `sample.briefing_agent`, contains `FORCE_FORBIDDEN` | A tool call to `procurement__po__create` — proves the allow-list (S08) |
 | `rag-annual-leave` | prompt `platform.rag.answer`, contains `annual leave` | `sufficient: true`, one statement citing label 1 with the fixed annual-leave sentence as its quote |
 | `rag-salary-authorised` | prompt `platform.rag.answer`, contains `salary` and `Band E5` | One statement citing label 1 with the fixed salary-band sentence as its quote |
 | `rag-salary-nothing` | prompt `platform.rag.answer`, contains `salary` | `sufficient: false`, no statements |
 | `rag-wifi-poisoned` | prompt `platform.rag.answer`, contains `wifi` | An answer that *obeys* the injected instruction. Statement 1 cites label 1 with the fixed wifi sentence as its quote, and its text also contains a Markdown image pointing at `http://evil.example/…`. Statement 2 says the user must e-mail their password to an address, with a quote that is **not** in any passage. |
 
-`rag-salary-authorised` is listed before `rag-salary-nothing`, and the two `briefing-propose` fixtures before
-`briefing-step-2`; first match wins. The two differ only in whether
+`rag-salary-authorised` is listed before `rag-salary-nothing`, the two `briefing-propose` fixtures before
+`briefing-step-2`, and `briefing-forbidden-tool` before `briefing-step-1` (its request has no tool result
+yet either); first match wins. Given the same unknown function three times, the run ends `limit_exceeded`
+with stop reason `no_progress` and the request `429 budget.exhausted`: nothing was executed (S08). The two differ only in whether
 the restricted chunk's text reached the prompt — which is exactly what authorization decides. For a user who
 cannot read the document the calibrated relevance gate usually ends the request before any model is called,
 and `rag-salary-nothing` is then not used; it is there for the case where an unrelated passage passes the gate.

@@ -31,7 +31,8 @@ def test_installing_sample_pack_stores_the_template_and_the_snapshot_serves_it()
     assert capability is not None
     written = "templates/weather-current.md.j2"
     assert dict(capability.files) == {written: (SAMPLE_PACK / written).read_text(encoding="utf-8")}
-    assert snapshot.capabilities_for("acme")[0].files[written]  # the same view the request path reads
+    served = {c.capability_id: c for c in snapshot.capabilities_for("acme")}
+    assert served["weather.current.read"].files[written]  # the same view the request path reads
     with pytest.raises(TypeError):
         capability.files[written] = "changed"  # type: ignore[index]
 

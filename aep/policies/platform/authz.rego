@@ -35,6 +35,8 @@ owner_write_actions := {"conversation.delete", "workflow.cancel"}
 platform_permission := {
     "registry.read": "platform.registry.read",
     "registry.submit": "platform.registry.submit",
+    "registry.evaluate_live": "platform.registry.evaluate_live",
+    "cli.use": "platform.cli.use",
     "registry.review": "platform.registry.review",
     "registry.activate": "platform.registry.activate",
     "tenant.admin": "platform.tenant.admin",
@@ -371,6 +373,14 @@ deny contains "agent.not_allowlisted" if {
 deny contains "agent.side_effect_forbidden" if {
     input.context.acting_agent != null
     input.resource.side_effect == true
+}
+
+# ...and may call a tool or a retrieval, never another agent and never a workflow:
+# the deepest chain is request -> plan task -> agent -> capability.
+deny contains "agent.callee_forbidden" if {
+    input.context.acting_agent != null
+    input.action.name == "capability.invoke"
+    input.resource.execution_type in {"agent", "workflow"}
 }
 
 # ...and, once it has read untrusted content, may send nothing outside the

@@ -20,14 +20,25 @@ output schema and returns it. A tool result is stored by the gateway in the tran
 result of any other executor is stored here through `OutputStore`, with its evidence. Nothing but the
 request record reads the evidence: the result handed back has none.
 
-What this module does not do yet, because the work that would is later: the `retrieval` and `agent` types
-(WP-6.2, WP-4.4) are `capability.unavailable`; `risk.boundedOutput` does not clear taint and nothing marks an
-output `contained` (WP-6.4, WP-6.9) — an output is as tainted as the gateway says.
+**An agent** (`agent`, WP-4.4): the agent the capability's `agentRef` names is pushed onto the actor chain and
+run by the `AgentRuntime` the composition root attached (`use_agents`) — which calls back into this invoker,
+through the `CapabilityCaller` port, for each capability the agent reaches, with `acting_agent` on the call so
+policy decides `agent.not_allowlisted`, `agent.side_effect_forbidden` and `agent.external_after_untrusted`
+again at each preflight. A completed run's output is stored here, its evidence (the run id and the cited
+calls' `{call_id, capability_id, output_ref}`) beside it, and the result carries the cited results for the
+answer's artifacts (`CapabilityResult.agent`) — none for a bounded capability, whose result is its output
+alone (02 §20.7). A run that did not complete is an error: `budget.exhausted` for `limit_exceeded`, the run's
+own error for `failed`; a cancelled run's `CancelledError` goes on. `may_invoke` is the check the runtime
+asks once per run to choose the functions it offers.
+
+What this module does not do yet, because the work that would is later: the `retrieval` type (WP-6.2) is
+`capability.unavailable`; `risk.boundedOutput` does not clear taint and nothing marks an output `contained`
+(WP-6.4, WP-6.9) — an output is as tainted as the gateway (or the agent run) says.
 """
 
 import copy
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any, Final, Protocol
@@ -35,9 +46,11 @@ from zoneinfo import ZoneInfo
 
 import structlog
 
+from aep.agents.ports import AgentRunResult, AgentRunScope, AgentRuntime
 from aep.common.approvals import ApprovalSpec
 from aep.common.budget import current_budget
 from aep.common.capabilities import (
+    AgentAnswer,
     CapabilityCall,
     CapabilityResult,
     InputBinding,
@@ -55,12 +68,12 @@ from aep.common.ports import ApprovalVerifier
 from aep.common.schemas import validate_instance
 from aep.common.settings import Settings
 from aep.common.tools import ToolCall
-from aep.common.types import JsonValue, RequestContext, Taint, UsageSummary
+from aep.common.types import ActingAgent, Actor, JsonValue, RequestContext, Taint, UsageSummary
 from aep.policies.models import Confirmation, PolicyDecision
 from aep.policies.resources import capability_resource, policy_arguments_summary
 from aep.policies.service import PolicyService, denied
 from aep.registry.snapshot import CurrentSnapshot, RegistrySnapshot
-from aep.registry.views import CapabilityView, ToolView
+from aep.registry.views import AgentView, CapabilityView, ToolView
 from aep.storage.engine import Engines
 from aep.storage.repositories.outputs import OutputStore
 from aep.storage.session import tenant_session
@@ -84,6 +97,7 @@ _log = structlog.get_logger(__name__)
 
 _MAX_VIOLATIONS: Final = 20
 _TOOL_REF: Final = re.compile(r"^(?P<tool>[A-Za-z0-9_.\-]+)@(?P<major>[0-9]+)$")
+_AGENT_REF: Final = _TOOL_REF  # `agentRef: <agent id>@<major>`, written as a `toolRef` is
 _PATH_STEP: Final = re.compile(r"\.([A-Za-z_][A-Za-z0-9_]*)|\[([0-9]+)\]")
 
 
@@ -145,6 +159,43 @@ class CapabilityInvoker:
         self._settings = settings
         self._executors = dict(executors or {})
         self._session = session
+        self._agents: AgentRuntime | None = None
+
+    def use_agents(self, runtime: AgentRuntime) -> None:
+        """The agent runtime, which reaches capabilities through this invoker: attached by the composition
+        root once both exist. Without it an `agent` capability is `capability.unavailable`."""
+        self._agents = runtime
+
+    # ============================================================================================ may_invoke
+
+    async def may_invoke(
+        self, capability_ids: Sequence[str], ctx: RequestContext, *, acting_agent: ActingAgent
+    ) -> frozenset[str]:
+        """The capabilities among `capability_ids` a check of `capability.invoke` allows the subject with
+        `acting_agent` acting: the same resource and input as `_decide` builds, nothing stored (02 §12.5). A
+        capability that is not served, or whose tool is not, is left out. What the agent is offered; each call
+        is still decided, and stored, at its preflight."""
+        snapshot = await self._registry.current()
+        tenant = snapshot.tenant(ctx.tenant_id)
+        allowed: set[str] = set()
+        for capability_id in dict.fromkeys(capability_ids):
+            capability = snapshot.capability(capability_id)
+            if capability is None or capability.status not in ("active", "deprecated"):
+                continue
+            try:
+                tool = self._tool(snapshot, capability)
+            except PlatformError:
+                continue
+            enabled = capability.pack_id in tenant.enabled_packs and tenant.overrides.get(capability_id, True)
+            decision = await self._policy.check(
+                "capability.invoke",
+                capability_resource(capability, enabled=enabled, reaches_outside=self._reaches_outside(tool)),
+                ctx,
+                acting_agent=acting_agent,
+            )
+            if decision.allow:
+                allowed.add(capability_id)
+        return frozenset(allowed)
 
     # ============================================================================================ preflight
 
@@ -364,7 +415,8 @@ class CapabilityInvoker:
         key = derive_idempotency_key(
             tenant_id=ctx.tenant_id,
             scope_id=call.scope_id,
-            task_id=call.task_id,
+            # A poll iteration is a fresh read: its own key component; the task's own id everywhere else.
+            task_id=call.task_id if call.poll_iteration is None else f"{call.task_id}#{call.poll_iteration}",
             capability_id=capability.capability_id,
             capability_version=capability.version,
             arguments=prepared.arguments,
@@ -396,11 +448,13 @@ class CapabilityInvoker:
         capability = prepared.capability
         if capability.execution_type == "tool":
             result = await self._run_tool(call, prepared, idempotency_key, approval_id)
+        elif capability.execution_type == "agent" and self._agents is not None:
+            result = await self._run_agent(call, prepared, self._agents)
         elif capability.execution_type in self._executors:
             result = await self._run_executor(call, prepared)
         else:
-            # `retrieval` (WP-6.2), `agent` (WP-4.4); a `workflow` capability is started from a request and
-            # never dispatched here (05 §7).
+            # `retrieval` (WP-6.2); a `workflow` capability is started from a request and never dispatched
+            # here (05 §7).
             raise PlatformError(
                 "capability.unavailable", details={"reason": f"{capability.execution_type}_not_available"}
             )
@@ -430,6 +484,8 @@ class CapabilityInvoker:
             output=result.output,
             output_ref=result.output_ref,
             tainted=result.tainted,
+            # 02 §20.7: a tool's tainted result is tainted by the tool.
+            taint_sources=[f"tool:{tool.tool_id}"] if result.tainted else [],
             usage=UsageSummary(tool_calls=1),
         )
 
@@ -462,6 +518,93 @@ class CapabilityInvoker:
             evidence=None,
         )
 
+    async def _run_agent(
+        self, call: CapabilityCall, prepared: _Prepared, runtime: AgentRuntime
+    ) -> CapabilityResult:
+        """The agent the capability names, run as the subject with the agent on the actor chain (05 §7)."""
+        capability = prepared.capability
+        agent = self._agent(prepared.snapshot, capability)
+        if agent.input_schema is not None and validate_instance(agent.input_schema, prepared.arguments):
+            # The capability's input is the agent's (08 §6): one that passed the first schema and not the
+            # second is a release whose two schemas disagree. Nothing runs.
+            raise PlatformError("tool.input_invalid", details={"reason": "agent_input_schema"})
+        current_budget()  # inside a request's budget scope: the run's model and tool calls are charged to it
+        ctx = prepared.ctx.model_copy(
+            update={
+                "actor_chain": [
+                    *prepared.ctx.actor_chain,
+                    Actor(type="agent", id=agent.agent_id, version=agent.version),
+                ]
+            }
+        )
+        scope = AgentRunScope(
+            capability_id=capability.capability_id,
+            task_id=call.task_id,
+            workflow_id=call.workflow_id,
+            message=call.message,
+            classification=capability.classification,
+        )
+        run = await runtime.run(agent, prepared.arguments, ctx, scope=scope)
+        if (
+            run.status != "completed"
+            or run.output is None
+            or run.stop_reason not in ("final_answer", "forced_final")
+        ):
+            raise _agent_failure(run)
+        output = dict(run.output)
+        if capability.bounded_output:
+            # The output alone: `cited_calls` was checked by the run and goes no further (02 §20.7).
+            output.pop("cited_calls", None)
+        evidence: dict[str, JsonValue] = {
+            "agent_run_id": run.agent_run_id,
+            "stop_reason": run.stop_reason,
+            "cited": [
+                {"call_id": c.call_id, "capability_id": c.capability_id, "output_ref": c.output_ref}
+                for c in run.evidence
+            ],
+        }
+        tainted = run.tainted or ctx.taint.untrusted_content
+        ref = new_id(IdPrefix.OUTPUT)
+        now = self._clock.now()
+        async with self._session(self._engines, ctx.tenant_id) as conn:
+            await self._outputs.put(
+                conn,
+                output_ref=ref,
+                tenant_id=ctx.tenant_id,
+                content=output,
+                # The run's classification: the capability's, raised by what it read (05 §8).
+                classification=run.classification,
+                tainted=tainted,
+                expires_at=now + timedelta(days=ctx.tenant_settings.retention.task_output_days),
+                request_id=ctx.request_id,
+                workflow_id=call.workflow_id,
+                task_id=call.task_id,
+                evidence=evidence,
+            )
+        answer = None
+        if not capability.bounded_output:
+            answer = AgentAnswer(
+                agent_run_id=run.agent_run_id, stop_reason=run.stop_reason, evidence=run.evidence
+            )
+        sources = list(dict.fromkeys([*ctx.taint.sources, *run.taint_sources])) if tainted else []
+        return CapabilityResult(
+            output=output,
+            output_ref=ref,
+            tainted=tainted,
+            taint_sources=sources,
+            usage=run.usage,
+            agent=answer,
+        )
+
+    def _agent(self, snapshot: RegistrySnapshot, capability: CapabilityView) -> AgentView:
+        match = _AGENT_REF.match(capability.agent_ref or "")
+        if match is None:
+            raise PlatformError("capability.unavailable", details={"reason": "bad_agent_ref"})
+        agent = snapshot.agent_of_major(match["tool"], match["major"])
+        if agent is None:
+            raise PlatformError("capability.unavailable", details={"reason": "agent_not_in_registry"})
+        return agent
+
     def _validate_output(self, capability: CapabilityView, output: dict[str, JsonValue]) -> None:
         """The result against the capability's output schema. What failed is never said: the paths stay in
         no log and no error — the output may hold what a tool read."""
@@ -471,6 +614,20 @@ class CapabilityInvoker:
         if validate_instance(schema, output):
             _log.error("invoke.output_invalid", capability=capability.capability_id)
             raise PlatformError("tool.output_invalid", details={"reason": "capability_schema"})
+
+
+def _agent_failure(run: AgentRunResult) -> PlatformError:
+    """What the caller of an agent capability receives for a run that did not complete (05 §8, WP-4.4):
+    `limit_exceeded` is `budget.exhausted` — never success, whatever validated — and `failed` the run's own
+    error. The details name the run and why it stopped; nothing the model wrote."""
+    details: dict[str, JsonValue] = {"agent_run_id": run.agent_run_id, "stop_reason": run.stop_reason}
+    if run.error is not None:
+        # `output_invalid`, `context_failed`, a model error, the request's own budget spent: the error as it
+        # was.
+        return PlatformError(run.error.code, run.error.message, details={**run.error.details, **details})
+    if run.status == "limit_exceeded":  # `no_progress`, `max_runtime`
+        return PlatformError("budget.exhausted", details={"reason": "agent_limit", **details})
+    return PlatformError("internal.error", details={"reason": "agent_run_incomplete", **details})
 
 
 def _at_path(value: JsonValue, path: str) -> JsonValue:

@@ -1,0 +1,38 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: sales.compare_periods
+  version: 1.5.0
+  owner: platform-samples
+  title: Compare sales between quarters
+  description: The user compares sales revenue between two fiscal quarters of the year.
+spec:
+  strategy: plan
+  capabilities:
+    - sales.revenue.read
+    - analytics.compare_periods
+  notFor: A forecast of future sales, or revenue of a single quarter with nothing to compare it with.
+  examples:
+    - Compare sales for Q2 and Q3
+    - How did Q3 revenue compare with Q2?
+    - Compare revenue between Q1 and Q2
+    - Show me Q2 versus Q3 sales
+    - Sales in Q3 compared with Q2
+    - Compare the Q1 and Q4 revenue figures
+    - What is the difference in sales between Q2 and Q4?
+    - Compare second quarter sales with the third quarter
+  negativeExamples:
+    - What will our sales be next year?
+  patterns:
+    - \bcompare\b.*\b(sales|revenue)\b
+    - \b(sales|revenue)\b.*\b(compared|versus|vs)\b
+  excludePatterns: []
+  planExamples:
+    - plans/compare-two-periods.yaml
+  entities:
+    - name: periods
+      type: sample.fiscal_quarter
+      required: true
+      many: true
+      prompt:
+        en: Which quarters should I compare?

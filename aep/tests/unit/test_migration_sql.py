@@ -282,3 +282,72 @@ def test_the_indexes_the_gateway_relies_on_are_in_the_block() -> None:
     assert "create index task_outputs_request on runtime.task_outputs (tenant_id, request_id)" in (
         " ".join(module.TASK_OUTPUTS.split())
     )
+
+
+@cache
+def migration_0006() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "migration_0006", AEP_DIR / "migrations/versions/0006_orchestration.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_orchestration_is_its_parts_of_sections_7_and_11_verbatim() -> None:
+    """0006 is 03 §7 without `task_outputs` (0005's) and the `runtime.outbox` part of 03 §11, each copied
+    exactly — the two indexes of the outbox included."""
+    (section7, *_) = sql_blocks("## 7. Orchestration (`0006`; `task_outputs` in `0005`)")
+    (section11, *_) = sql_blocks(
+        "## 11. Memory, events, usage, evaluation, feedback, guard findings (`0006`, `0008`–`0012`)"  # noqa: RUF001 - the heading as written
+    )
+    module = migration_0006()
+    assert (
+        module.RUNS == section7[: section7.index("-- Task and tool outputs, stored once")].rstrip("\n") + "\n"
+    )
+    assert module.AGENT_RUNS == section7[section7.index("create table runtime.agent_runs") :]
+    start = section11.index("-- Transactional outbox.")
+    end = section11.index("-- Daily rollup")
+    assert module.OUTBOX == section11[start:end].rstrip("\n") + "\n"
+    assert (
+        "create index outbox_unpublished" in module.OUTBOX and "create index outbox_request" in module.OUTBOX
+    )
+    assert (module.revision, module.down_revision) == ("0006", "0005")
+
+
+def test_orchestration_tables_are_tenant_tables_with_the_pattern() -> None:
+    """The five tables of 0006 carry a `tenant_id`, get their row policies from `rls()` (no `auditor_read`:
+    03 §12 grants none to the export role), are in `TENANT_DATA_MAP` after what they reference, and have a
+    core definition."""
+    module = migration_0006()
+    sql = module.RUNS + module.AGENT_RUNS + module.OUTBOX
+    created = set(re.findall(r"create table (runtime\.\w+)", sql))
+    assert (
+        set(module.RLS_TABLES)
+        == created
+        == {
+            "runtime.plans",
+            "runtime.workflow_runs",
+            "runtime.task_runs",
+            "runtime.agent_runs",
+            "runtime.outbox",
+        }
+    )
+    for table, body in re.findall(r"create table (runtime\.\w+) \((.*?)\n\);", sql, re.DOTALL):
+        assert re.search(r"^\s*tenant_id\s+text not null", body, re.MULTILINE), table
+    assert not created & set(_helpers.AUDITOR_TABLES)
+    order = [store.table for store in TENANT_DATA_MAP]
+    assert (
+        order.index("runtime.plans") < order.index("runtime.workflow_runs") < order.index("runtime.task_runs")
+    )
+    assert created <= set(tables_names())
+
+
+def test_the_columns_later_work_packages_depend_on_are_in_0006() -> None:
+    module = migration_0006()
+    text = " ".join((module.RUNS + module.AGENT_RUNS).split())
+    assert "'planner', 'workflow_manifest', 'direct', 'compound'" in text
+    for column in ("cancel_requested_at timestamptz", "defaults_at timestamptz", "reconcile_attempts int"):
+        assert column in text, column
+    assert "stop_reason text check" in text

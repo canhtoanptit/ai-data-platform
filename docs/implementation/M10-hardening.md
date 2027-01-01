@@ -11,7 +11,7 @@ that fills in file-level detail in the same format as the earlier milestones.
 
 | Work package | Do it when | Depends on |
 |---|---|---|
-| WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3 |
+| WP-10.1 Northbound MCP | Another agent or an IDE assistant needs to call platform capabilities | WP-8.3, WP-8.4 |
 | WP-10.2 Kubernetes | The first shared (non-laptop) environment is being built | WP-7.4, WP-7.7, WP-7.8, WP-11.3 |
 | WP-10.3 The engineering workbench | Prompt or model work in development or staging needs side-by-side comparison and annotation | WP-7.1 |
 | WP-10.4 Identity hardening | A downstream system accepts only identity-provider tokens (A); leavers must be stopped without anyone calling the lock (B); a tenant requires its own identity provider (C); the portal's tokens must be useless to a thief (D) | WP-5.4, WP-5.2, WP-1.5 |
@@ -36,7 +36,7 @@ the MCP 2026-07-28 specification's authorization section and the `mcp` SDK 2.x s
 | `aep/src/aep/api/mcp_server.py` | A stateless streamable-HTTP MCP endpoint mounted at `/mcp` |
 | `aep/src/aep/api/routers/wellknown.py` | `GET /.well-known/oauth-protected-resource` (RFC 9728) naming Keycloak as the authorization server |
 | `deploy/keycloak/aep-realm.json` | Client scope and audience so a token can be issued **for** `…/mcp` |
-| `aep/tests/integration/test_mcp_server.py` | Below |
+| `aep/tests/integration/test_mcp_server.py` | Below. It also reads `aep/openapi/openapi.json` (WP-8.4), which is why this work package depends on WP-8.4 |
 
 ### Specification
 
@@ -46,6 +46,7 @@ the MCP 2026-07-28 specification's authorization section and the `mcp` SDK 2.x s
 - **`tools/call`** builds a `POST /v1/requests` equivalent with `invoke` and `channel = "mcp"` and runs it
   through `RequestService` — the same routing, policy, budgets, guards and audit. The structured result is the
   capability output; citations and warnings ride along.
+- **Built from the capability registry, never generated from the interface description** (ADR-028 point 4, deep dive 10 §3.9): a server generated from the description would offer the administration endpoints (the kill switch, tenant purge, access changes, release transitions) as tools. Every tool is a capability that the caller's `GET /v1/capabilities` returns, and no tool name is an operation of the committed description.
 - **No writes over MCP in this release.** A side-effecting capability is not listed; calling one by name is
   `capability.not_found`.
 - **Authorization.** The endpoint is an OAuth resource server. A token must have been issued for this resource
@@ -61,7 +62,7 @@ the MCP 2026-07-28 specification's authorization section and the `mcp` SDK 2.x s
 
 `test_list_matches_discovery_for_each_persona`; `test_side_effecting_capability_not_listed_and_not_callable`;
 `test_call_runs_policy_and_is_audited_with_channel_mcp`; `test_token_for_other_audience_rejected`;
-`test_unauthenticated_gets_metadata_pointer`; `test_pack_channel_rule_denies`; `test_rate_limit_and_budget_apply`;
+`test_unauthenticated_gets_metadata_pointer`; `test_pack_channel_rule_denies`; `test_tools_are_capabilities_not_endpoints` (every listed tool is in the caller's capability discovery, and none equals an `operationId` of `aep/openapi/openapi.json`); `test_rate_limit_and_budget_apply`;
 `test_other_tenant_sees_nothing`.
 
 ### Acceptance
@@ -89,6 +90,7 @@ Agent-to-agent protocols (A2A), MCP resources, prompts, sampling and elicitation
 | `deploy/k8s/chart/` | Helm chart: `aep-api` and `aep-worker` Deployments, each with an OPA sidecar; migration Job (pre-upgrade hook); Services; HPA for the API; a KEDA `ScaledObject` for the worker on Temporal backlog; PodDisruptionBudgets; a default-deny NetworkPolicy plus the allowed flows of 07 §5; ServiceAccounts; ExternalSecret resources; the console (`aep-console`) as a Deployment of its own, below |
 | `deploy/k8s/values-{staging,prod}.yaml` | Example values with no secrets |
 | `deploy/k8s/opa/` | OPA configuration for signed bundle download and decision logging |
+| `deploy/k8s/chart/` values for the linked consoles | The same single sign-in settings as the local compose (07 §2.7) for Grafana, Temporal's web UI and Langfuse — each with its own client in the production realm — and how each client is limited to the operator's roles, which is decided here because the local stack does not do it (not confirmed how Keycloak limits a client to roles) |
 | `aep/policies/platform/decision_log_mask.rego` | The decision-log masking rule (`package system.log`, rule `mask`) that removes the subject, roles, groups, attributes and argument summary from every logged decision (04 §4.5). It is part of the policy bundle — written here, because no earlier work package delivers one — and the chart has no switch for it |
 | `aep/src/aep/common/secrets.py` | `OpenBaoSecretResolver` |
 | `.github/workflows/policy-bundle.yml` | Build, test, sign and push the policy bundle |
@@ -187,6 +189,7 @@ Development and staging only.
 | `deploy/compose/llmops.yml` | The Langfuse stack (web, worker, its own Postgres, ClickHouse, Redis, object storage) and an OpenTelemetry Collector, profile `llmops` |
 | `deploy/otel/collector.yaml` | The two-pipeline configuration of 06 §5.2 (`traces/ops` strips the content attributes, `traces/llm` feeds the `otlphttp/workbench` exporter). The exporter is Langfuse's; the Opik and MLflow endpoints and the MLflow header sit beside it as the commented alternatives of 06 §5.2 |
 | `Makefile` | `llmops-up`, `llmops-down` |
+| `deploy/compose/llmops.yml` (Langfuse), `deploy/keycloak/aep-realm.json` | Langfuse signs in against the realm (07 §2.7): `AUTH_CUSTOM_CLIENT_ID=langfuse`, `AUTH_CUSTOM_CLIENT_SECRET`, `AUTH_CUSTOM_ISSUER` (the realm's issuer), `AUTH_CUSTOM_NAME=Platform sign-in`; callback `/api/auth/callback/custom`; the confidential client `langfuse` in the realm. The pages read do not say whether custom single sign-on is in the open-source edition; the acceptance signs in, and a refusal leaves the link saying a second sign-in follows. MLflow and Opik, where the exporter points at them, keep their own sign-in |
 | `docs/runbooks/llmops.md` | Enabling `full` content capture in a development or staging environment; what the workbench is and is not for; how to point the exporter at Opik or MLflow instead (the endpoint, and for MLflow the `x-mlflow-experiment-id` header and the version it needs: 3.6 or later, SQL backend), and what each store lacks (06 §5.2's table) |
 
 ### Specification

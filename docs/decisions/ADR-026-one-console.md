@@ -111,7 +111,7 @@ reviewer. A count of those people and their tasks against the design found:
 ## Consequences
 
 - A twelfth milestone, [M11](../implementation/M11-console.md), with eight work packages: seventy-two in
-  all. WP-11.1 to WP-11.5 are built before the collections portal (WP-9.6), which shrinks to the use
+  all at the time of writing (seventy-five after ADR-027 and ADR-028). WP-11.1 to WP-11.5 are built before the collections portal (WP-9.6), which shrinks to the use
   case's own pages.
 - A new application to build, run and keep accessible — and one fewer per use case.
 - The interface grows by about twenty endpoints and a dry run for two administrative changes, all

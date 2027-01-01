@@ -6,6 +6,8 @@ from dataclasses import dataclass, field
 from datetime import date
 from typing import Any, Literal
 
+from pydantic import BaseModel, ValidationError
+
 from aep.common.hosts import HostLists
 from aep.common.ports import PlanExampleChecker
 from aep.registry.contract_hash import Contract
@@ -257,6 +259,47 @@ class Index:
             t_in, t_out = self.tool_schemas(tool)
             return own_in or t_in, own_out or t_out
         return own_in, own_out
+
+    # -- what an agent names, wherever it is defined (08 §12: SF4, C9, K13)
+
+    def callee(self, cid: str) -> tuple[CapabilitySpec, Schema | None] | None:
+        """A capability an agent's allow-list or `context` names, with its input schema: this pack's own by
+        its manifest, else a declared dependency's by the item the registry holds — the agent rules read both
+        alike. None when neither holds it (R1 reports that) or the registered manifest cannot be read."""
+        own = self.caps.get(cid)
+        if own is not None:
+            return own.spec, self.cap_schemas(own)[0]
+        spec = self._registered("Capability", cid, CapabilitySpec)
+        if spec is None:
+            return None
+        item = self.external("Capability", cid)
+        schema = None if item is None or item.contract is None else item.contract.input_schema
+        return spec, (RETRIEVAL_INPUT if spec.execution_type == "retrieval" else schema)
+
+    def tool_spec(self, ref: str | None) -> ToolSpec | None:
+        """The tool a capability's `toolRef` names, this pack's or a declared dependency's."""
+        m = VERSIONED_RE.match(ref or "")
+        if m is None:
+            return None
+        own = self.tools.get(m["id"])
+        return own.spec if own is not None else self._registered("Tool", m["id"], ToolSpec)
+
+    def source_spec(self, source_id: str) -> KnowledgeSourceSpec | None:
+        own = self.sources.get(source_id)
+        return (
+            own.spec
+            if own is not None
+            else self._registered("KnowledgeSource", source_id, KnowledgeSourceSpec)
+        )
+
+    def _registered[T: BaseModel](self, kind: str, item_id: str, model: type[T]) -> T | None:
+        item = self.external(kind, item_id)
+        if item is None or item.contract is None:
+            return None
+        try:
+            return model.model_validate(dict(item.contract.spec))
+        except ValidationError:
+            return None
 
     def routable_caps(self) -> list[Entry[CapabilitySpec]]:
         return [c for c in self.caps.values() if c.spec.routable]

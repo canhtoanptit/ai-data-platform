@@ -92,7 +92,7 @@ async def test_ops_session_only_for_listed_jobs(engines_nowhere: Engines) -> Non
             pass
     assert refused.value.code == "internal.error" and "ALLOWED_OPS_JOBS" in refused.value.message
     # 04 §5 rule 2: a new user of the bypass role is a deliberate change to this list, and to this test.
-    assert {"retention_sweep", "usage_rollup", "audit_export", "janitor"} == ALLOWED_OPS_JOBS
+    assert {"retention_sweep", "usage_rollup", "audit_export", "janitor", "outbox_relay"} == ALLOWED_OPS_JOBS
 
 
 async def test_purge_engine_is_made_on_first_use_only(settings: Settings) -> None:
@@ -149,6 +149,12 @@ def test_purge_order_and_grants_follow_the_map() -> None:
     order = purge_order()
     assert order == [
         "audit.audit_events",
+        # WP-4.2: a task row references its run, a run its plan.
+        "runtime.outbox",
+        "runtime.agent_runs",
+        "runtime.task_runs",
+        "runtime.workflow_runs",
+        "runtime.plans",
         # WP-3.2: an attempt references the decision that allowed it, so attempts and their outputs go first.
         "runtime.task_outputs",
         "runtime.tool_executions",

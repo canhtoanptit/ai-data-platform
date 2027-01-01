@@ -8,7 +8,7 @@ from aep import __version__
 from aep.api.errors import install_error_handlers
 from aep.api.middleware import BodyLimitMiddleware, CorrelationMiddleware
 from aep.api.ratelimit import RateLimiter
-from aep.api.routers import admin, capabilities, conversations, health, me, registry, requests
+from aep.api.routers import admin, capabilities, conversations, health, me, registry, requests, workflows
 from aep.common.settings import Settings, load_settings
 from aep.observability.logging import configure_logging
 from aep.runtime.container import Container, build_container
@@ -77,6 +77,7 @@ def create_app(container: Container | None = None, *, settings: Settings | None 
     app.include_router(admin.router)
     app.include_router(requests.router)
     app.include_router(conversations.router)
+    app.include_router(workflows.router)
     return app
 
 

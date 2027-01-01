@@ -12,6 +12,7 @@ from pydantic import Field, StringConstraints, model_validator
 
 from aep.common.errors import ErrorInfo
 from aep.common.hashing import canonical_json
+from aep.common.plan import PlanIssue
 from aep.common.routing_types import EntityValue
 from aep.common.text import MAX_INPUT_CHARACTERS
 from aep.common.types import Channel, ContractModel, JsonValue, StrictBody, UsageSummary
@@ -147,6 +148,38 @@ class ProposedAction(ContractModel):
     expires_at: datetime
 
 
+class ClarificationView(ContractModel):
+    question: str
+    missing: list[str] = Field(default_factory=list)
+    options: list[str] = Field(default_factory=list)
+
+
+PartStatus = Literal["answered", "failed", "needs_input", "deferred", "refused"]
+DeferredReason = Literal["own_request", "depends_on_previous", "too_many_parts"]
+
+
+class OutputPart(ContractModel):
+    """One part of a compound request's answer (02 §5.2 `parts[]`, §8.7), in message order. `output` — the
+    answer its own capability produced, the shape of a top-level output without `parts` — for `answered`;
+    `clarification` for `needs_input`; `error` for `failed` and `refused`; `reason` for `deferred`. `intent`
+    and `capability` are what the part routed to, and absent for a refusal that must not say what it is about
+    (02 §12.4), as a single request's `routing` is."""
+
+    index: int
+    text: str
+    status: PartStatus
+    reason: DeferredReason | None = None
+    intent: str | None = None
+    capability: str | None = None
+    output: "RequestOutput | None" = None
+    clarification: ClarificationView | None = None
+    error: ErrorInfo | None = None
+
+
+def _no_parts(parts: list[OutputPart]) -> bool:
+    return not parts
+
+
 class RequestOutput(ContractModel):
     text: str
     data: dict[str, JsonValue] = Field(default_factory=dict)
@@ -155,12 +188,12 @@ class RequestOutput(ContractModel):
     artifacts: list[Artifact] = Field(default_factory=list)
     proposed_actions: list[ProposedAction] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
+    # A compound request's parts (02 §5.2): "compound requests only", so an output without any — every other
+    # answer, and each part's own — is written without the key, exactly as before parts existed.
+    parts: list[OutputPart] = Field(default_factory=list, exclude_if=_no_parts)
 
 
-class ClarificationView(ContractModel):
-    question: str
-    missing: list[str] = Field(default_factory=list)
-    options: list[str] = Field(default_factory=list)
+OutputPart.model_rebuild()
 
 
 class ConfirmationView(ContractModel):
@@ -208,7 +241,8 @@ class PlanTaskView(ContractModel):
 
 class PlanValidationView(ContractModel):
     valid: bool
-    issues: list[str] = Field(default_factory=list)
+    # The validator's issues as it wrote them (02 §9.3): codes, task ids, names and paths, never a value.
+    issues: list[PlanIssue] = Field(default_factory=list)
     approvals_required: list[str] = Field(default_factory=list)
     estimated: dict[str, JsonValue] = Field(default_factory=dict)
 

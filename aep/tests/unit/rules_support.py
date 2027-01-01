@@ -111,3 +111,42 @@ def build(tmp_path: Path, c: Case) -> PackBuilder:
     for step in c.steps:
         step(b)
     return b
+
+
+# A capability a declared dependency holds, as the registry keeps it (08 §12: SF4, C9 and K13 read it as they
+# read the pack's own). `dependency(...)` declares `dep_pack`; `registered(...)` is the `existing` to pass.
+DEP_CAPABILITY = "dep.sales.read"
+DEP_INPUT = {"type": "object", "required": ["period"], "properties": {"period": {"type": "string"}}}
+
+
+def dependency() -> Step:
+    return edit("pack.yaml", **{"spec.dependsOn": [{"id": "dep_pack", "version": ">=1.0.0"}]})
+
+
+def registered(execution_type: str = "tool", **risk: Any) -> dict[Any, Any]:
+    from aep.registry.contract_hash import Contract
+    from aep.registry.rules.context import ExistingItem
+
+    spec: dict[str, Any] = {
+        "domain": "dep",
+        "executionType": execution_type,
+        "routable": False,
+        "implementation": (
+            {"agentRef": "dep.analyst@1"} if execution_type == "agent" else {"toolRef": "dep_tool.read@1"}
+        ),
+        "authorization": {"permission": "dep.read"},
+        "risk": {"tier": "R1", "idempotent": True, **risk},
+        "approval": {"mode": "none"},
+        "response": {"mode": "passthrough"},
+    }
+    contract = Contract(spec, DEP_INPUT, {"type": "object"})
+    return {("Capability", DEP_CAPABILITY): ExistingItem("dep_pack", "1.0.0", contract)}
+
+
+def unreadable() -> dict[Any, Any]:
+    """The dependency's capability as an earlier platform stored it: a manifest today's model cannot read."""
+    from aep.registry.contract_hash import Contract
+    from aep.registry.rules.context import ExistingItem
+
+    contract = Contract({"executionType": "tool", "risk": {"sideEffect": False, "tier": "R1"}}, DEP_INPUT)
+    return {("Capability", DEP_CAPABILITY): ExistingItem("dep_pack", "1.0.0", contract)}

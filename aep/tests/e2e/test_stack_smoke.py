@@ -1,7 +1,7 @@
 """Smoke test of the local stack (WP-0.2): every subsystem answers, and Keycloak issues the tokens the design
 rests on (04 §2.1-§2.4, §3.8).
 
-Needs `make stack-up && make aep-up`. A test whose service is unreachable skips and says so. People's tokens
+Needs `make aep-up`. A test whose service is unreachable skips and says so. People's tokens
 come from a scripted browser sign-in, `aep.devtools.dev_token` — through `make aep-token` where the work
 package names it, so the Makefile target is exercised too. No client of the realm accepts the password grant.
 Nothing here changes the realm except `bootstrap.py`, which is idempotent.
@@ -30,7 +30,7 @@ REPO = Path(__file__).resolve().parents[3]
 REALM_FILE = REPO / "deploy" / "keycloak" / "aep-realm.json"
 BOOTSTRAP = REPO / "deploy" / "keycloak" / "bootstrap.py"
 
-POSTGRES_PORT = int(os.environ.get("POSTGRES_PORT", "5432"))
+AEP_PG_PORT = int(os.environ.get("AEP_PG_PORT", "5440"))
 KEYCLOAK_PORT = int(os.environ.get("KEYCLOAK_PORT", "8180"))
 OPA_PORT = int(os.environ.get("OPA_PORT", "8181"))
 LITELLM_PORT = int(os.environ.get("LITELLM_PORT", "4001"))
@@ -44,11 +44,11 @@ LITELLM_MASTER_KEY = os.environ.get("LITELLM_MASTER_KEY", "sk-aep-dev-master")
 DEV_SECRETS = {"aep-console": "aep-console-dev-secret", "kb-sync-acme": "kb-sync-acme-dev-secret"}
 
 ROOT_DSN = "host=localhost port={port} dbname={db} user={user} password={password} connect_timeout=3"
-POSTGRES_USER = os.environ.get("POSTGRES_USER", "platform")
-POSTGRES_PASSWORD = os.environ.get("POSTGRES_PASSWORD", "platform")
-POSTGRES_DB = os.environ.get("POSTGRES_DB", "platform")
+AEP_PG_SUPERUSER = os.environ.get("AEP_PG_SUPERUSER", "aep_admin")
+AEP_PG_PASSWORD = os.environ.get("AEP_PG_PASSWORD", "aep_admin")
+ADMIN_DB = "postgres"
 
-UP = "run `make stack-up && make aep-up`"
+UP = "run `make aep-up`"
 
 
 # --- reaching the stack -----------------------------------------------------------------------------------
@@ -135,21 +135,20 @@ def audiences(token_claims: dict[str, Any]) -> list[str]:
 
 
 def test_databases_and_roles_exist() -> None:
-    require("postgres", POSTGRES_PORT)
-    dsn = ROOT_DSN.format(port=POSTGRES_PORT, db=POSTGRES_DB, user=POSTGRES_USER, password=POSTGRES_PASSWORD)
+    require("postgres", AEP_PG_PORT)
+    dsn = ROOT_DSN.format(port=AEP_PG_PORT, db=ADMIN_DB, user=AEP_PG_SUPERUSER, password=AEP_PG_PASSWORD)
     with psycopg.connect(dsn) as conn:
         databases = {row[0] for row in conn.execute("select datname from pg_database")}
         assert {"aep", "aep_test", "keycloak", "litellm"} <= databases
 
         roles = dict(
             conn.execute(
-                "select rolname, rolbypassrls from pg_roles"
-                " where rolname like 'aep\\_%' or rolname = 'cube_reader'"
+                "select rolname, rolbypassrls from pg_roles where rolname like 'aep\\_%%' and rolname <> %s",
+                (AEP_PG_SUPERUSER,),
             ).fetchall()
         )
         platform_roles = {"aep_migrator", "aep_app", "aep_control", "aep_ops", "aep_auditor", "aep_purge"}
         assert {name for name in roles if name.startswith("aep_")} == platform_roles
-        assert "cube_reader" in roles
         assert roles["aep_ops"] is True
         assert [name for name, bypass in roles.items() if bypass and name != "aep_ops"] == []
 
@@ -161,7 +160,7 @@ def test_databases_and_roles_exist() -> None:
         assert memberships == [], f"request-path roles must inherit nothing: {memberships}"
 
     with psycopg.connect(
-        ROOT_DSN.format(port=POSTGRES_PORT, db="aep", user=POSTGRES_USER, password=POSTGRES_PASSWORD)
+        ROOT_DSN.format(port=AEP_PG_PORT, db="aep", user=AEP_PG_SUPERUSER, password=AEP_PG_PASSWORD)
     ) as conn:
         assert conn.execute("select 1 from pg_extension where extname = 'vector'").fetchone() == (1,)
 

@@ -49,11 +49,13 @@ from aep.runtime.container import (
     build_administration,
     build_container,
     build_invoker,
+    build_orchestration,
     build_request_stage,
     tenant_cache,
     valkey_client,
 )
 from aep.storage.engine import Engines
+from aep.storage.outbox import Outbox
 from aep.storage.repositories.admin import AdminStore
 from tests.support.context import make_ctx
 from tests.support.determinism import FixedClock
@@ -161,6 +163,19 @@ class World:
             self.settings, engines, self.clock, audit, self.registry.cache, policy, valkey
         )
         background = asyncio.TaskGroup()
+        outbox = Outbox(engines, self.clock)
+        orchestration = build_orchestration(
+            self.settings,
+            engines,
+            self.clock,
+            audit,
+            self.registry.cache,
+            invoker,
+            permissions,
+            tenants,
+            outbox,
+            background,
+        )
         conversations, requests = build_request_stage(
             engines,
             self.clock,
@@ -171,6 +186,8 @@ class World:
             invoker,
             background,
             self.settings,
+            outbox=outbox,
+            finisher=orchestration.finisher,
         )
         self.container = Container(
             settings=self.settings,
@@ -202,6 +219,10 @@ class World:
             requests=requests,
             models=FakeModelGateway(),
             invoker=invoker,
+            outbox=outbox,
+            workflows=orchestration.workflows,
+            execution=orchestration.execution,
+            finalizer=orchestration.finalizer,
             background=background,
         )
         self.app = create_app(self.container)

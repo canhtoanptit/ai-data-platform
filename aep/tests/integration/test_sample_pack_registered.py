@@ -55,7 +55,14 @@ async def test_weather_capability_discoverable_by_alice(
     client: httpx.AsyncClient, token_headers: TokenHeaders, sample: None
 ) -> None:
     alice = token_headers("alice")
-    assert await listed(client, alice) == ["weather.current.read"]
+    # The planner's two reads are routable too (usecases/01 §1.1), reached through the plan intent; since
+    # WP-4.4 the briefing agent's capability.
+    assert await listed(client, alice) == [
+        "analytics.compare_periods",
+        "sales.revenue.read",
+        "sample.briefing.create",
+        "weather.current.read",
+    ]
     one = await client.get("/v1/capabilities/weather.current.read", headers=alice)
     assert one.status_code == 200, one.text
     assert one.json()["capability_id"] == "weather.current.read"
@@ -81,14 +88,25 @@ async def test_seed_leaves_sample_pack_active_and_enabled_for_acme(db: Settings,
             cursor = await conn.execute(
                 "select pack_id, version, status, trust_tier from control.domain_pack_releases"
             )
-            # 1.1.0 since WP-3.1: the sample pack's policy file is new content, and a release never changes.
-            assert await cursor.fetchall() == [("sample_pack", "1.1.0", "active", "trusted_in_process")]
+            # 1.5.0 since WP-4.5's second round: the mock model's compound fixture; the briefing's agent and
+            # capability 2.1.0, the comparison's capability and tool 2.3.0. (1.4.0 since WP-4.4's second
+            # round: the briefing answers as `answer`, its agent and capability 2.0.0; 1.3.0: the briefing
+            # agent, its capability and intent; 1.2.1 since WP-4.3: the planner's capabilities, then the
+            # comparison's arithmetic and bound inputs — the comparison's capability and tool 2.0.0, then
+            # 2.2.0: its percentage became nullable, a changed type.) Every other item is 1.5.0: an item
+            # version belongs to one release (00-plan rule 7a), and a release never changes.
+            assert await cursor.fetchall() == [("sample_pack", "1.5.0", "active", "trusted_in_process")]
             cursor = await conn.execute(
                 "select tenant_id, pack_id, enabled from control.tenant_packs order by 1"
             )
             assert await cursor.fetchall() == [("acme", "sample_pack", True)]
             events = await count(conn, "select count(*) from audit.audit_events")
-        assert await pack_bindings("acme", "sample_pack") == [("role:employee", "weather.read", "active")]
+        assert await pack_bindings("acme", "sample_pack") == [
+            ("role:employee", "analytics.compare", "active"),
+            ("role:employee", "sales.revenue.read", "active"),
+            ("role:employee", "sample.briefing.read", "active"),
+            ("role:employee", "weather.read", "active"),
+        ]
         second = await seed(engines, settings)
         assert (second.packs, second.pack_enablements, second.role_bindings, second.tenants) == (0, 0, 0, 0)
         async with admin_conn() as conn:

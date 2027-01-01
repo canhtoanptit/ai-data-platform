@@ -51,7 +51,7 @@ from aep.common.ids import IdPrefix, new_id
 from aep.common.types import Actor, ContractModel, Principal, RequestContext
 from aep.observability import counters
 from aep.policies.models import PolicyDecision, PolicyResource
-from aep.policies.resources import tenant_resource
+from aep.policies.resources import owned_resource, tenant_resource
 from aep.policies.scopes import has_permission
 from aep.runtime.container import Container
 from aep.storage.session import PLATFORM_TENANT, is_tenant_id
@@ -291,6 +291,21 @@ def require_permission(action: str, resource: ResourceFor) -> Callable[..., Awai
         return await container.policy.require(action, resource(ctx, request), ctx)
 
     return dependency
+
+
+async def require_owned(
+    action: str, kind: str, resource_id: str, owner_id: str, ctx: RequestContext, container: Container
+) -> None:
+    """The one check of a route on a person's own resource — a request and its event stream, a workflow run
+    and its cancel (02 §12.3): the policy engine decides `action` on the resource with its owner, and a
+    refusal is `404 resource.not_found`, what an id nobody has gets, so it never says the resource exists
+    (02 §12.5: the refusal is recorded like any other). Who besides the owner may pass is the policy's:
+    nobody for `request.read`, a tenant administrator or an auditor for `workflow.read`."""
+    decision = await container.policy.authorize(
+        action, owned_resource(kind, resource_id, ctx.tenant_id, owner_id), ctx
+    )
+    if not decision.allow:
+        raise PlatformError("resource.not_found")
 
 
 def machine_refusal(action: str) -> Callable[..., Awaitable[None]]:

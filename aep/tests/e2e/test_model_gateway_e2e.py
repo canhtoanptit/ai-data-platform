@@ -1,6 +1,6 @@
 """The model gateway through the running LiteLLM proxy to the mock model server (WP-2.2, 05 §12.4).
 
-Needs `make stack-up && make aep-up`; a test whose service is unreachable skips and says so, as in the other
+Needs `make aep-up`; a test whose service is unreachable skips and says so, as in the other
 end-to-end tests. The platform side is the real one: `LiteLLMGateway` with the profiles the seed wrote to
 `aep_test` and the real `UsageRecorder`; only the calls leave the process. No provider is involved.
 """
@@ -36,7 +36,7 @@ def require_litellm() -> None:
     try:
         socket.create_connection(("localhost", LITELLM_PORT), timeout=1).close()
     except OSError:
-        pytest.skip(f"litellm unreachable on localhost:{LITELLM_PORT} — run `make stack-up && make aep-up`")
+        pytest.skip(f"litellm unreachable on localhost:{LITELLM_PORT} — run `make aep-up`")
 
 
 @pytest.fixture

@@ -30,7 +30,7 @@ class CurrentWeatherOutput(BaseModel):
     provider: str
 
 
-@tool(id="weather_provider.current", version="1.1.0")
+@tool(id="weather_provider.current", version="1.5.0")
 async def current_weather(args: CurrentWeatherInput, ctx: ToolContext) -> CurrentWeatherOutput:
     observation = _OBSERVATIONS.get(args.location)
     if observation is None:

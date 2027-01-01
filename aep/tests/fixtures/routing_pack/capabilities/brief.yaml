@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: Capability
 metadata:
   id: rt.briefing.create
-  version: 1.0.0
+  version: 1.0.1
   owner: platform-samples
   title: Briefing
   description: Prepare a short briefing.

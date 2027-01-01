@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: analytics.compare
+  version: 2.3.0
+  owner: platform-samples
+  title: Analytics - compare two revenue results
+  description: A pure function of two revenue results - the change in total and by region.
+spec:
+  implementation:
+    type: python
+    entrypoint: sample_pack.tools.analytics:compare
+  inputSchema: schemas/compare-periods-input.json
+  outputSchema: schemas/compare-periods-output.json
+  permission: analytics.compare
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.analytics
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

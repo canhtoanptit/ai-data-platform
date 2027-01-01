@@ -48,6 +48,9 @@ class StoredOutput(ContractModel):
     workflow_id: str | None
     task_id: str | None
     expires_at: datetime
+    # What the executor stored beside the output (03 §7): for an agent, the run and the calls its answer
+    # cites (WP-4.4) — what the answer is rendered from again (`aep.response.stored.result_of`, WP-4.5).
+    evidence: dict[str, JsonValue] | None = None
 
 
 def _root(url: str) -> Path:
@@ -168,6 +171,7 @@ class OutputStore:
             workflow_id=row["workflow_id"],
             task_id=row["task_id"],
             expires_at=row["expires_at"],
+            evidence=row["evidence"],
         )
 
     async def _write(self, tenant_id: str, output_ref: str, data: bytes) -> str:

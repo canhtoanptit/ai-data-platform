@@ -9,6 +9,12 @@ written whether the call worked or not; what it used is added to the request's b
 The proxy's answer is trusted for nothing. A body that is not the object it should be — whatever the status:
 LiteLLM answers an upstream 422 with HTTP 200 and `null` when `drop_params` is on (07 §3.2) — is an
 upstream error, `model.unavailable`, never an empty answer. Text the provider wrote is never put in an error.
+
+A tool call whose arguments are not one JSON object — not JSON (an empty text included), an array, or JSON
+holding a NaN or an infinity, which Python's parser would otherwise admit — does not fail the reply: `chat`
+returns it with `arguments = {}` and `malformed = True` (02 §15), so that the agent loop answers the model and
+the model can try again; the text is dropped. `structured`, which has no such conversation, still raises
+`model.output_invalid`.
 """
 
 import json
@@ -68,6 +74,27 @@ class _Lenient(BaseModel):
     """What is read of the proxy's JSON: the fields used, validated, the rest ignored."""
 
     model_config = ConfigDict(extra="ignore")
+
+
+def _refuse_constant(name: str) -> JsonValue:
+    raise ValueError(name)
+
+
+def _finite(text: str) -> float:
+    value = float(text)
+    if not math.isfinite(value):  # `1e999` parses as an infinity
+        raise ValueError(text)
+    return value
+
+
+def _tool_arguments(text: str) -> dict[str, JsonValue] | None:
+    """A tool call's arguments as the provider wrote them, when they are one JSON object with no NaN and no
+    infinity (02 §15); None otherwise — the call is then `malformed`."""
+    try:
+        value = json.loads(text, parse_constant=_refuse_constant, parse_float=_finite)
+    except (ValueError, RecursionError):
+        return None
+    return cast(dict[str, JsonValue], value) if isinstance(value, dict) else None
 
 
 class _RawFunction(_Lenient):
@@ -248,8 +275,13 @@ class LiteLLMGateway:
 
     async def structured(self, request: ChatRequest, schema: type[T], ctx: ModelCallContext) -> T:
         """Validate the reply against `schema`; on a failure make exactly one repair call that carries the
-        errors. A second failure is `model.output_invalid`. A reply is never handed on unvalidated."""
-        request = request.model_copy(update={"response_schema": schema.model_json_schema()})
+        errors. A second failure is `model.output_invalid`. A reply is never handed on unvalidated.
+
+        The schema sent is the request's own `response_schema` when the caller supplied one — a narrower
+        rendering of `schema`, such as the planner's with its capability ids as an `enum` (WP-4.3) — and
+        otherwise the one `schema` generates. The reply is validated against `schema` either way."""
+        if request.response_schema is None:
+            request = request.model_copy(update={"response_schema": schema.model_json_schema()})
         result = await self.chat(request, ctx)
         try:
             return schema.model_validate_json(result.content or "")
@@ -535,13 +567,15 @@ class LiteLLMGateway:
         choice = completion.choices[0]
         calls: list[ModelToolCall] = []
         for raw_call in choice.message.tool_calls or []:
-            try:
-                arguments = json.loads(raw_call.function.arguments or "{}")
-            except ValueError:
-                raise PlatformError("model.output_invalid", details={"reason": "tool_arguments"}) from None
-            if not isinstance(arguments, dict):
-                raise PlatformError("model.output_invalid", details={"reason": "tool_arguments"})
-            calls.append(ModelToolCall(id=raw_call.id, name=raw_call.function.name, arguments=arguments))
+            arguments = _tool_arguments(raw_call.function.arguments)
+            calls.append(
+                ModelToolCall(
+                    id=raw_call.id,
+                    name=raw_call.function.name,
+                    arguments=arguments if arguments is not None else {},
+                    malformed=arguments is None,
+                )
+            )
         usage = _usage(completion.usage)
         result = ChatResult(
             content=choice.message.content,

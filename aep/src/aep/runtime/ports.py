@@ -10,13 +10,15 @@ because `aep.approvals` implements them and may not import `runtime`.
 """
 
 from collections.abc import Mapping
+from dataclasses import dataclass, field
 from typing import Protocol
 
 from aep.common.errors import ErrorInfo, PlatformError
 from aep.common.i18n import t
+from aep.common.plan import Plan, PlanValidationReport
 from aep.common.request_models import RequestBody, RequestOutput
 from aep.common.routing_types import IntentResult, Routed, RoutingDecision
-from aep.common.types import JsonValue, RequestContext
+from aep.common.types import JsonValue, RequestContext, Taint
 from aep.memory.context_window import ConversationContext
 
 NULL_DECISION_TABLE_VERSION = "null-router/1"
@@ -30,6 +32,10 @@ class Understanding(Protocol):
     async def understand(
         self, ctx: RequestContext, text: str, window: ConversationContext
     ) -> IntentResult: ...
+
+    async def understand_part(self, ctx: RequestContext, text: str) -> IntentResult:
+        """One part of a compound request (02 §8.7): `allow_parts=False` and no conversation (WP-4.5)."""
+        ...
 
 
 class Router(Protocol):
@@ -47,9 +53,19 @@ class Router(Protocol):
     ) -> Routed: ...
 
 
+@dataclass(frozen=True)
+class ExecutorResult:
+    """What an `Executor` ran came to: the output, and the taint its result adds to the request (02 §20.7:
+    untrusted content and its sources). The request ends with its own taint merged with this one, so that
+    what the answer read taints the assistant message on every path, not only the planned one (04 §7.2)."""
+
+    output: RequestOutput
+    taint: Taint = field(default_factory=Taint)
+
+
 class Executor(Protocol):
-    """Runs what routing chose and returns its output. `arguments` are a structured call's own
-    (`invoke.arguments`); a message's come from the decision's entities."""
+    """Runs what routing chose and returns its output with the taint its result adds. `arguments` are a
+    structured call's own (`invoke.arguments`); a message's come from the decision's entities."""
 
     async def execute(
         self,
@@ -58,7 +74,17 @@ class Executor(Protocol):
         *,
         message: str | None,
         arguments: Mapping[str, JsonValue] | None = None,
-    ) -> RequestOutput: ...
+    ) -> ExecutorResult: ...
+
+
+class Planning(Protocol):
+    """`PlanningService.plan` (WP-4.3): the normalised, valid plan of a planned request and its report, or
+    `PlanRejected`. `goal` and `user_text` are not in the routing decision (which is stored): the request
+    service hands them over from what routing returned and from the conversation window."""
+
+    async def plan(
+        self, ctx: RequestContext, decision: RoutingDecision, *, goal: str, user_text: str
+    ) -> tuple[Plan, PlanValidationReport]: ...
 
 
 class Responder(Protocol):
@@ -114,7 +140,7 @@ class NullExecutor:
         *,
         message: str | None,
         arguments: Mapping[str, JsonValue] | None = None,
-    ) -> RequestOutput:
+    ) -> ExecutorResult:
         raise PlatformError("internal.error", "execution is not available in this build")
 
 

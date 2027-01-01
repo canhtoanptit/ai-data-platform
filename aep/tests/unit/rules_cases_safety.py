@@ -1,10 +1,11 @@
-"""Failing mutations for the safety rules SF1-SF31."""
+"""Failing mutations for the safety rules SF1-SF33."""
 
 from typing import Any
 
 from aep.common.hosts import DeploymentHosts
 from tests.unit.rules_support import (
     DELETE,
+    DEP_CAPABILITY,
     KNOW_POL,
     KNOW_PUSH,
     MIN_CAP,
@@ -14,7 +15,10 @@ from tests.unit.rules_support import (
     Case,
     call,
     case,
+    dependency,
     edit,
+    registered,
+    unreadable,
     write,
     write_yaml,
 )
@@ -36,6 +40,20 @@ MIN_TOOL_OUT = "schemas/weather-provider-output.json"
 
 PUSH = KNOW_PUSH
 OTHER_HOSTS = DeploymentHosts(first_party_hosts=["api", "cube"], internal_hosts=["localhost", "10.0.0.5"])
+
+
+MIN_CAP_IN = "schemas/weather-current-input.json"
+
+
+def _policy_reads(*names: str, **props: Any):  # type: ignore[no-untyped-def]
+    """valid_minimal's capability with `policyArguments` set to `names`, and `props` added to its input."""
+
+    def apply(b: Any) -> None:
+        edit(MIN_CAP, **{"spec.authorization.policyArguments": list(names)})(b)
+        if props:
+            call(MIN_CAP_IN, lambda d: d["properties"].update(props))(b)
+
+    return apply
 
 
 def _tool_in(**props: Any):  # type: ignore[no-untyped-def]
@@ -350,8 +368,41 @@ CASES: list[Case] = [
         "valid_semantic",
         edit(ASK_AGENT, **{"spec.allowedCapabilities.2": "collections.metrics.ask"}),
     ),
+    case(
+        "agent-allows-a-dependencys-agent",
+        "SF4",
+        "valid_semantic",
+        dependency(),
+        call(ASK_AGENT, lambda d: d["spec"]["allowedCapabilities"].append(DEP_CAPABILITY)),
+        existing=registered("agent"),
+    ),
+    case(
+        "agent-allows-a-dependencys-write",
+        "SF4",
+        "valid_semantic",
+        dependency(),
+        call(ASK_AGENT, lambda d: d["spec"]["allowedCapabilities"].append(DEP_CAPABILITY)),
+        existing=registered("tool", sideEffect=True, tier="R2"),
+    ),
+    case(
+        "agent-allows-a-dependencys-capability-that-cannot-be-read",
+        "SF4",
+        "valid_semantic",
+        dependency(),
+        call(ASK_AGENT, lambda d: d["spec"]["allowedCapabilities"].append(DEP_CAPABILITY)),
+        existing=unreadable(),
+    ),
     # SF5 -----------------------------------------------------------------------------------------
     case("max-steps-500", "SF5", "valid_semantic", edit(ASK_AGENT, **{"spec.limits.maxSteps": 500})),
+    case("max-steps-0", "SF5", "valid_semantic", edit(ASK_AGENT, **{"spec.limits.maxSteps": 0})),
+    case("max-tool-calls-0", "SF5", "valid_semantic", edit(ASK_AGENT, **{"spec.limits.maxToolCalls": 0})),
+    case(
+        "max-runtime-below-one",
+        "SF5",
+        "valid_semantic",
+        edit(ASK_AGENT, **{"spec.limits.maxRuntimeSeconds": -5}),
+    ),
+    case("tool-timeout-zero", "SF5", "valid_minimal", edit(MIN_TOOL, **{"spec.timeoutSeconds": 0})),
     case(
         "long-term-memory", "SF5", "valid_semantic", edit(ASK_AGENT, **{"spec.memory.longTermMemory": True})
     ),
@@ -1234,6 +1285,46 @@ CASES: list[Case] = [
         "valid_minimal",
         edit(MIN_TOOL, **{"spec.connector.auth.secret": "secret://pack.other_pack/api_key"}),
     ),
+    # SF33 ----------------------------------------------------------------------------------------
+    case("policy-reads-a-name-the-input-does-not-have", "SF33", "valid_minimal", _policy_reads("nope")),
+    case("policy-reads-unbounded-text", "SF33", "valid_minimal", _policy_reads("location")),
+    case(
+        "policy-reads-text-of-257-characters",
+        "SF33",
+        "valid_minimal",
+        _policy_reads("note", note={"type": "string", "maxLength": 257}),
+    ),
+    case(
+        "policy-reads-an-object",
+        "SF33",
+        "valid_minimal",
+        _policy_reads(
+            "filters",
+            filters={
+                "type": "object",
+                "additionalProperties": False,
+                "properties": {"a": {"type": "string"}},
+            },
+        ),
+    ),
+    case(
+        "policy-reads-an-array",
+        "SF33",
+        "valid_minimal",
+        _policy_reads("codes", codes={"type": "array", "items": {"type": "integer"}}),
+    ),
+    case(
+        "policy-reads-a-branch",
+        "SF33",
+        "valid_minimal",
+        _policy_reads("either", either={"anyOf": [{"type": "integer"}, {"type": "string"}]}),
+    ),
+    case(
+        "policy-reads-an-enum-of-objects",
+        "SF33",
+        "valid_minimal",
+        _policy_reads("shape", shape={"enum": [{"a": 1}]}),
+    ),
     # SF31 ----------------------------------------------------------------------------------------
     case("api-key-without-a-basis", "SF31", "valid_action", _api_key(None)),
     case("api-key-with-a-basis-of-10", "SF31", "valid_action", _api_key("x" * 10)),
@@ -1246,6 +1337,31 @@ CASES: list[Case] = [
 ]
 
 PASSING: list[Case] = [
+    # SF33: what policy may read
+    case("policy-reads-an-enum", "SF33", "valid_minimal", _policy_reads("units")),
+    case(
+        "policy-reads-scalars-and-bounded-strings",
+        "SF33",
+        "valid_minimal",
+        _policy_reads(
+            "urgent",
+            "count",
+            "amount",
+            "due",
+            "ref",
+            "code",
+            "kind",
+            "short",
+            urgent={"type": "boolean"},
+            count={"type": ["integer", "null"]},
+            amount={"type": "number"},
+            due={"type": "string", "format": "date"},
+            ref={"type": "string", "format": "uuid"},
+            code={"type": "string", "maxLength": 256},
+            kind={"type": "string", "const": "x"},
+            short={"type": "string", "maxLength": 8},
+        ),
+    ),
     case(
         "nested-quantifier-is-harmless-in-a-linear-time-engine",
         "SF11",

@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: Capability
 metadata:
   id: collections.metrics.ask
-  version: 1.0.0
+  version: 1.0.1
   owner: platform-samples
   title: Ask the metrics
   description: Answer a metric question.

@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: Agent
 metadata:
   id: collections.case_advisor
-  version: 1.0.0
+  version: 1.0.1
   owner: platform-samples
   title: Case advisor
   description: Reads a case and may propose recording a promise.

@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: testing.write_request
+  version: 1.0.0
+  owner: platform-tests
+  title: Write a testing note
+  description: The user asks to record one word with the side-effecting testing write.
+spec:
+  strategy: single
+  capabilities:
+  - testing.write.run
+  examples:
+  - write note alpha
+  - please write note bravo
+  - write note charlie now
+  - can you write note delta
+  - write note epsilon for me
+  - I want to write note foxtrot
+  - write note golf today
+  - go and write note hotel
+  negativeExamples: []
+  patterns:
+  - \bwrite\s+note\b
+  excludePatterns: []
+  entities:
+  - name: note
+    type: testing.note_text
+    required: true
+    mapsTo: text
+    prompt:
+      en: What should the note say?

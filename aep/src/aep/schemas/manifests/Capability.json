@@ -520,6 +520,7 @@
         },
         "timeoutSeconds": {
           "default": 10,
+          "minimum": 1,
           "title": "Timeoutseconds",
           "type": "integer"
         }
@@ -571,6 +572,13 @@
     "Planning": {
       "additionalProperties": false,
       "properties": {
+        "boundInputs": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Boundinputs",
+          "type": "array"
+        },
         "freeTextInputs": {
           "items": {
             "type": "string"

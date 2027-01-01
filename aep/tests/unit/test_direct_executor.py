@@ -34,7 +34,7 @@ def decision(**fields: object) -> RoutingDecision:
         "intent_confidence": 0.95,
         "entities": {"location": EntityValue(type="sample.location", value="hanoi", raw="Hanoi")},
         "capability": "weather.current.read",
-        "capability_version": "1.1.0",
+        "capability_version": "1.5.0",
         "candidates": [],
         "planner_required": False,
         "approval_required": False,
@@ -53,7 +53,7 @@ async def test_a_message_is_run_with_its_entities_as_arguments_and_its_text() ->
     result = await executor(caller, RecordingSleeper()).run(decision(), make_ctx("alice"), message="weather?")
     assert result.output == {"temperature_c": 24}
     [call] = caller.calls
-    assert call.capability_id == "weather.current.read" and call.capability_version == "1.1.0"
+    assert call.capability_id == "weather.current.read" and call.capability_version == "1.5.0"
     assert call.arguments == {"location": "hanoi"}  # what `mapsTo` says; `inputDefaults` are the invoker's
     assert (call.scope_id, call.task_id, call.message) == (make_ctx().request_id, "direct", "weather?")
 
@@ -101,7 +101,7 @@ async def test_a_refused_preflight_raises_its_own_error_and_runs_nothing() -> No
 async def test_a_call_that_needs_approval_is_not_run() -> None:
     spec = ApprovalSpec(
         capability_id="weather.current.read",
-        capability_version="1.1.0",
+        capability_version="1.5.0",
         arguments={},
         payload_hash="h",
         approver_principals=["role:approver"],

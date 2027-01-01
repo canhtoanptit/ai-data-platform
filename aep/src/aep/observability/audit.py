@@ -82,6 +82,8 @@ AUDIT_EVENT_TYPES: frozenset[str] = frozenset(
         "model.profile_pinned",
         "registry.release_submitted",
         "registry.transition",
+        "evaluation.started",
+        "guards.containment_started",
         "tenant.pack_changed",
         "tenant.role_bindings_changed",
         "tenant.settings_changed",

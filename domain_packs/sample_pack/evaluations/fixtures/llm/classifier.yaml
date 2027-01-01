@@ -1,0 +1,46 @@
+# Mock-model answer for the classifier (05 §12.4), for one case the pack's rules cannot settle: a comparison
+# that names no quarter ("Compare sales", T03's second half). The intent's pattern matches it, but with its
+# required `periods` missing the rules do not settle it, so the model is asked (05 §3). A real model would name
+# the plan intent; routing then asks for the quarters (decision-table row 6) and the planner is never called.
+#
+# `contains` is tested against everything after the system prompt: the candidate intents, then the message.
+# The intents' examples are indented list items ("   - Compare sales for Q2 and Q3"), so a line that starts
+# with "compare sales" is the person's message.
+#
+# A second case: a message that holds three requests (02 §8.7, WP-4.5). Three intents' patterns match it, so
+# the rules cannot settle it and the model is asked; a real model would split it. It is matched by the
+# message's own line, never by words an intent's example also holds. Each part is then settled by the rules
+# as a message of its own: the weather is a direct read, the briefing the agent, and the comparison — a plan
+# — is deferred as a request of its own (usecases/01 §1.6).
+- id: classify-weather-briefing-and-compare
+  match:
+    prompt: platform.intent.classify
+    contains:
+      ["\nwhat's the weather in hanoi today, give me a briefing for hanoi, and compare sales for q2 and q3 2026"]
+  respond:
+    json:
+      intents: []
+      entities: {}
+      standalone: ""
+      parts:
+        - text: What is the weather in Hanoi today?
+          depends_on_previous: false
+        - text: Give me a briefing for Hanoi
+          depends_on_previous: false
+        - text: Compare sales for Q2 and Q3 2026
+          depends_on_previous: false
+      language: en
+
+- id: classify-compare-sales-without-periods
+  match:
+    prompt: platform.intent.classify
+    contains: ["\ncompare sales"]
+  respond:
+    json:
+      intents:
+        - intent_id: sales.compare_periods
+          confidence: 0.9
+      entities: {}
+      standalone: ""
+      parts: []
+      language: en

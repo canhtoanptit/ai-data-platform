@@ -22,6 +22,19 @@ HOSTS = DeploymentHosts(first_party_hosts=["api", "cube"], internal_hosts=["loca
 TODAY_CLOCK = FixedClock()  # 2026-12-06
 
 
+class _PackDumper(yaml.SafeDumper):
+    """A pack holds no anchor or alias (`aep.sdk.pack_yaml`): a value a test repeats is written out each time,
+    where PyYAML would write `&id001` and `*id001`."""
+
+    def ignore_aliases(self, data: Any) -> bool:
+        return True
+
+
+def dump_pack_yaml(data: Any) -> str:
+    """YAML a pack may hold, for a test that writes a pack file."""
+    return yaml.dump(data, Dumper=_PackDumper, sort_keys=False, allow_unicode=True)
+
+
 class PackBuilder:
     """A copy of a fixture pack, named as the pack is (its directory must equal its id)."""
 
@@ -41,7 +54,7 @@ class PackBuilder:
         return self
 
     def write_yaml(self, rel: str, data: Any) -> "PackBuilder":
-        return self.write_text(rel, yaml.safe_dump(data, sort_keys=False, allow_unicode=True))
+        return self.write_text(rel, dump_pack_yaml(data))
 
     def write_json(self, rel: str, data: Any) -> "PackBuilder":
         return self.write_text(rel, json.dumps(data, indent=2) + "\n")
@@ -67,7 +80,7 @@ class PackBuilder:
         elif p.suffix == ".json":
             p.write_text(json.dumps(doc, indent=2) + "\n", encoding="utf-8")
         else:
-            p.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+            p.write_text(dump_pack_yaml(doc), encoding="utf-8")
         return self
 
     def load(self) -> PackBundle:

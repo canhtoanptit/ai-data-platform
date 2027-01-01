@@ -1,4 +1,4 @@
-"""Safety rules SF1-SF32 (08 §12). Every one is an error: a pack that breaks one does not become routable.
+"""Safety rules SF1-SF33 (08 §12). Every one is an error: a pack that breaks one does not become routable.
 
 SF9 (the policy file, 04 §4.4) runs the OPA command line through `aep.policies.bundle.check_pack_files`: the
 structure of the policy file from `opa parse`, then `opa check --strict` and `opa test` of the policy and its
@@ -10,9 +10,11 @@ imports it.
 
 import ipaddress
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from typing import Any
 from urllib.parse import urlsplit
+
+from pydantic.alias_generators import to_camel
 
 from aep.common.hosts import (
     DEFAULT_PORTS,
@@ -35,6 +37,7 @@ from aep.registry.rules.context import CLASSIFICATIONS, Entry, Rule, RuleEnv, ti
 from aep.registry.rules.contracts import STEP_REF
 from aep.registry.rules.pycode import forbidden_in, parse_modules
 from aep.registry.rules.schemautil import (
+    Schema,
     at_path,
     canonical,
     deref,
@@ -165,23 +168,37 @@ def rule_SF3(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
 
 
 def rule_SF4(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """An agent's allow-list holds only reads: no side effect, tier R1 or lower, no agent or workflow."""
+    """An agent's allow-list holds only reads: no side effect, tier R1 or lower, no agent or workflow. Every
+    entry is checked wherever it is defined — this pack's capability by its manifest, a dependency's by the
+    item the registry holds; one that resolves to neither is R1's. A dependency's item whose manifest cannot
+    be read is refused: what cannot be shown to be a read is not one."""
     ix, out = env.ix, []
     for agent in ix.agents.values():
         for n, cid in enumerate(agent.spec.allowed_capabilities):
-            cap = ix.caps.get(cid)
-            if cap is None:
-                continue
+            found = ix.callee(cid)
             path = f"/spec/allowedCapabilities/{n}"
-            if cap.spec.risk.side_effect or tier_rank(cap.spec.risk.tier) > tier_rank("R1"):
+            if found is None:
+                if ix.external("Capability", cid) is not None:
+                    out.append(
+                        error(
+                            "SF4",
+                            agent.file,
+                            path,
+                            f"{cid} is registered by a dependency but its manifest cannot be read, so it "
+                            "cannot be shown to be read-only",
+                        )
+                    )
+                continue
+            spec, _ = found
+            if spec.risk.side_effect or tier_rank(spec.risk.tier) > tier_rank("R1"):
                 out.append(error("SF4", agent.file, path, f"{cid} is not read-only at tier R1 or lower"))
-            if cap.spec.execution_type in ("agent", "workflow"):
+            if spec.execution_type in ("agent", "workflow"):
                 out.append(
                     error(
                         "SF4",
                         agent.file,
                         path,
-                        f"{cid} is an {cap.spec.execution_type}: an agent calls neither",
+                        f"{cid} is an {spec.execution_type}: an agent calls neither",
                     )
                 )
     return out
@@ -193,13 +210,20 @@ MAX_APPROVAL_EXPIRY = 7 * 24 * 3600
 
 
 def rule_SF5(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """Limits stay within the maxima; an agent has at most 12 capabilities and no long-term memory."""
+    """Limits are at least 1 and stay within the maxima; an agent has at most 12 capabilities and no
+    long-term memory."""
     ix, out = env.ix, []
     for agent in ix.agents.values():
         lim = agent.spec.limits
         for key, cap_value in MAX_AGENT.items():
-            if getattr(lim, key) > cap_value:
-                out.append(error("SF5", agent.file, f"/spec/limits/{key}", f"{key} is at most {cap_value}"))
+            written = to_camel(key)
+            value = getattr(lim, key)
+            if value < 1:
+                out.append(error("SF5", agent.file, f"/spec/limits/{written}", f"{written} is at least 1"))
+            elif value > cap_value:
+                out.append(
+                    error("SF5", agent.file, f"/spec/limits/{written}", f"{written} is at most {cap_value}")
+                )
         if len(agent.spec.allowed_capabilities) > 12:
             out.append(
                 error(
@@ -219,13 +243,13 @@ def rule_SF5(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                 )
             )
     for cap in ix.caps.values():
-        if cap.spec.limits.timeout_seconds > MAX_TIMEOUT_SECONDS:
+        if not 1 <= cap.spec.limits.timeout_seconds <= MAX_TIMEOUT_SECONDS:
             out.append(
                 error(
                     "SF5",
                     cap.file,
                     "/spec/limits/timeoutSeconds",
-                    f"timeoutSeconds is at most {MAX_TIMEOUT_SECONDS}",
+                    f"timeoutSeconds is from 1 to {MAX_TIMEOUT_SECONDS}",
                 )
             )
         expiry = cap.spec.approval.expiry_seconds
@@ -239,13 +263,13 @@ def rule_SF5(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                 )
             )
     for tool in ix.tools.values():
-        if tool.spec.timeout_seconds > MAX_TIMEOUT_SECONDS:
+        if not 1 <= tool.spec.timeout_seconds <= MAX_TIMEOUT_SECONDS:
             out.append(
                 error(
                     "SF5",
                     tool.file,
                     "/spec/timeoutSeconds",
-                    f"timeoutSeconds is at most {MAX_TIMEOUT_SECONDS}",
+                    f"timeoutSeconds is from 1 to {MAX_TIMEOUT_SECONDS}",
                 )
             )
     return out
@@ -1439,6 +1463,66 @@ def rule_SF32(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
+_POLICY_SCALARS = frozenset({"boolean", "integer", "number"})
+_POLICY_FORMATS = frozenset({"date", "date-time", "uuid"})
+MAX_POLICY_STRING = 256
+
+
+def _policy_argument_problem(node: Any, root: Schema) -> str | None:
+    """Why a property may not be read by policy, or None when it may: a boolean, an integer, a number, or a
+    string bounded by an `enum`, a `const`, a `format` of date, date-time or uuid, or a `maxLength` of at most
+    256. `null` may stand beside any of them."""
+    s = deref(node, root)
+    if not isinstance(s, Mapping):
+        return "its schema is not a mapping"
+    types = types_of(s, root) - {"null"}
+    if "enum" in s or "const" in s:
+        values = s["enum"] if isinstance(s.get("enum"), list) else [s.get("const")]
+        if all(v is None or isinstance(v, str | int | float | bool) for v in values) and types <= (
+            _POLICY_SCALARS | {"string"}
+        ):
+            return None
+        return "its enum or const holds more than scalars"
+    if not types:
+        return "it declares no type"
+    if types <= _POLICY_SCALARS:
+        return None
+    if types != {"string"}:
+        shown = "/".join(sorted(types))
+        return f"it is {shown}; policy reads a boolean, an integer, a number or a bounded string"
+    if s.get("format") in _POLICY_FORMATS:
+        return None
+    limit = s.get("maxLength")
+    if isinstance(limit, int) and not isinstance(limit, bool) and limit <= MAX_POLICY_STRING:
+        return None
+    return (
+        "a string needs an enum, a const, a format of date, date-time or uuid, "
+        f"or a maxLength of at most {MAX_POLICY_STRING}"
+    )
+
+
+def rule_SF33(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """What policy reads of a call (`authorization.policyArguments`) is a handful of facts about it — stored
+    with every decision and shown to whoever reviews one (04 §4.4) — never its payload: each name is a
+    property of the input schema that is a boolean, an integer, a number, or a bounded string."""
+    ix, out = env.ix, []
+    for cap in ix.caps.values():
+        names = cap.spec.authorization.policy_arguments
+        if not names:
+            continue
+        schema, _ = ix.cap_schemas(cap)
+        declared = props(schema) if schema is not None else {}
+        for n, name in enumerate(names):
+            path = f"/spec/authorization/policyArguments/{n}"
+            if name not in declared:
+                out.append(error("SF33", cap.file, path, f"{name!r} is not a property of the input schema"))
+                continue
+            problem = _policy_argument_problem(declared[name], schema or {})
+            if problem is not None:
+                out.append(error("SF33", cap.file, path, f"{name!r}: {problem}"))
+    return out
+
+
 RULES: list[Rule] = [
     ("SF1", rule_SF1),
     ("SF2", rule_SF2),
@@ -1472,4 +1556,5 @@ RULES: list[Rule] = [
     ("SF30", rule_SF30),
     ("SF31", rule_SF31),
     ("SF32", rule_SF32),
+    ("SF33", rule_SF33),
 ]

@@ -1,8 +1,9 @@
 """Reading a pack from a directory (08 §2): safe YAML only, nothing executed, nothing outside the pack.
 
 `load_pack` never raises for a problem in the pack: it records each as an issue on the bundle and goes on,
-so one run of the validator reports every failure. It reads with `yaml.safe_load`, refuses symlinks and any
-path that leaves the pack's directory, and bounds every file it reads.
+so one run of the validator reports every failure. It reads YAML with `aep.sdk.pack_yaml` (safe, and no
+anchors, aliases or merge keys), refuses symlinks and any path that leaves the pack's directory, and bounds
+every file it reads.
 """
 
 import json
@@ -35,6 +36,7 @@ from aep.registry.manifests import (
     SemanticModelManifest,
     VerifiedQuery,
 )
+from aep.sdk.pack_yaml import PackYamlError, line_of, load_pack_yaml
 
 # Bounds on what a pack may make the loader read. Packs are reviewed text, not data stores: a file
 # beyond these is an error, not something to stream.
@@ -203,8 +205,9 @@ def referenced_files(manifests: list[LoadedManifest]) -> list[FileRef]:
 
 # What a request needs from the files a manifest names, besides the schemas (which become the item's
 # `input_schema` and `output_schema`) and a gazetteer (which becomes `spec.values`): the text of a template or
-# a prompt. A request never opens a pack's files (08 §2), so the installer copies these into the item.
-STORED_PREFIXES: tuple[str, ...] = ("templates/", "prompts/")
+# a prompt, and of a plan intent's plan examples, which the planner shows the model (WP-4.3). A request never
+# opens a pack's files (08 §2), so the installer copies these into the item.
+STORED_PREFIXES: tuple[str, ...] = ("templates/", "prompts/", "plans/")
 _LOCALE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
 
 
@@ -231,7 +234,7 @@ def locale_siblings(rel: str, texts: Mapping[str, str]) -> list[str]:
 
 def stored_file_refs(manifest: LoadedManifest) -> list[FileRef]:
     """The references of one manifest that are stored with its item: the ones `referenced_files` finds —
-    the same list rule V3 checks — that name a file under `templates/` or `prompts/`."""
+    the same list rule V3 checks — that name a file under `templates/`, `prompts/` or `plans/`."""
     return [
         ref
         for ref in referenced_files([manifest])
@@ -242,9 +245,9 @@ def stored_file_refs(manifest: LoadedManifest) -> list[FileRef]:
 
 
 def stored_files(bundle: PackBundle, manifest: LoadedManifest) -> dict[str, str]:
-    """`{path as the manifest writes it: text}` for the templates and prompts one manifest names, and for a
-    template each locale sibling the pack holds, under its own path. A file that is missing or was not read
-    (rules V3 and V1 say so) is left out."""
+    """`{path as the manifest writes it: text}` for the templates, prompts and plan examples one manifest
+    names, and for a template each locale sibling the pack holds, under its own path. A file that is missing
+    or was not read (rules V3 and V1 say so) is left out."""
     out: dict[str, str] = {}
     for ref in stored_file_refs(manifest):
         rel = normalise(ref.rel)
@@ -338,13 +341,20 @@ def _yaml_files(bundle: PackBundle) -> list[str]:
     return found
 
 
+def _yaml_problem(exc: yaml.YAMLError, what: str = "not valid YAML") -> str:
+    """A load error's message: what is wrong and the line, never the text."""
+    line = line_of(exc)
+    where = f" at line {line}" if line is not None else ""
+    if isinstance(exc, PackYamlError) and exc.problem:
+        return f"{exc.problem}{where}"
+    return f"{what}{where}"
+
+
 def _load_yaml(bundle: PackBundle, rel: str) -> Any:
     try:
-        return yaml.safe_load(bundle.texts[rel])
+        return load_pack_yaml(bundle.texts[rel])
     except yaml.YAMLError as exc:
-        mark = getattr(exc, "problem_mark", None)
-        where = f" at line {mark.line + 1}" if mark is not None else ""
-        bundle.load_issues.append(error("V1", rel, "", f"not valid YAML{where}"))
+        bundle.load_issues.append(error("V1", rel, "", _yaml_problem(exc)))
         return _FAILED
 
 
@@ -629,9 +639,10 @@ def _load_knowledge(bundle: PackBundle) -> None:
             kind, valid_until = "document", None
             if match:
                 try:
-                    meta = yaml.safe_load(match.group(1))
-                except yaml.YAMLError:
-                    bundle.load_issues.append(error("V1", rel, "", "the front matter is not valid YAML"))
+                    meta = load_pack_yaml(match.group(1))
+                except yaml.YAMLError as exc:
+                    problem = _yaml_problem(exc, "the front matter is not valid YAML")
+                    bundle.load_issues.append(error("V1", rel, "", problem))
                     continue
                 if isinstance(meta, dict):
                     kind = str(meta.get("kind", "document"))

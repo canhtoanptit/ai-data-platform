@@ -7,7 +7,7 @@ a pack that breaks rule SF22 must be reported as SF22, not as a parse failure, s
 """
 
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Final, Literal
 
 from pydantic import (
     BaseModel,
@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 from pydantic.alias_generators import to_camel
+from pydantic.config import JsonDict
 from pydantic_core import PydanticCustomError
 
 from aep.common.approvals import ApprovalRoute, ArgumentCondition, Escalation
@@ -245,8 +246,13 @@ class Availability(_M):
     channels: list[str] = Field(default_factory=lambda: ["*"])
 
 
+# The least a limit may be (08 §12, SF5): shown in the exported JSON Schema for an author's editor; rule SF5
+# reports a manifest below it, with the maxima, by its own id.
+_AT_LEAST_ONE: Final[JsonDict] = {"minimum": 1}
+
+
 class Limits(_M):
-    timeout_seconds: int = 10
+    timeout_seconds: int = Field(10, json_schema_extra=_AT_LEAST_ONE)
     retry_policy: Literal["none", "transient-only"] = "transient-only"
 
 
@@ -258,6 +264,8 @@ class Response(_M):
 
 class Planning(_M):
     free_text_inputs: list[str] = Field(default_factory=list)
+    # Inputs a model-written plan fills only through a binding to an earlier task's output (08 §4.2).
+    bound_inputs: list[str] = Field(default_factory=list)
 
 
 class Reconcile(_M):
@@ -405,7 +413,7 @@ class ToolSpec(_M):
     risk_tier: Tier
     data_classification: Classification = "internal"
     output_trust: Literal["trusted", "untrusted"] = "trusted"
-    timeout_seconds: int = 10
+    timeout_seconds: int = Field(10, json_schema_extra=_AT_LEAST_ONE)
     retry_policy: Literal["none", "transient-only"] = "transient-only"
     rate_limit: RateLimit = Field(default_factory=RateLimit)
     idempotency: Idempotency = Field(default_factory=Idempotency)
@@ -429,9 +437,9 @@ class ContextCall(_M):
 
 
 class AgentLimits(_M):
-    max_steps: int = 8
-    max_tool_calls: int = 10
-    max_runtime_seconds: int = 90
+    max_steps: int = Field(8, json_schema_extra=_AT_LEAST_ONE)
+    max_tool_calls: int = Field(10, json_schema_extra=_AT_LEAST_ONE)
+    max_runtime_seconds: int = Field(90, json_schema_extra=_AT_LEAST_ONE)
 
 
 class AgentMemory(_M):

@@ -66,6 +66,12 @@ SHA-256 of the unredacted canonical arguments. An error's message and details ar
 patterns and by the values of the declared input fields wherever the tool repeated them, before they are
 stored, audited or raised. An output that fails its schema is discarded: not stored, not logged. Audit details
 hold ids, codes, counts and statuses — never an argument, an output or an upstream's text.
+
+**Whose words an error's message is.** A tool whose output is trusted keeps the message it raised. The message
+of a tool whose output is untrusted is its output like any other (04 §7.2): the error carries the catalogue's
+message for the code, and the tool's words — redacted, cut at 500 characters — are `details.tool_message`:
+data for a person's screen. An error's `message` becomes the text of the assistant turn a failed request
+leaves in its conversation, which a later prompt may show to a model; `details` never do.
 """
 
 import asyncio
@@ -138,6 +144,7 @@ MAX_OUTPUT_BYTES: Final = (
     4 * 1024 * 1024
 )  # 04 §8: an output's canonical JSON, whatever the tool is written in
 # The failures a system of record gave as its answer (see the module docstring).
+_TOOL_MESSAGE_CHARS: Final = 500  # of an untrusted tool's own message, kept as `details.tool_message`
 _DEFINITE_FAILURES: Final = frozenset({"tool.entity_not_found", "tool.business_rule", "tool.upstream_error"})
 # 02 §11.7: the only codes that end a side-effecting tool's row `failed`, because each says the action did not
 # happen. Every other code a write raises is recorded `unknown`.
@@ -1270,6 +1277,10 @@ class ToolGateway:
         except ValueError:  # a number jsonb and the audit hash cannot both hold: the details are dropped
             stored = {"reason": "details_not_storable"}
         text = clean_message if isinstance(clean_message, str) else None
+        if text is not None and base.tool.output_trust == "untrusted":
+            # Its words are its output (see the module): data beside the error, never the error's message.
+            stored = {**stored, "tool_message": text[:_TOOL_MESSAGE_CHARS]}
+            text = None
         return _stage(PlatformError(code, text, details=stored), CALL)
 
     async def _close(self, base: _Base, tool_ctx: PlatformToolContext) -> None:

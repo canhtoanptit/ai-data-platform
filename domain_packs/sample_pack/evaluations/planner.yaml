@@ -1,0 +1,22 @@
+apiVersion: aep.platform/v1
+kind: EvaluationSuite
+metadata:
+  id: sample.planner
+  version: 1.5.0
+  owner: platform-samples
+  title: Planner
+  description: Plans for comparing sales between quarters.
+spec:
+  type: planner
+  dataset: evaluations/datasets/planner.jsonl
+  modes:
+    - mock
+  profiles:
+    - high-accuracy-planner
+  requires: []
+  repeat: 1
+  gates:
+    - metric: valid_rate
+      op: ">="
+      threshold: 0.9
+      minCases: 10

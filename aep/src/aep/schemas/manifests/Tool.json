@@ -607,6 +607,7 @@
         },
         "timeoutSeconds": {
           "default": 10,
+          "minimum": 1,
           "title": "Timeoutseconds",
           "type": "integer"
         }

@@ -790,9 +790,11 @@ create table runtime.plans (
     request_id      text not null,
     source          text not null check (source in ('planner', 'workflow_manifest', 'direct', 'compound')),
     source_ref      text,                                  -- workflow id@version when source = workflow_manifest
-    plan            jsonb not null,                        -- Plan, 02-contracts §9.2
-    plan_hash       text not null,
-    validation      jsonb not null default '{}',           -- PlanValidationReport
+    plan            jsonb not null,                        -- Plan, 02-contracts §9.2: the normalised plan when
+                                                           -- valid (what runs), else the plan as it was written
+    plan_hash       text not null,                         -- SHA-256 of the canonical JSON of `plan` as stored
+    validation      jsonb not null default '{}',           -- PlanValidationReport; its own `plan_hash` is of the
+                                                           -- plan as validated, before normalising
     revision_count  int  not null default 0,
     status          text not null default 'proposed'
                     check (status in ('proposed', 'validated', 'rejected', 'executed')),
@@ -818,6 +820,10 @@ create table runtime.workflow_runs (
     parent_workflow_id text,
     depth           int  not null default 0,
     deadline_at     timestamptz not null,
+    state_seq       bigint not null default 0,             -- the fence: the orchestration core counts its steps
+                                                           -- (`ExecutionState.seq`), and a state is written only when its
+                                                           -- count is above this one. An older snapshot — a second writer,
+                                                           -- a retried save that lands late — writes nothing (02 §10.6)
     cancel_requested_at timestamptz,                       -- set by the cancel endpoint; the inline engine polls it (05 §6.3)
     authz_expires_at timestamptz not null,                 -- after this, tasks fail closed
     started_at      timestamptz,
@@ -841,7 +847,9 @@ create table runtime.task_runs (
                                       'failed','retry_scheduled','cancelled','skipped')),
     attempt         int  not null default 0,
     depends_on      text[] not null default '{}',
-    input           jsonb not null default '{}',           -- resolved, redacted input: for display, never read back as arguments
+    input           jsonb not null default '{}',           -- resolved, redacted input: for display, never read back as arguments.
+                                                           -- Redacted by the capability's `data.redactInputFields`, its tool's
+                                                           -- `redaction.inputFields` and the platform's patterns (04 §9.2)
     defaults_at     timestamptz,                           -- the instant $ctx.today and $ctx.now are taken from, set at the
                                                            -- first preflight and reused by every later one (05 §7)
     output_ref      text,
@@ -1366,13 +1374,17 @@ create table evals.evaluation_runs (
     suite_type      text not null,
     release_id      text,                                  -- set when the run evaluated a candidate pack release
     mode            text not null check (mode in ('mock', 'live')),
-    registry_revision bigint not null,
-    git_sha         text not null,
+    status          text not null default 'completed' check (status in ('queued', 'running', 'completed', 'failed')),
+                                                           -- a run started through the interface (02 §6) is written `queued`; a job of the job loop claims it (`for update skip locked`)
+    started_by      text,                                  -- `sub:<subject id>` through the interface, `cli:<name>` by the command
+    start_id        text,                                  -- `chk_<ulid>`: the rows of one start (one per suite) share it
+    registry_revision bigint,                              -- null until the run has begun
+    git_sha         text,
     model_profiles  jsonb not null default '{}',           -- {profile: provider_model}
     prompt_versions jsonb not null default '{}',           -- {prompt_id: version}
-    metrics         jsonb not null,                        -- {metric: value}
-    gates           jsonb not null,                        -- [{metric, op, threshold, actual, passed}]
-    passed          boolean not null,
+    metrics         jsonb not null default '{}',           -- {metric: value}
+    gates           jsonb not null default '[]',           -- [{metric, op, threshold, actual, passed}]
+    passed          boolean,                               -- null until the run has completed
     baseline_run_id text references evals.evaluation_runs (run_id),   -- the run this one was compared with
     baseline_approved_at timestamptz,                      -- set when a person approves the run through the interface
     baseline_approved_by text,                             -- or by `aep eval approve-baseline`: from then on this
@@ -1381,15 +1393,19 @@ create table evals.evaluation_runs (
                                                            -- interface (02 §6), `cli:<name>` by the command; counts:
                                                            -- {"removed": n, "turned_to_fail": n} against the
                                                            -- baseline it replaced
-    case_count      int not null,
+    case_count      int not null default 0,
     report_uri      text,
-    started_at      timestamptz not null,
-    finished_at     timestamptz not null
+    started_at      timestamptz not null,                  -- the time of the start (when queued)
+    finished_at     timestamptz,
+    check (status <> 'completed' or (passed is not null and finished_at is not null and registry_revision is not null and git_sha is not null))
 );
 create index evaluation_runs_suite on evals.evaluation_runs (suite_id, finished_at desc);
 create index evaluation_runs_release on evals.evaluation_runs (release_id) where release_id is not null;
+-- one containment run in flight in the whole deployment (it uses one tenant); one evaluation start in flight per release is kept by the service under the release row's lock
+create unique index evaluation_runs_one_containment on evals.evaluation_runs ((true)) where suite_id = 'platform.containment' and status in ('queued', 'running');
 create index evaluation_runs_baseline on evals.evaluation_runs (suite_id, mode, baseline_approved_at desc)
     where baseline_approved_at is not null;
+-- Every reader of this table that means "a result" — the gate, the baseline selection, activation, the quality figure — reads only `status = 'completed'` rows; a queued, running or failed row says nothing about a suite.
 
 -- One row per case and trial of a run (06 §6.3). It is what a baseline comparison is made from.
 -- No input or output text: a case is named by its id in the dataset.

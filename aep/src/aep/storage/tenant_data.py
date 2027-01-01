@@ -58,6 +58,13 @@ TENANT_DATA_MAP: tuple[Store, ...] = (
     # `result_ref` names an output by id, not by a foreign key.
     Store(table="runtime.tool_executions", on_purge="delete"),
     Store(table="runtime.task_outputs", on_purge="delete"),
+    # 0006. A run points at its plan and a task row at its run, so each comes after what it references; an
+    # agent run and an outbox event name theirs by id, not by a foreign key.
+    Store(table="runtime.plans", on_purge="delete"),
+    Store(table="runtime.workflow_runs", on_purge="delete"),
+    Store(table="runtime.task_runs", on_purge="delete"),
+    Store(table="runtime.agent_runs", on_purge="delete"),
+    Store(table="runtime.outbox", on_purge="delete"),
     Store(table="audit.audit_events", on_purge="export_then_delete"),
 )
 

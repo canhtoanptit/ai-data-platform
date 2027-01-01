@@ -29,6 +29,7 @@ REASON_CODES = {
     "capability.disabled",
     "capability.not_active",
     "agent.not_allowlisted",
+    "agent.callee_forbidden",
     "agent.side_effect_forbidden",
     "agent.external_after_untrusted",
     "risk.r4_restricted",

@@ -17,5 +17,7 @@ tasks:
   input_bindings:
     previous:
       task_id: first
+      path: $.revenue
     current:
       task_id: second
+      path: $.revenue

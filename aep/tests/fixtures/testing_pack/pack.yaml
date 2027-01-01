@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: DomainPack
 metadata:
   id: testing_pack
-  version: 1.2.0
+  version: 1.4.0
   owner: platform-tests
   title: Tool gateway testing pack
   description: Test-only tools for each way a tool call can end. Never autoloaded.

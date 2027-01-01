@@ -30,6 +30,7 @@ from redis.asyncio.retry import Retry
 from redis.backoff import NoBackoff
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from aep.agents.langgraph_runtime import LangGraphAgentRuntime, StoredAgentRuns
 from aep.auth.denials import AuditDenialSink, DenialAuditor
 from aep.auth.jwks import HttpJwksProvider, KeySetProvider
 from aep.auth.locks import (
@@ -48,6 +49,7 @@ from aep.auth.verifier import TokenVerifier
 from aep.common.cache import TenantCache
 from aep.common.clock import Clock, SystemClock
 from aep.common.errors import PlatformError
+from aep.common.plan import PlanSource
 from aep.common.ports import (
     CapabilityCaller,
     NoApprovalsVerifier,
@@ -56,12 +58,14 @@ from aep.common.ports import (
     NoProposalStore,
     NullTextGuard,
     PermissionCatalogue,
+    TextGuard,
     UnconfiguredTokenIssuer,
     WorkflowCanceller,
 )
 from aep.common.secrets import EnvSecretResolver, SecretResolver
 from aep.common.settings import Settings
 from aep.common.types import JsonValue
+from aep.guardrails.numeric import AuditFlagRecorder
 from aep.intent.composite import CompositeClassifier
 from aep.intent.examples import ExampleIndexes
 from aep.intent.model_classifier import ModelClassifier
@@ -76,8 +80,14 @@ from aep.observability import counters
 from aep.observability.audit import AuditEmitter
 from aep.orchestration.direct import DirectExecutor
 from aep.orchestration.entity_resolver import CapabilityEntityResolver
+from aep.orchestration.inline import InlineEngine
 from aep.orchestration.invoker import CapabilityInvoker
 from aep.orchestration.retry import Sleeper
+from aep.orchestration.service import ExecutionService
+from aep.orchestration.tasks import TaskRunner
+from aep.orchestration.views import WorkflowViews
+from aep.planning.planner import ModelPlanner, PlanningService, StoredAttempts
+from aep.planning.validator import ExampleChecker, PlanValidator
 from aep.policies.bindings import IMPACT_WINDOW, ApplyActor, Problem, count_admin_holders, subject_principals
 from aep.policies.changes import ACCESS_ADMIN, TENANTS_MANAGE, ChangeKind, ChangeService, Check
 from aep.policies.denials import AuditDecisionEventSink, DenialFolder
@@ -90,17 +100,22 @@ from aep.policies.service import DatabaseDecisionRecorder, PolicyService
 from aep.policies.static import StaticPolicyDecisionPoint
 from aep.registry.installer import Confirmation, RegistryServices, build_registry
 from aep.registry.snapshot import RegistryCache
+from aep.response.compound import CompoundAnswer
 from aep.response.renderer import ResponseRenderer
+from aep.response.summariser import LlmSummariser, PlannedAnswer
 from aep.routing.service import RoutingService
 from aep.routing.thresholds import T_HIGH, T_LOW
 from aep.runtime.executor import RoutedExecutor
+from aep.runtime.finalize import PlanRenderer, RequestFinalizer, RequestFinisher
 from aep.runtime.ports import TemplateResponder, Understanding
 from aep.runtime.service import RequestService
 from aep.runtime.understanding import ClassifierUnderstanding
 from aep.storage.engine import Engines
+from aep.storage.outbox import Outbox
 from aep.storage.repositories.admin import AdminStore
 from aep.storage.repositories.outputs import OutputStore
 from aep.storage.repositories.tenants import TenantRepository
+from aep.storage.repositories.workflows import WorkflowRepository
 from aep.storage.session import PLATFORM_TENANT
 from aep.tools.adapters.base import ToolAdapter
 from aep.tools.adapters.http import HttpToolAdapter
@@ -140,6 +155,12 @@ class Container:
     requests: RequestService
     models: ModelGateway
     invoker: CapabilityInvoker
+    # WP-4.2: the one outbox of the process (its stamps order a request's events), the runs' records, the
+    # execution service with the inline engine, and the way a run's request is ended.
+    outbox: Outbox
+    workflows: WorkflowRepository
+    execution: ExecutionService
+    finalizer: RequestFinalizer
     # The task group an inline run starts in (05 §2.2 step 9): entered and left by the application's lifespan,
     # whose leaving waits for the runs still going. Never a bare `asyncio.create_task`.
     background: asyncio.TaskGroup
@@ -161,9 +182,14 @@ def build_container(
     tool_adapters: Mapping[str, ToolAdapter] | None = None,
     sleeper: Sleeper | None = None,
     rng: random.Random | None = None,
+    models: ModelGateway | None = None,
+    text_guard: TextGuard | None = None,
 ) -> Container:
     """`tool_adapters` replaces the adapters of the tool gateway, `sleeper` and `rng` the wait and the jitter
-    of a retry: what a test wraps in a spy or makes instant; the platform passes none of them."""
+    of a retry, `models` the model gateway (a scripted one), `text_guard` the guard on request text a model
+    wrote (one that blocks, in a tenant that enforces): what a test wraps in a spy, makes instant or scripts;
+    the platform passes none of them. Until WP-6.4 the guard is `NullTextGuard`."""
+    guard: TextGuard = text_guard or NullTextGuard()
     clock = clock or SystemClock()
     engines = engines or Engines(settings)
     # No redirects: the key set comes from the configured URL or not at all (04 §3.1).
@@ -192,7 +218,17 @@ def build_container(
         DatabaseBindingReader(engines), clock, settings, revision=lambda: registry.cache.revision
     )
     pdp = build_policy_decision_point(settings, http)
-    registry = build_registry(engines, settings, clock, audit, on_change=permissions.invalidate, bundle=pdp)
+    # Rule C10 in full (`POST /v1/registry/validate`, submission, the autoload): each plan example through the
+    # plan validator. The registry never imports `aep.planning`; it is handed the checker here (WP-4.1).
+    registry = build_registry(
+        engines,
+        settings,
+        clock,
+        audit,
+        on_change=permissions.invalidate,
+        bundle=pdp,
+        plan_checker=ExampleChecker(),
+    )
     policy_denials = DenialFolder(AuditDecisionEventSink(audit, engines), clock)
     policy = build_policy_service(
         pdp, engines, audit, permissions, tenants, settings, clock, folder=policy_denials
@@ -212,12 +248,38 @@ def build_container(
         service_clients=service_clients,
     )
     valkey = valkey_client(settings.valkey_url)
-    models = build_model_gateway(settings, engines, clock, tenants)
-    understanding = build_understanding(models, registry, clock)
+    models = models or build_model_gateway(settings, engines, clock, tenants)
+    understanding = build_understanding(models, registry, clock, guard=guard)
     invoker = build_invoker(
         settings, engines, clock, audit, registry.cache, policy, valkey, tool_adapters=tool_adapters
     )
+    # The agent runtime reaches capabilities through the invoker, and the invoker runs agents through it: the
+    # one cycle of the graph, closed here once both exist (WP-4.4).
+    invoker.use_agents(
+        build_agent_runtime(settings, engines, clock, models, invoker, registry.cache, rng=rng)
+    )
     background = asyncio.TaskGroup()
+    outbox = Outbox(engines, clock)
+    orchestration = build_orchestration(
+        settings,
+        engines,
+        clock,
+        audit,
+        registry.cache,
+        invoker,
+        permissions,
+        tenants,
+        outbox,
+        background,
+        sleeper=sleeper,
+        rng=rng,
+        models=models,
+    )
+    # One validator for the planner's plans and the platform's own compound plans (WP-4.5).
+    validator = PlanValidator(registry.cache, policy, settings)
+    planning = build_planning(
+        settings, engines, clock, audit, registry.cache, policy, models, outbox, validator=validator
+    )
     conversations, requests = build_request_stage(
         engines,
         clock,
@@ -230,6 +292,13 @@ def build_container(
         settings,
         sleeper=sleeper,
         rng=rng,
+        outbox=outbox,
+        finisher=orchestration.finisher,
+        workflow_views=orchestration.views,
+        planning=planning,
+        execution=orchestration.execution,
+        validator=validator,
+        guard=guard,
     )
     return Container(
         settings=settings,
@@ -268,6 +337,10 @@ def build_container(
         requests=requests,
         models=models,
         invoker=invoker,
+        outbox=outbox,
+        workflows=orchestration.workflows,
+        execution=orchestration.execution,
+        finalizer=orchestration.finalizer,
         background=background,
     )
 
@@ -347,14 +420,16 @@ def build_model_gateway(
     )
 
 
-def build_understanding(models: ModelGateway, registry: RegistryServices, clock: Clock) -> Understanding:
+def build_understanding(
+    models: ModelGateway, registry: RegistryServices, clock: Clock, *, guard: TextGuard | None = None
+) -> Understanding:
     """The classifier cascade as the pipeline's `Understanding` port (05 §3). `NullTextGuard` stands in for
     the injection guard until WP-6.4 registers the real one; `T_HIGH` and `T_LOW` are routing's own
     (`aep.routing.thresholds`), which this passes in."""
     classifier = CompositeClassifier(
         models,
         ExampleIndexes(clock),
-        ModelClassifier(models, guard=NullTextGuard()),
+        ModelClassifier(models, guard=guard or NullTextGuard()),
         t_high=T_HIGH,
         t_low=T_LOW,
     )
@@ -416,6 +491,52 @@ def build_invoker(
     )
 
 
+def build_agent_runtime(
+    settings: Settings,
+    engines: Engines,
+    clock: Clock,
+    models: ModelGateway,
+    caller: CapabilityCaller,
+    registry: RegistryCache,
+    *,
+    rng: random.Random | None = None,
+) -> LangGraphAgentRuntime:
+    """WP-4.4: the agent loop over the model gateway and the capability caller, its runs recorded in
+    `runtime.agent_runs`, the conversation window for an agent that is given history; content-marking
+    boundaries drawn from `rng`, or from the system's source."""
+    return LangGraphAgentRuntime(
+        models=models,
+        caller=caller,
+        registry=registry,
+        runs=StoredAgentRuns(engines),
+        clock=clock,
+        rng=rng or random.SystemRandom(),
+        context_limit=settings.agent_context_max_chars,
+        history=ContextWindow(engines, clock),
+    )
+
+
+def build_planning(
+    settings: Settings,
+    engines: Engines,
+    clock: Clock,
+    audit: AuditEmitter,
+    registry: RegistryCache,
+    policy: PolicyService,
+    models: ModelGateway,
+    outbox: Outbox,
+    *,
+    validator: PlanValidator | None = None,
+) -> PlanningService:
+    """WP-4.3: the plan validator over the registry and the policy service (the deployment's host lists say
+    which tools reach outside), the model planner over the gateway, and the planning loop that stores every
+    attempt with its report and puts `plan.validated` on the audit trail and the progress stream."""
+    validator = validator or PlanValidator(registry, policy, settings)
+    return PlanningService(
+        registry, validator, ModelPlanner(models), StoredAttempts(engines, clock, audit, outbox)
+    )
+
+
 def build_request_stage(
     engines: Engines,
     clock: Clock,
@@ -429,19 +550,36 @@ def build_request_stage(
     *,
     sleeper: Sleeper | None = None,
     rng: random.Random | None = None,
+    outbox: Outbox | None = None,
+    finisher: RequestFinisher | None = None,
+    workflow_views: WorkflowViews | None = None,
+    planning: PlanningService | None = None,
+    execution: ExecutionService | None = None,
+    validator: PlanValidator | None = None,
+    guard: TextGuard | None = None,
 ) -> tuple[ConversationService, RequestService]:
     """The conversation endpoints and the request pipeline. Routing is `RoutingService`, with the entity
-    resolver that searches through the invoker as the caller (05 §4.5); the executor runs the direct path and
-    renders its answer with no model (05 §13). A mode whose work package is not built ends `failed` with
-    `capability.unavailable`."""
-    router = RoutingService(registry, policy, understanding, CapabilityEntityResolver(caller), clock)
+    resolver that searches through the invoker as the caller (05 §4.5), the guard on the parts of a compound
+    request and `AEP_COMPOUND_MAX_PARTS`; the executor runs the direct path and renders its answer with no
+    model (05 §13); a planned request goes through the planning loop and the execution service (WP-4.3), a
+    compound one through the validator and the execution service (WP-4.5). A mode whose work package is not
+    built ends `failed` with `capability.unavailable`."""
+    router = RoutingService(
+        registry,
+        policy,
+        understanding,
+        CapabilityEntityResolver(caller),
+        clock,
+        guard=guard,
+        max_parts=settings.compound_max_parts,
+    )
     direct = DirectExecutor(caller, registry, sleeper=sleeper, rng=rng)
     return ConversationService(engines, clock, audit), RequestService(
         engines,
         clock,
         audit,
         router=router,
-        executor=RoutedExecutor(direct, ResponseRenderer(), registry),
+        executor=RoutedExecutor(direct, ResponseRenderer(), registry, AuditFlagRecorder(engines, audit)),
         responder=TemplateResponder(),
         replies=NoConfirmationReplies(),
         proposals=NoProposalStore(),
@@ -449,7 +587,64 @@ def build_request_stage(
         background=background,
         sync_timeout_s=settings.sync_timeout_s,
         inline_detached_max_per_subject=settings.inline_detached_max_per_subject,
+        outbox=outbox,
+        finisher=finisher,
+        workflow_views=workflow_views,
+        planning=planning,
+        execution=execution,
+        registry=registry,
+        validator=validator,
     )
+
+
+@dataclass(frozen=True)
+class Orchestration:
+    workflows: WorkflowRepository
+    execution: ExecutionService
+    finalizer: RequestFinalizer
+    finisher: RequestFinisher
+    views: WorkflowViews
+
+
+def build_orchestration(
+    settings: Settings,
+    engines: Engines,
+    clock: Clock,
+    audit: AuditEmitter,
+    registry: RegistryCache,
+    caller: CapabilityCaller,
+    permissions: PermissionResolver,
+    tenants: TenantSettingsCache,
+    outbox: Outbox,
+    background: asyncio.TaskGroup,
+    *,
+    sleeper: Sleeper | None = None,
+    rng: random.Random | None = None,
+    models: ModelGateway | None = None,
+) -> Orchestration:
+    """WP-4.2: the task runner over the invoker, the inline engine in the application's task group, and the
+    execution service. No durable engine is built until WP-5.2, so a plan that needs one is
+    `workflow.durable_engine_unavailable` whatever `AEP_DURABLE_ENGINE` says. WP-4.3: a planner's plan is
+    answered by `PlannedAnswer` (the final capability's template, else `llm_summary` through `models`); a
+    summary's data block is marked with a boundary drawn from `rng`, or from the system's source."""
+    workflows = WorkflowRepository(engines, audit, outbox, clock)
+    outputs = OutputStore(engines, settings.object_store_url)
+    # The inline engine cannot wait for a person: its runner refuses an obligation (02 §10.6).
+    runner = TaskRunner(caller, registry, outputs, workflows, clock, waits_for_people=False, rng=rng)
+    inline = InlineEngine(runner, workflows, registry, clock, background, sleeper=sleeper, rng=rng)
+    finisher = RequestFinisher(audit, outbox)
+    flags = AuditFlagRecorder(engines, audit)
+    # A compound request's parts, each rendered as the same request asked alone (WP-4.5); no model call.
+    renderers: dict[PlanSource, PlanRenderer] = {"compound": CompoundAnswer(registry, outputs, flags=flags)}
+    if models is not None:
+        summariser = LlmSummariser(models, rng or random.SystemRandom())
+        renderers["planner"] = PlannedAnswer(registry, summariser, flags=flags, outputs=outputs)
+    finalizer = RequestFinalizer(engines, clock, finisher, workflows, outputs, tenants, renderers=renderers)
+    inline.attach_finalizer(finalizer)
+    execution = ExecutionService(
+        engines, clock, audit, registry, workflows, permissions, settings, inline=inline, durable=None
+    )
+    return Orchestration(workflows, execution, finalizer, finisher, WorkflowViews(workflows, registry))
 
 
 def valkey_client(url: str) -> Redis:

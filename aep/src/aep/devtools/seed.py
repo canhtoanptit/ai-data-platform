@@ -44,6 +44,7 @@ from aep.common.errors import PlatformError
 from aep.common.settings import Settings
 from aep.common.types import ContractModel
 from aep.observability.audit import AuditEmitter
+from aep.planning.validator import ExampleChecker
 from aep.policies.bundle import POLICY_FILE, file_hash, pack_id_of
 from aep.policies.opa import OpaPolicyDecisionPoint
 from aep.policies.ports import BundleMeta
@@ -288,7 +289,14 @@ async def _seed_packs(engines: Engines, settings: Settings) -> tuple[int, int]:
         expected = expected_pack_policies(settings.packs_dir, settings.packs_autoload)
         if expected:
             await wait_for_pack_policies(opa.health, opa, expected)
-        services = build_registry(engines, settings, clock, AuditEmitter(engines, clock=clock), bundle=opa)
+        services = build_registry(
+            engines,
+            settings,
+            clock,
+            AuditEmitter(engines, clock=clock),
+            bundle=opa,
+            plan_checker=ExampleChecker(),  # the autoload validates rule C10 in full, as submission does
+        )
         return await _autoload_and_enable(engines, services, settings)
 
 

@@ -1,5 +1,7 @@
 # M0 — Foundation
 
+> **Note of 2027-01-01 (WP-4.6, ADR-027).** The compose layout this milestone delivered — `deploy/compose/aep.yml` merged over the root `docker-compose.yml`, the platform's databases inside that application's Postgres, `make stack-up && make aep-up` — was replaced by WP-4.6: the platform is a compose project of its own with its own Postgres on port 5440, started alone with `make aep-up`. What WP-0.2 and WP-0.3 delivered is described below as it was built and is not rewritten — the `cube_reader` role and the marts grant that `db-init` created then, and that the smoke test expected, among it: they belong to the collections use case now (WP-9.1). 07 §2 is the current text.
+
 **Outcome.** A new developer runs three commands and has the existing data platform plus every platform
 subsystem healthy; the `aep` project builds, lints, type-checks and tests in CI.
 
@@ -77,7 +79,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message`; `test_unknown_route_is_problem_json`; `test_wrong_method_is_problem_json`; `test_other_http_exception_is_internal_error` |
 | `test_health.py` | `test_live`; `test_ready` |
 | `test_import_contracts.py` | Runs `lint-imports` as a subprocess and asserts exit code 0 |
-| `test_docs_consistency.py` | `test_every_node_of_the_plan_is_a_work_package_and_the_reverse`; `test_each_depends_on_line_matches_the_plan` (each work package's **Depends on** line against the graph of [00-plan §1.1](./00-plan.md)); `test_the_plan_has_no_cycle`; `test_links_between_documents_resolve` — every work package corrects the documents it finds wrong (plan rule 5), and these keep the plan and seventy-two work packages from drifting apart |
+| `test_docs_consistency.py` | `test_every_node_of_the_plan_is_a_work_package_and_the_reverse`; `test_each_depends_on_line_matches_the_plan` (each work package's **Depends on** line against the graph of [00-plan §1.1](./00-plan.md)); `test_the_plan_has_no_cycle`; `test_links_between_documents_resolve` — every work package corrects the documents it finds wrong (plan rule 5), and these keep the plan and its seventy-five work packages from drifting apart |
 
 ### Acceptance
 

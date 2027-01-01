@@ -1,8 +1,8 @@
 # The layering of docs/platform/05-runtime-design.md §1. A module may import only from layers below it;
 # modules on one line (joined with ":") are siblings and may import each other.
 #
-# Contracts naming a module that does not exist yet (`aep.orchestration.core`) are added by the work package
-# that creates the module.
+# A contract naming a module is added by the work package that creates the module: WP-4.2 added the one for
+# `aep.orchestration.core` (05 §1, contract 3).
 
 [importlinter]
 # `sample_pack` is a root package too, so that the contract at the end can say what a pack may import.
@@ -68,6 +68,59 @@ allow_indirect_imports = True
 ignored_imports =
     aep.orchestration.invoker -> aep.tools.gateway
     aep.runtime.container -> aep.tools.gateway
+
+# 05 §1 contract 3: the core imports only `aep.common` and the standard library. `state.py` is the core's own
+# data (the WP-4.2 list puts both under the same rule), so the two may import each other and nothing else of
+# `aep`. Direct imports are checked here; `tests/unit/test_core_purity.py` checks the standard-library
+# allow-list and that no clock, random source, id generator or event loop is named.
+[importlinter:contract:orchestration-core-is-pure]
+name = the orchestration core imports only aep.common, pydantic and the standard library (05 §1)
+type = forbidden
+source_modules =
+    aep.orchestration.core
+    aep.orchestration.state
+forbidden_modules =
+    aep.orchestration.conditions
+    aep.orchestration.direct
+    aep.orchestration.entity_resolver
+    aep.orchestration.inline
+    aep.orchestration.invoker
+    aep.orchestration.ports
+    aep.orchestration.retry
+    aep.orchestration.select
+    aep.orchestration.service
+    aep.orchestration.tasks
+    aep.orchestration.views
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli
+    aep.sdk
+    sqlalchemy
+    httpx
+    redis
+    structlog
+allow_indirect_imports = True
 
 [importlinter:contract:intent-touches-no-data]
 name = understanding a request never touches data or execution

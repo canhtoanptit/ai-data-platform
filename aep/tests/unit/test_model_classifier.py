@@ -264,6 +264,46 @@ async def test_at_most_five_parts_kept() -> None:
     assert [p.text for p in result.parts] == [f"request {n}" for n in range(5)]
 
 
+async def test_parts_beyond_five_are_counted() -> None:
+    # 02 §8.2 `parts_dropped`: the non-empty parts named beyond the five kept, so the answer can say so.
+    named = [{"text": f"request {n}"} for n in range(6)] + [{"text": " \u200b "}, {"text": "request 7"}]
+    model, _ = classifier(reply(parts=named))
+    result = await classify(model, "x")
+    assert [p.text for p in result.parts] == [f"request {n}" for n in range(5)]
+    assert result.parts_dropped == 2  # "request 5" and "request 7"; the empty one was no part
+    model, _ = classifier(reply(parts=[{"text": f"request {n}"} for n in range(5)]))
+    assert (await classify(model, "x")).parts_dropped == 0
+    model, _ = classifier(reply(parts=[{"text": "only one"}]))
+    result = await classify(model, "x")
+    assert result.parts == [] and result.parts_dropped == 0
+    model, _ = classifier(reply(parts=[{"text": f"request {n}"} for n in range(8)]))
+    result = await classify(model, "x", allow_parts=False)
+    assert result.parts == [] and result.parts_dropped == 0
+
+
+async def test_part_text_is_cleaned_like_a_requests_text() -> None:
+    # 05 §2.2 step 3 without its errors: NFKC, control, zero-width and direction characters removed, one line.
+    model, _ = classifier(
+        reply(
+            parts=[
+                {"text": "echo\x00 hello\u202e"},
+                {"text": "slow\n\t0.3\u200b\x1b[31m"},
+                {"text": "\x00\u200b\u2066"},  # nothing left: no part
+            ]
+        )
+    )
+    result = await classify(model, "x")
+    assert [p.text for p in result.parts] == ["echo hello", "slow 0.3[31m"]
+    model, _ = classifier(reply(parts=[{"text": "echo hello"}, {"text": "\x00\x01 \u200d"}]))
+    assert (await classify(model, "x")).parts == []  # one part left is no split
+
+
+async def test_standalone_is_cleaned_like_a_requests_text() -> None:
+    model, _ = classifier(reply(standalone="What is the\x00 weather\n in Da Nang?\u202e"))
+    result = await classify(model, "and for Da Nang?")
+    assert result.standalone_text == "What is the weather in Da Nang?"
+
+
 async def test_part_text_truncated_to_300() -> None:
     model, _ = classifier(reply(parts=[{"text": "a" * 500}, {"text": "b" * 301}]))
     result = await classify(model, "x")

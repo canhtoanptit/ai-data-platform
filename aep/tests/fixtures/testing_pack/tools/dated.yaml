@@ -1,0 +1,37 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.dated
+  version: 1.0.0
+  owner: platform-tests
+  title: Dated
+  description: Returns the day it was called for.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.dated:dated
+  inputSchema: schemas/dated-in.json
+  outputSchema: schemas/dated-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields:
+    - note
+    outputFields: []

@@ -13,8 +13,26 @@ from collections.abc import Mapping, Sequence
 from aep.common.routing_types import EntityValue
 from aep.common.types import JsonValue
 from aep.intent.entities import EntityTypes, Slot, When, extract
+from aep.intent.thresholds import HISTORY_TURNS
+from aep.memory.context_window import ConversationContext
 from aep.registry.views import IntentView
 from aep.routing.thresholds import MAX_PLAN_VALUES
+
+
+def user_turns(window: ConversationContext) -> list[str]:
+    """The user's messages among the turns the classifier was shown, oldest first: the words this module
+    collects values from, and — with the message — the user's own words a plan's numbers are grounded in
+    (02 §9.3 `PlanGrounding.user_text`) and a compound request's parts are grounded in (02 §8.7). One
+    definition for all three, so they can never read different turns. An assistant turn is never among them,
+    and neither is a user turn that was the platform's offered wording sent back (`model_worded`, 05 §2.3):
+    a model worded it, so nothing later takes a value from it (05 §5.1)."""
+    return [m.content for m in window.messages[-HISTORY_TURNS:] if m.role == "user" and not m.model_worded]
+
+
+def user_words(message: str, window: ConversationContext) -> str:
+    """The user's own words as one text: the message, then `user_turns`, a line break between each — what a
+    planner plan's numbers (`PlanGrounding.user_text`) and a compound request's part values are found in."""
+    return "\n".join([message, *user_turns(window)])
 
 
 def _items(value: JsonValue) -> list[JsonValue]:

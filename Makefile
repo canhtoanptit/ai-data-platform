@@ -17,7 +17,7 @@ API_ENV := $(if $(wildcard .env),--env-file ../.env,)
         local-up local-build local-run local-test local-docs local-down \
         api-dev api-test eval web-dev web-test stack-up stack-down \
         pipeline-up pipeline-down aep-dev aep-lint aep-test aep-test-int \
-        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token aep-ask aep-e2e
+        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-legacy-stop aep-token aep-ask aep-e2e
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -165,28 +165,27 @@ aep-test:        ## Run the aep unit tests with coverage, and the sample pack's 
 	cd aep && AEP_ENV=test uv run pytest -c pyproject.toml --rootdir=. -m unit ../domain_packs/sample_pack/tests
 
 # The database tests clean up through the Postgres superuser (02 §19). Without this variable they would all
-# skip and the run would look green, so the target supplies the Compose superuser's URL unless one is set.
-AEP_TEST_ADMIN_DB_URL ?= postgresql://$(call env_or,POSTGRES_USER,platform):$(call env_or,POSTGRES_PASSWORD,platform)@localhost:$(call env_or,POSTGRES_PORT,5432)/aep_test
+# fail, so the target supplies the superuser of the platform's own Postgres (deploy/compose/aep.yml, port 5440)
+# unless one is set. The variables are the platform's own: the root .env also holds the demonstration
+# application's POSTGRES_*.
+AEP_TEST_ADMIN_DB_URL ?= postgresql://$(call env_or,AEP_PG_SUPERUSER,aep_admin):$(call env_or,AEP_PG_PASSWORD,aep_admin)@localhost:$(call env_or,AEP_PG_PORT,5440)/aep_test
 
-aep-test-int:    ## Run the aep integration and security tests (needs postgres, opa, valkey: make aep-up)
+aep-test-int:    ## Run the aep integration and security tests (needs the platform's stack: make aep-up)
 	cd aep && AEP_ENV=test AEP_TEST_ADMIN_DB_URL='$(AEP_TEST_ADMIN_DB_URL)' uv run pytest -m "integration or security"
 
 # The scenarios of usecases/01 §2 that need the running stack (T01, T04, T06 so far), and the other end-to-end
 # tests, with real Keycloak tokens. Needs `make aep-up`; a test whose service is unreachable skips and says so.
-aep-e2e:         ## Run the end-to-end scenarios against the running stack (make aep-up first)
+aep-e2e:         ## Run the end-to-end scenarios against the running platform stack (make aep-up first)
 	cd aep && AEP_ENV=test uv run pytest tests/e2e
 
-# --- The platform's subsystems (docker compose profile `aep`) -----------------
-# deploy/compose/aep.yml is merged over the root file rather than included, so its services can depend on
-# `postgres` and every relative path resolves from the repository root (07 §2.2). All of it is behind the
-# `aep` profile, which is why `make stack-up` is unaffected. No credentials needed: the models are mocked
-# and every secret has a development default, which .env may override.
+# --- The platform's local stack (its own compose project, `aep`) -------------
+# deploy/compose/aep.yml is a complete compose file with its own Postgres (port 5440), started alone: it is
+# not merged over the root docker-compose.yml, which belongs to the demonstration application, so the two
+# stacks run side by side and neither needs the other (07 §2.2, ADR-027). `--project-directory .` makes every
+# relative path in the file resolve from the repository root and reads its .env. No credentials needed: the
+# models are mocked and every secret has a development default, which .env may override.
 
-COMPOSE_AEP := docker compose -f docker-compose.yml -f deploy/compose/aep.yml
-# The services the given profiles add to the root file's default ones (postgres, api, web): computed, so a
-# service added to deploy/compose/aep.yml later is included without editing this file.
-profile_services = $(shell $(COMPOSE_AEP) $(foreach p,$(1),--profile $(p)) config --services \
-                     | grep -vxF $$($(COMPOSE_AEP) config --services | sed 's/^/-e /'))
+COMPOSE_AEP := docker compose --project-directory . -f deploy/compose/aep.yml
 
 # A variable from the environment, else from .env, else a default — the precedence compose itself uses.
 # Read with sed rather than sourced, so nothing in .env is ever executed.
@@ -217,25 +216,42 @@ aep-policies:    ## Build the policy bundle in aep/policies/build (platform rule
 	# Uses `opa` from PATH, or the pinned OPA image through Docker.
 	cd aep && uv run aep policies build --packs-dir ../domain_packs --out policies/build
 
-aep-up: aep-policies aep-dev-keys ## Start the platform's subsystems with mock models, wait until healthy, apply the realm bootstrap
-	# Builds the profile's own images first — three services run the ./aep image, and a stale one hides the
-	# change you are testing — but never the base stack's: `up --build` would rebuild api and web as well.
-	$(COMPOSE_AEP) --profile aep build $(call profile_services,aep)
-	$(COMPOSE_AEP) --profile aep up -d --wait
+aep-up: aep-policies aep-dev-keys ## Start the platform's whole local stack with mock models, wait until healthy, apply the realm bootstrap
+	# Builds the images first: three services run the ./aep image, and a stale one hides the change you are
+	# testing. If a port is already in use, a platform container of the old shared project is still running:
+	# `make aep-legacy-stop`.
+	$(COMPOSE_AEP) build
+	$(COMPOSE_AEP) up -d --wait
 	$(BOOTSTRAP)
 
-aep-down:        ## Stop and remove the platform's services (profiles aep, durable); keeps volumes and postgres/api/web
-	# Names the services, like pipeline-down: a bare `down` would take the base stack with it.
-	$(COMPOSE_AEP) --profile aep --profile durable rm --stop --force $(call profile_services,aep durable)
+aep-down:        ## Stop and remove the platform's containers (every profile); keeps its volumes. The demonstration application is not touched
+	# Names every profile the file may come to hold: a service of a profile that was not named is not an
+	# orphan, and would keep running and keep the network. A profile the file does not define yet is no error.
+	$(COMPOSE_AEP) --profile durable --profile llmops --profile guards down --remove-orphans
 
 aep-reset-identity: ## Drop and recreate the keycloak database, restart Keycloak on the realm file, re-apply the bootstrap
 	# Keycloak imports aep-realm.json only into an empty database; this is how an edit to it takes effect.
-	$(COMPOSE_AEP) --profile aep rm --stop --force keycloak
+	$(COMPOSE_AEP) rm --stop --force keycloak
 	$(COMPOSE_AEP) up -d --wait postgres
-	$(COMPOSE_AEP) exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "drop database if exists keycloak with (force)"'
+	$(COMPOSE_AEP) exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d postgres -c "drop database if exists keycloak with (force)"'
 	# db-init runs again as Keycloak's dependency and recreates the empty database.
-	$(COMPOSE_AEP) --profile aep up -d --wait keycloak
+	$(COMPOSE_AEP) up -d --wait keycloak
 	$(BOOTSTRAP)
+
+# Temporary: delete it in the release after the one that contains WP-4.6. `project` is the directory name
+# unless COMPOSE_PROJECT_NAME was set when the old stack was started. No volume is touched.
+aep-legacy-stop: ## One-off after WP-4.6: remove the platform containers of the old shared project; keeps its Postgres, its data and the demonstration application
+	@project=$$(basename "$(CURDIR)" | tr 'A-Z' 'a-z'); \
+	found=0; \
+	for id in $$(docker ps -aq --filter "label=com.docker.compose.project=$$project"); do \
+	  found=1; \
+	  svc=$$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' $$id); \
+	  case " db-init keycloak opa valkey console-valkey mock-llm litellm otel-lgtm aep-migrate aep-api aep-worker aep-console temporal cube " in \
+	    *" $$svc "*) echo "removing $$svc"; docker rm -f $$id >/dev/null ;; \
+	    *) echo "leaving $$svc" ;; \
+	  esac; \
+	done; \
+	test $$found = 1 || echo "no container of project '$$project' found (set COMPOSE_PROJECT_NAME if the old stack was started under another name)"
 
 # A person signs in through the browser flow, scripted (aep.devtools.dev_token): no client of the realm accepts
 # the password grant, whose tokens carry no auth_time. ORG may name several aliases. No comment inside the

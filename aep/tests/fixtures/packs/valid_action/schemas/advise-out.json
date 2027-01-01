@@ -8,10 +8,17 @@
     },
     "cannot_answer": {
       "type": "boolean"
+    },
+    "cited_calls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
     }
   },
   "required": [
     "answer",
-    "cannot_answer"
+    "cannot_answer",
+    "cited_calls"
   ]
 }

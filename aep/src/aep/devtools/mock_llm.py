@@ -3,18 +3,19 @@
 It sits **behind LiteLLM** as the upstream of every model profile when no provider key is configured, so the
 platform's real gateway path — keys, budgets, callbacks — is exercised without a model.
 
-- `/v1/chat/completions` answers from fixture files, `evaluations/fixtures/llm/*.yaml` under `--fixtures`
-  (one per pack): the prompt is the id in the header comment of the first system message, `contains` and
-  `absent` are tested, case-insensitively, against the concatenated content of every message after it, and the
-  first fixture to match answers — files in name order, fixtures in file order. With none, the prompt
-  `platform.intent.classify` gets "no intent" and any other gets HTTP 422 naming the prompt, so a missing
-  fixture is loud. A judge is a chat model like any other (`mock-judge`).
+- `/v1/chat/completions` answers from fixture files, `evaluations/fixtures/llm/*.yaml` under each
+  `--fixtures` directory (given more than once if need be; one per pack): the prompt is the id in the header
+  comment of the first system message, `contains` and `absent` are tested, case-insensitively, against the
+  concatenated content of every message after it, and the first fixture to match answers — directories in the
+  order given, files in name order, fixtures in file order. With none, the prompt `platform.intent.classify`
+  gets "no intent" and any other gets HTTP 422 naming the prompt, so a missing fixture is loud. A judge is a
+  chat model like any other (`mock-judge`).
 - `/v1/embeddings` returns `hash_embedding` vectors, `/v1/rerank` and `/rerank` the `overlap_rerank` scores.
 - Every response carries, as its `model`, the model the request asked for, so the gateway reports it as the
   provider's model and the served-model check finds no mismatch (02 §15).
 - `usage` is realistic: characters divided by four, rounded up.
 
-    python -m aep.devtools.mock_llm --port 8090 --fixtures /srv/domain_packs
+    python -m aep.devtools.mock_llm --port 8090 --fixtures /srv/domain_packs --fixtures /srv/extra_fixtures
 """
 
 import argparse
@@ -85,9 +86,20 @@ class Fixture(_Strict):
     respond: Respond
 
 
-def load_fixtures(root: Path | None) -> list[Fixture]:
-    """Every fixture under `root`, in the order they are tried."""
-    if root is None or not root.is_dir():
+def load_fixtures(root: Path | Sequence[Path] | None) -> list[Fixture]:
+    """Every fixture under `root` — one directory, several or none — in the order they are tried: the
+    directories in the order given, the files of one in name order."""
+    if root is None:
+        return []
+    roots = [root] if isinstance(root, Path) else list(root)
+    fixtures: list[Fixture] = []
+    for directory in roots:
+        fixtures.extend(_load_directory(directory))
+    return fixtures
+
+
+def _load_directory(root: Path) -> list[Fixture]:
+    if not root.is_dir():
         return []
     fixtures: list[Fixture] = []
     for path in sorted(root.glob(FIXTURE_GLOB)):
@@ -226,7 +238,7 @@ def _encode(vector: list[float], encoding: Literal["float", "base64"]) -> list[f
     return base64.b64encode(struct.pack(f"<{len(vector)}f", *vector)).decode("ascii")
 
 
-def create_app(fixtures_dir: Path | None = None) -> FastAPI:
+def create_app(fixtures_dir: Path | Sequence[Path] | None = None) -> FastAPI:
     """Build the server. Fixtures are read once, here: a malformed file stops the start."""
     app = FastAPI(title="aep mock model server", docs_url=None, redoc_url=None, openapi_url=None)
     app.state.fixtures_dir = fixtures_dir
@@ -334,7 +346,13 @@ def main(argv: Sequence[str] | None = None) -> None:
     # All interfaces by default: it runs in a container, reached by LiteLLM through the compose network.
     parser.add_argument("--host", default="0.0.0.0", help="address to bind (default: all interfaces)")
     parser.add_argument("--port", type=int, default=8090)
-    parser.add_argument("--fixtures", type=Path, default=None, help="directory holding the domain packs")
+    parser.add_argument(
+        "--fixtures",
+        type=Path,
+        action="append",
+        default=None,
+        help="a directory holding packs; may be given more than once, read in the order given",
+    )
     args = parser.parse_args(argv)
     uvicorn.run(create_app(args.fixtures), host=args.host, port=args.port, log_level="info", access_log=False)
 

@@ -6,24 +6,20 @@ from aep.common.request_models import (
     RequestResult,
     RequestStatus,
     RoutingSummary,
+    WorkflowView,
 )
-from aep.common.routing_types import RoutingDecision
+from aep.common.routing_types import RoutingDecision, conceals_target
 from aep.storage.repositories.requests import StoredRequest
 
 # Statuses an HTTP call answers with `202 Accepted` and the URLs to follow, not a result (02 §5.1).
 IN_PROGRESS: frozenset[str] = frozenset({"received", "running", "waiting_approval", "waiting_confirmation"})
 
 
-# A refusal because nothing the request leads to may be used by this caller, or is switched on for them: the
-# intent that matched, and what was taken from the message for it, would say what exists behind the refusal.
-_CONCEALING = frozenset({"unauthorized", "no_capability"})
-
-
 def routing_summary(decision: RoutingDecision, *, intent_title: str | None = None) -> RoutingSummary:
     """The decision as a result shows it: without the candidate list, which is the platform's own, and — for a
     refusal that must not say what it is about (02 §12.4) — without the intent either. The stored decision
     keeps all of it."""
-    if decision.execution_mode == "refuse_or_escalate" and _CONCEALING.intersection(decision.reason_codes):
+    if conceals_target(decision):
         return RoutingSummary(
             intent_confidence=decision.intent_confidence,
             execution_mode=decision.execution_mode,
@@ -43,7 +39,8 @@ def routing_summary(decision: RoutingDecision, *, intent_title: str | None = Non
     )
 
 
-def to_result(stored: StoredRequest) -> RequestResult:
+def to_result(stored: StoredRequest, *, workflow: WorkflowView | None = None) -> RequestResult:
+    """`workflow` is the request's run as `WorkflowViews` reads it, for a request that has one (02 §5.2)."""
     routing = stored.routing
     clarification = None
     if stored.status == "waiting_input" and routing is not None and routing.clarification is not None:
@@ -56,6 +53,7 @@ def to_result(stored: StoredRequest) -> RequestResult:
         routing=None if routing is None else routing_summary(routing),
         output=stored.result if status == "completed" else None,
         clarification=clarification,
+        workflow=workflow,
         error=stored.error,
         usage=stored.usage,
         trace_id=stored.trace_id,

@@ -197,7 +197,7 @@ claim added → served as a user: the list decides); `test_locked_subject_is_403
 ### Acceptance
 
 ```bash
-cd aep && AEP_TEST_ADMIN_DB_URL=postgresql://platform:platform@localhost:5432/aep_test \
+cd aep && AEP_TEST_ADMIN_DB_URL=postgresql://aep_admin:aep_admin@localhost:5440/aep_test \
   uv run pytest -m "unit or integration or security" tests/unit/test_token_verifier.py \
   tests/unit/test_tenant_resolver.py tests/unit/test_principal.py tests/unit/test_locks.py \
   tests/unit/test_settings.py tests/integration/test_subjects_seen.py \
@@ -282,7 +282,7 @@ Decisions a later work package must know:
   documents (WP-6.x) need their own limit.
 - **API documentation** (`/docs`, `/redoc`, `/openapi.json`) exists only when `AEP_ENV` is `dev` or `test`;
   elsewhere it is `404`. `app.openapi()` still works in process in every environment, which is what
-  `make console-types` (M11 WP-11.3) uses.
+  `aep openapi export` (WP-8.4) uses; M11's WP-11.3 has no generator of its own.
 - **`aep/tests/fixtures/token_shapes.json`** records claim names and JSON types — no values — of three real
   tokens (`alice`; `heidi` with `globex` named; `kb-sync-acme`). The unit test
   `test_token_factory_has_the_recorded_shapes_of_real_tokens` holds `TokenFactory` to it and the e2e test
@@ -536,7 +536,7 @@ lock or register a service client (WP-1.5): tests here insert rows directly.
 - Implement each rule as a function `rule_<id>(bundle, env) -> list[Issue]`, registered in a list. The rule id in
   an issue is exactly the id in 08 §12.
 - Rules deferred to later work packages, registered now as no-ops that return nothing: C1–C3 and SF13 (need the
-  SDK — WP-1.4), and SF9 (needs OPA — WP-3.1; it is listed here so that no rule of SF1–SF31 is unaccounted for; SF32 — a pack names only secrets of its own scope — was added by WP-3.2, with its fixtures beside the others). C10 is partial until WP-4.1 supplies `plan_checker` (above).
+  SDK — WP-1.4), and SF9 (needs OPA — WP-3.1; it is listed here so that no rule of SF1–SF31 is unaccounted for; SF33 — policy arguments are scalars and bounded strings — arrived with WP-4.1; SF32 — a pack names only secrets of its own scope — was added by WP-3.2, with its fixtures beside the others). C10 is partial until WP-4.1 supplies `plan_checker` (above).
 - Path safety (V3): resolve each referenced path against the pack root and require the result to stay inside it.
 - JSON Schema references between a pack's schema files (`$ref` to a sibling file) are resolved at load time into
   a single self-contained schema; remote `$ref` is rejected.

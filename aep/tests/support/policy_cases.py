@@ -479,6 +479,36 @@ CASES: list[Case] = [
         ["agent.side_effect_forbidden"],
     ),
     Case(
+        "agent.callee_forbidden: an agent",
+        doc(
+            ALICE,
+            "capability.invoke",
+            WEATHER | {"id": "sample.briefing.create", "execution_type": "agent"},
+            acting_agent=agent("sample.briefing.create"),
+        ),
+        ["agent.callee_forbidden"],
+    ),
+    Case(
+        "agent.callee_forbidden: a workflow",
+        doc(
+            ALICE,
+            "capability.invoke",
+            WEATHER | {"id": "procurement.po.start", "execution_type": "workflow"},
+            acting_agent=agent("procurement.po.start"),
+        ),
+        ["agent.callee_forbidden"],
+    ),
+    Case(
+        "agent calls a retrieval",
+        doc(
+            ALICE,
+            "capability.invoke",
+            WEATHER | {"id": "kb.policies.search", "execution_type": "retrieval"},
+            acting_agent=agent("kb.policies.search"),
+        ),
+        ["ok"],
+    ),
+    Case(
         "agent.external_after_untrusted",
         doc(ALICE, "capability.invoke", MAIL, acting_agent=agent("mail.send"), taint=TAINTED),
         ["agent.external_after_untrusted"],

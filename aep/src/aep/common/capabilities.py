@@ -15,8 +15,10 @@ from aep.common.errors import ErrorInfo
 from aep.common.types import ActingAgent, ContractModel, JsonValue, UsageSummary
 
 __all__ = [
+    "AgentAnswer",
     "CapabilityCall",
     "CapabilityResult",
+    "CitedResult",
     "InputBinding",
     "PreflightFailed",
     "PreflightNeedsApproval",
@@ -55,17 +57,51 @@ class CapabilityCall(ContractModel):
     acting_agent: ActingAgent | None = None
     message: str | None = None
     compensation: bool = False  # an `undo_` task created by the core (05 §6.6)
+    # A polling task's iteration (WP-4.2): the idempotency key's task component is `<task_id>#<n>`, so each
+    # poll is a fresh read while a retry of one poll is deduplicated. Only the key: the execution, the stored
+    # output and every binding to it name `task_id`.
+    poll_iteration: int | None = None
+
+
+class CitedResult(ContractModel):
+    """A result an agent's answer rests on (05 §8 "Evidence"): one call of the run that succeeded and that the
+    answer cites. `output` is the whole result as the invoker returned it — what the user is shown as an
+    artifact, never re-typed by a model — and `title` the called capability's, for the artifact's heading."""
+
+    call_id: str
+    capability_id: str
+    title: str
+    output_ref: str
+    output: dict[str, JsonValue]
+
+
+class AgentAnswer(ContractModel):
+    """What an agent-backed capability returns beside its output (WP-4.4): the run it came from, why the run
+    stopped (`final_answer` or `forced_final`: a run that ends otherwise is an error, not a result) and the
+    cited results. The response generator makes artifacts, `output.interpretation` and the `limit_exceeded`
+    and `ungrounded_numbers` warnings from it; nothing of it is part of the output or reaches a later step."""
+
+    agent_run_id: str
+    stop_reason: Literal["final_answer", "forced_final"]
+    evidence: list[CitedResult] = Field(default_factory=list)
 
 
 class CapabilityResult(ContractModel):
     """A call that ended well: the output, validated against the capability's output schema. `evidence` is
-    what an executor handed back beside the output (05 §8): the invoker stores it and returns none."""
+    what an executor handed back beside the output (the knowledge answerer's trace): the invoker stores it and
+    returns none. `agent` is set for an agent-backed capability (WP-4.4), for the answer's artifacts.
+
+    `taint_sources` names, as 02 §20.7 does, what made a tainted result so: `tool:<tool_id>` for a tool's, an
+    agent run's own sources for an agent's. Empty for an untainted result, and for one whose executor named
+    none. A request that ends with this result carries them (04 §7.2 "History does not launder")."""
 
     output: dict[str, JsonValue]
     output_ref: str
     tainted: bool
+    taint_sources: list[str] = Field(default_factory=list)
     usage: UsageSummary = Field(default_factory=UsageSummary)
     evidence: dict[str, JsonValue] | None = None
+    agent: AgentAnswer | None = None
 
 
 class PreflightPassed(ContractModel):

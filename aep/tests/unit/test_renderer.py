@@ -4,10 +4,16 @@ from typing import Any
 
 import pytest
 
-from aep.common.capabilities import CapabilityResult
+from aep.common.capabilities import AgentAnswer, CapabilityResult, CitedResult
 from aep.common.errors import PlatformError
 from aep.registry.views import CapabilityView
-from aep.response.renderer import ResponseRenderer, template_environment, template_path_for
+from aep.response.renderer import (
+    ResponseRenderer,
+    answer_misses,
+    artifact_kind,
+    template_environment,
+    template_path_for,
+)
 from tests.support.context import make_ctx
 
 pytestmark = pytest.mark.unit
@@ -110,6 +116,38 @@ def test_passthrough_has_data_and_no_text() -> None:
     assert out.text == "" and out.data == {"location": "Hanoi", "temperature_c": 24}
 
 
+def test_a_passthrough_answer_is_the_text_and_not_repeated_in_data() -> None:
+    """05 §13: a top-level string `answer` is the reply's text, for every passthrough capability."""
+    out = ResponseRenderer().render(
+        capability("passthrough"),
+        result(location="Hanoi", temperature_c=24, answer="It is 24°C in Hanoi."),
+        make_ctx("alice"),
+    )
+    assert out.text == "It is 24°C in Hanoi."
+    assert out.data == {"location": "Hanoi", "temperature_c": 24}
+    # Only a string is a text: any other `answer` is data like the rest.
+    for value in (42, {"text": "x"}, ["x"], None):
+        out = ResponseRenderer().render(
+            capability("passthrough"), result(location="Hanoi", answer=value), make_ctx("alice")
+        )
+        assert out.text == "" and out.data["answer"] == value
+    # A template's output keeps its `answer`: the template decides what is said.
+    view = capability(**{WRITTEN: "{{ location }}"})
+    out = ResponseRenderer().render(view, result(location="Hanoi", answer="words"), make_ctx("alice"))
+    assert out.text == "Hanoi" and out.data["answer"] == "words"
+
+
+def test_artifact_kind_is_table_for_a_top_level_rows_array() -> None:
+    """02 §5.2: one rule, the table a result is shortened by."""
+    assert artifact_kind({"rows": []}) == "table"
+    assert artifact_kind({"period": "2026-Q3", "rows": [{"region": "north"}]}) == "table"
+    assert artifact_kind({"columns": ["a"], "rows": [[1]]}) == "table"
+    assert artifact_kind({"columns": ["a"]}) == "json"
+    assert artifact_kind({"rows": "north"}) == "json"
+    assert artifact_kind({"data": {"rows": []}}) == "json"  # a member's rows: not the artifact's own table
+    assert artifact_kind({"location": "hanoi", "temperature_c": 24.0}) == "json"
+
+
 def test_a_tools_own_interpretation_is_copied() -> None:
     out = ResponseRenderer().render(
         capability("passthrough"), result(interpretation="Sales, Q2"), make_ctx("alice")
@@ -128,3 +166,74 @@ def test_a_template_that_was_not_stored_is_a_defect_not_a_blank_answer() -> None
     with pytest.raises(PlatformError) as raised:
         ResponseRenderer().render(view, result(), make_ctx("alice"))
     assert raised.value.details == {"reason": "template_missing"}
+
+
+def test_a_copied_interpretation_is_one_line_of_at_most_500_characters() -> None:
+    written = "Sales,\nQ2\u2028and Q3 " + "x" * 600
+    out = ResponseRenderer().render(
+        capability("passthrough"), result(interpretation=written), make_ctx("alice")
+    )
+    assert out.interpretation is not None
+    assert "\n" not in out.interpretation and "\u2028" not in out.interpretation
+    assert out.interpretation.startswith("Sales, Q2 and Q3 x")
+    assert len(out.interpretation) == 500
+
+
+def _agent_result(**changes: Any) -> CapabilityResult:
+    weather = {"location": "hanoi", "temperature_c": 24.0, "interpretation": "Weather:\nHanoi, now"}
+    sales = {"period": "2026-Q3", "total": 1410000, "rows": [{"region": "north", "revenue": 1}]}
+    answer = AgentAnswer(
+        agent_run_id="run_1",
+        stop_reason="final_answer",
+        evidence=[
+            CitedResult(
+                call_id="call_1",
+                capability_id="weather.current.read",
+                title="Current weather",
+                output_ref="out_a",
+                output=weather,
+            ),
+            CitedResult(
+                call_id="call_2",
+                capability_id="sales.revenue.read",
+                title="Sales revenue",
+                output_ref="out_b",
+                output=sales,
+            ),
+        ],
+    )
+    output = {"answer": "Hanoi is 24°C; Q3 revenue was 1,410,000 USD.", "cited_calls": ["call_1", "call_2"]}
+    return CapabilityResult(
+        output=output, output_ref="out_c", tainted=False, agent=answer.model_copy(update=changes)
+    )
+
+
+def test_an_agents_evidence_becomes_artifacts_and_its_interpretation() -> None:
+    view = capability("passthrough").model_copy(update={"execution_type": "agent"})
+    out = ResponseRenderer().render(view, _agent_result(), make_ctx("alice"))
+    assert [(a.kind, a.title, a.capability_id, a.output_ref) for a in out.artifacts] == [
+        ("json", "Current weather", "weather.current.read", "out_a"),
+        ("table", "Sales revenue", "sales.revenue.read", "out_b"),
+    ]
+    assert out.artifacts[1].data == _agent_result().agent.evidence[1].output  # type: ignore[union-attr]
+    # The cited outputs' own lines, folded: the agent's answer adds none of its own.
+    assert out.interpretation == "Weather: Hanoi, now"
+    assert out.warnings == []
+    # The answer is the text, and `data` does not repeat it.
+    assert out.text == "Hanoi is 24°C; Q3 revenue was 1,410,000 USD."
+    assert out.data == {"cited_calls": ["call_1", "call_2"]}
+
+
+def test_an_agents_ungrounded_number_is_flagged_only_when_the_capability_asks() -> None:
+    made_up = _agent_result()
+    made_up.output["answer"] = "Hanoi is 24°C; Q3 revenue was 1,500,000 USD."
+    plain = capability("passthrough").model_copy(update={"execution_type": "agent"})
+    grounded = plain.model_copy(update={"numeric_grounding": True})
+    assert ResponseRenderer().render(plain, made_up, make_ctx("alice")).warnings == []
+    assert ResponseRenderer().render(grounded, made_up, make_ctx("alice")).warnings == ["ungrounded_numbers"]
+    # The guard reads the reply's text, and nothing else.
+    assert answer_misses(grounded, made_up, "Q3 revenue was 1,500,000 USD.") == ["1,500,000"]
+    assert answer_misses(grounded, made_up, "") == []
+    assert ResponseRenderer().render(grounded, _agent_result(), make_ctx("alice")).warnings == []
+    forced = _agent_result(stop_reason="forced_final")
+    assert ResponseRenderer().render(grounded, forced, make_ctx("alice")).warnings == ["limit_exceeded"]

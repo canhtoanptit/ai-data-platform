@@ -31,11 +31,16 @@ class FunctionSpec(ContractModel):
 
 
 class ModelToolCall(ContractModel):
-    """A call the *model* asks for. Not the gateway's `ToolCall` of 02 §11.4, which is a platform request."""
+    """A call the *model* asks for. Not the gateway's `ToolCall` of 02 §11.4, which is a platform request.
+
+    `malformed` (02 §15): the provider's text for the arguments was not one JSON object — not JSON, an array,
+    or JSON holding a NaN or an infinity. `arguments` is then `{}`, the text is dropped, and the caller that
+    can answer the model (the agent loop, 05 §8) does."""
 
     id: str
     name: str
     arguments: dict[str, JsonValue] = Field(default_factory=dict)
+    malformed: bool = False
 
 
 class ChatMessage(ContractModel):

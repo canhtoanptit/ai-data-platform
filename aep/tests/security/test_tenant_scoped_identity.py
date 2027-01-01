@@ -33,6 +33,7 @@ KB_SYNC_SUBJECT = "d27dcdcb-af9c-4071-a683-792cdfc145f7"
 RELEASE = "rel_00000000000000000000000001"
 REQUEST = "req_00000000000000000000000001"
 CONVERSATION = "conv_00000000000000000000000001"
+WORKFLOW = "wf_00000000000000000000000001"
 CHANGE = "chg_00000000000000000000000001"
 ERIN = "71f40b8a-c383-4e37-8744-436572dfd78b"
 AUTHENTICATED_ROUTES: list[tuple[str, str, str, str, str]] = [
@@ -43,6 +44,10 @@ AUTHENTICATED_ROUTES: list[tuple[str, str, str, str, str]] = [
     # WP-2.1: the runtime API. A request without a body still authenticates first.
     ("POST", "/v1/requests", "/v1/requests", "alice", "bob"),
     ("GET", "/v1/requests/{request_id}", f"/v1/requests/{REQUEST}", "alice", "bob"),
+    # WP-4.2: the progress stream and the workflow endpoints.
+    ("GET", "/v1/requests/{request_id}/events", f"/v1/requests/{REQUEST}/events", "alice", "bob"),
+    ("GET", "/v1/workflows/{workflow_id}", f"/v1/workflows/{WORKFLOW}", "alice", "bob"),
+    ("POST", "/v1/workflows/{workflow_id}/cancel", f"/v1/workflows/{WORKFLOW}/cancel", "alice", "bob"),
     ("POST", "/v1/conversations", "/v1/conversations", "alice", "bob"),
     ("GET", "/v1/conversations", "/v1/conversations", "alice", "bob"),
     ("GET", "/v1/conversations/{conversation_id}", f"/v1/conversations/{CONVERSATION}", "alice", "bob"),

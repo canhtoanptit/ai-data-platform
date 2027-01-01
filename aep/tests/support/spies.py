@@ -34,12 +34,18 @@ class ToolSpy:
     entries: list[Entry] = field(default_factory=list)
     # Set at each entry: `await spy.entered.wait()` is "the tool is running now" (clear it to wait again).
     entered: asyncio.Event = field(default_factory=asyncio.Event)
+    # A tool named here waits, once entered, until its event is set (WP-4.2): "a task that is still running"
+    # without a real sleep — it ends when the test sets the event, is cancelled, or reaches its time limit.
+    gates: dict[str, asyncio.Event] = field(default_factory=dict)
 
     async def run(
         self, tool: ToolView, arguments: Mapping[str, JsonValue], tool_ctx: ToolContext
     ) -> dict[str, JsonValue]:
         self.entries.append(Entry(tool.tool_id, dict(arguments), tool_ctx.idempotency_key))
         self.entered.set()
+        gate = self.gates.get(tool.tool_id)
+        if gate is not None:
+            await gate.wait()
         return await self.inner.run(tool, arguments, tool_ctx)
 
     def called(self, tool_id: str) -> int:
@@ -48,3 +54,4 @@ class ToolSpy:
     def reset(self) -> None:
         self.entries.clear()
         self.entered.clear()
+        self.gates.clear()

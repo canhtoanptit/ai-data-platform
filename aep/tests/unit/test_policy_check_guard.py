@@ -3,8 +3,9 @@ may only filter a list the caller did not name the items of. Everything that set
 is `authorize` / `require`, recorded. This guard fails when a module outside the list below calls `.check(` on
 the policy service; a module that needs to is added here with its reason.
 
-`routing/discovery.py` (WP-2.4: the router's look at an intent's candidates, 05 §4.1) has joined them; the
-access explanation of WP-7.6 (02 §21.8) will.
+`routing/discovery.py` (WP-2.4: the router's look at an intent's candidates, 05 §4.1) and
+`orchestration/invoker.py` (WP-4.4: the functions an agent run is offered, 05 §8) have joined them; the access
+explanation of WP-7.6 (02 §21.8) will.
 """
 
 import re
@@ -20,6 +21,10 @@ SRC = Path(__file__).resolve().parents[2] / "src" / "aep"
 ALLOWED: Mapping[str, str] = {
     "api/routers/capabilities.py": "`GET /v1/capabilities` and `GET /v1/agents` filter a list by checks",
     "routing/discovery.py": "the router's look at an intent's candidates, and the titles a refusal lists",
+    "orchestration/invoker.py": (
+        "`may_invoke`: the functions an agent is offered (05 §8, WP-4.4) — every call it makes is still "
+        "decided and stored at its preflight"
+    ),
 }
 
 # `policy.check(`, `container.policy.check(`, `self._policy.check(`, `policy_service.check(` …

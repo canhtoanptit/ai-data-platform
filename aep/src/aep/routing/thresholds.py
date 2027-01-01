@@ -19,6 +19,9 @@ DECISION_TABLE_VERSION: Final = "decision-table/1"
 
 # Entity resolution (05 §4.5).
 MAX_LOOKUPS: Final = 3  # lookups per request, all parts together
+# 02 §8.5, 05 §4.3: a reply answers the question when the extractors fill every missing value and at most this
+# many words of it lie outside what they took ("2 seconds please"); more, and it is a sentence of its own.
+PENDING_REPLY_EXTRA_WORDS: Final = 4
 LOOKUP_TIMEOUT_SECONDS: Final = 2.0
 LOOKUP_QUERY_CHARACTERS: Final = 80  # how much of the mention is sent as the search text
 
