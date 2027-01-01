@@ -32,19 +32,19 @@ All host ports are overridable with the variable shown. Existing services are un
 
 | Service | Image | Profile | Host port | Purpose |
 |---|---|---|---|---|
-| `postgres` | `pgvector/pgvector:0.8.7-pg16` (**changed** from `postgres:16`) | default | 5432 `POSTGRES_PORT` | Warehouse + platform databases |
+| `postgres` | `pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f` (**changed** from `postgres:16`) | default | 5432 `POSTGRES_PORT` | Warehouse + platform databases |
 | `api` | built `./api` | default | 8000 `API_PORT` | Collections data API |
 | `web` | built `./web` | default | 3000 `WEB_PORT` | The collections portal: its own pages (Ingest, data) |
 | `airflow` | built `./airflow` | `pipeline` | 8081 `AIRFLOW_PORT` | Data pipelines |
-| `db-init` | `pgvector/pgvector:0.8.7-pg16` | `aep` | — | One-shot: databases, roles, extension |
-| `keycloak` | `quay.io/keycloak/keycloak:26.8.2` | `aep` | 8180 `KEYCLOAK_PORT` | Identity |
-| `opa` | `openpolicyagent/opa:1.23.0-static` | `aep` | 8181 `OPA_PORT` | Policy decisions |
-| `valkey` | `valkey/valkey:9.2.1-alpine3.24` | `aep` | 6379 `VALKEY_PORT` | Rate limits, caches |
-| `console-valkey` | `valkey/valkey:9.2.1-alpine3.24` | `aep` | — (no published port) | The console's own session store: no persistence, shared with nothing (04 §9.9) |
+| `db-init` | `pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f` | `aep` | — | One-shot: databases, roles, extension |
+| `keycloak` | `quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165` | `aep` | 8180 `KEYCLOAK_PORT` | Identity |
+| `opa` | `openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d` | `aep` | 8181 `OPA_PORT` | Policy decisions |
+| `valkey` | `valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66` | `aep` | 6379 `VALKEY_PORT` | Rate limits, caches |
+| `console-valkey` | `valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66` | `aep` | — (no published port) | The console's own session store: no persistence, shared with nothing (04 §9.9) |
 | `mock-llm` | built `./aep` | `aep` | 8090 `MOCK_LLM_PORT` | Scripted model responses |
-| `litellm` | `ghcr.io/berriai/litellm:v1.112.2` | `aep` | 4001 `LITELLM_PORT` | Model gateway |
+| `litellm` | `ghcr.io/berriai/litellm:v1.112.2@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f` | `aep` | 4001 `LITELLM_PORT` | Model gateway |
 | `cube` | `cubejs/cube:v1.8.37` | `aep` | 4000 `CUBE_PORT` | Semantic layer |
-| `otel-lgtm` | `grafana/otel-lgtm:0.42.0` | `aep` | 3001 Grafana, 4317, 4318 | Traces, metrics, logs |
+| `otel-lgtm` | `grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1` | `aep` | 3001 Grafana, 4317, 4318 | Traces, metrics, logs |
 | `aep-migrate` | built `./aep` | `aep` | — | One-shot: `alembic upgrade head` |
 | `aep-api` | built `./aep` | `aep` | 8100 `AEP_PORT` (the host port Compose publishes — a Compose variable, not a platform setting; inside the container the API listens on `AEP_HTTP_PORT`) | The platform API |
 | `aep-console` | built `./console` | `aep` | 3100 `CONSOLE_PORT` | The console: where people ask, approve, review, own a use case, administer a tenant, audit and operate (04 §9.9). Not in the request path of anything else |
@@ -57,10 +57,14 @@ to 4000 inside their containers; on the host LiteLLM is published on 4001.
 
 Approximate memory for the `aep` profile: 3 GB. With `durable`: 3.5 GB. With `llmops`: add 3 GB.
 
-**Verify every image tag by pulling it** before committing the Compose file (WP-0.2). Two tags could not be
-confirmed against a registry listing when this was written: `temporalio/temporal` (the official sample uses
-`latest`; pin the newest numbered tag that pulls) and `grafana/otel-lgtm`. After the first successful pull,
-replace each tag with `tag@sha256:<digest>`.
+**Verify every image tag by pulling it** before committing the Compose file (WP-0.2). After the first successful
+pull, replace each tag with `tag@sha256:<digest>` — the digest of the multi-platform index, which is what
+`docker image inspect --format '{{json .RepoDigests}}'` reports. WP-0.2 pulled and pinned the six images it uses
+(above, and in `deploy/compose/aep.yml` and the root `docker-compose.yml`); every tag existed, none had to change.
+`grafana/otel-lgtm:0.42.0` is among them. `cubejs/cube:v1.8.37` and `temporalio/temporal:1.10.1` also exist and
+are pinned by the work packages that add their services (WP-9.1, WP-5.2). Keycloak then moved from the 26.8.2
+first written here to 26.8.4, the newest patch of its line (04 §2.5 asks for the latest): the realm was rebuilt
+and exported on 26.8.4, and the end-to-end smoke test passed on both.
 
 ### 2.2 Compose layout
 
@@ -80,12 +84,19 @@ with one extra extension available, so the existing `pgdata` volume opens unchan
 ### 2.3 `deploy/compose/aep.yml`
 
 Reference content. Health checks marked *verify* depend on what the image ships; if the command is not present
-in the image, remove the health check and change dependants to `condition: service_started`.
+in the image, remove the health check and change dependants to `condition: service_started`. WP-0.2 checked the
+ones it ships: Keycloak's `/dev/tcp` check works with the image's bash, the LiteLLM image has `python`
+(`/app/.venv/bin/python`), Valkey has `valkey-cli`; `otel-lgtm` keeps the health check its image declares
+(`/otel-lgtm/docker/healthcheck.sh`). No health check had to be removed.
+
+The committed file grows towards this one: WP-0.2 leaves out `temporal` and `aep-worker` (WP-5.2), `cube`
+(WP-9.1), `console-valkey` and `aep-console` (WP-11.3 — `./console` does not exist before it), and runs
+`aep version` in `aep-migrate` until WP-0.3.
 
 ```yaml
 services:
   db-init:
-    image: pgvector/pgvector:0.8.7-pg16
+    image: pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
     profiles: ["aep"]
     depends_on:
       postgres: { condition: service_healthy }
@@ -101,7 +112,7 @@ services:
     restart: "no"
 
   keycloak:
-    image: quay.io/keycloak/keycloak:26.8.2
+    image: quay.io/keycloak/keycloak:26.8.4@sha256:d6fa62cdbf02f731d58ecc23d26dc90d3696a7bd839d6452189ad19b454bb165
     profiles: ["aep"]
     command: ["start-dev", "--import-realm"]
     environment:
@@ -132,7 +143,7 @@ services:
       start_period: 40s
 
   opa:
-    image: openpolicyagent/opa:1.23.0-static
+    image: openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d
     profiles: ["aep"]
     command: ["run", "--server", "--addr", ":8181", "--watch", "/policies"]
     volumes:
@@ -142,7 +153,7 @@ services:
     # No health check: the static image has no shell. aep-api's readiness probes GET /health.
 
   valkey:
-    image: valkey/valkey:9.2.1-alpine3.24
+    image: valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     profiles: ["aep"]
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     ports:
@@ -154,7 +165,7 @@ services:
       retries: 10
 
   console-valkey:       # the console's own session store; no published port, no persistence
-    image: valkey/valkey:9.2.1-alpine3.24
+    image: valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
     profiles: ["aep"]
     command: ["valkey-server", "--save", "", "--appendonly", "no"]
     healthcheck:
@@ -178,7 +189,7 @@ services:
       retries: 10
 
   litellm:
-    image: ghcr.io/berriai/litellm:v1.112.2
+    image: ghcr.io/berriai/litellm:v1.112.2@sha256:3c608333c550304e7fbfa2bcfc0cb9d6a901bba99d9b797d0ea1e3dcb268ed6f
     profiles: ["aep"]
     command: ["--config", "/app/config.yaml", "--port", "4000"]
     environment:
@@ -197,7 +208,7 @@ services:
     depends_on:
       db-init: { condition: service_completed_successfully }
       mock-llm: { condition: service_healthy }
-    healthcheck:   # verify: needs python in the image
+    healthcheck:   # the image ships python (/app/.venv/bin/python)
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:4000/health/liveliness').read()"]
       interval: 10s
       timeout: 5s
@@ -238,7 +249,7 @@ services:
       start_period: 20s
 
   otel-lgtm:
-    image: grafana/otel-lgtm:0.42.0
+    image: grafana/otel-lgtm:0.42.0@sha256:4985d774edb38c05314eb517b929af7464340d8e025e4aff789d395ca74281f1
     profiles: ["aep"]
     ports:
       - "3001:3000"
@@ -252,6 +263,7 @@ services:
     profiles: ["aep"]
     command: ["sh", "-c", "alembic upgrade head && aep dev seed"]
     environment:
+      AEP_ENV: dev   # no default (02 §19); the seed runs only in dev and test
       AEP_DB_MIGRATIONS_URL: postgresql+psycopg://aep_migrator:aep_migrator@postgres:5432/aep
       # `aep dev seed` runs in this service after the migration (dev and test only) and needs what the
       # API needs to install and enable the autoloaded packs: the control and ops connections, the
@@ -546,7 +558,7 @@ model_list:
     litellm_params: { model: openai/mock-judge, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
 
 litellm_settings:
-  drop_params: true
+  # No drop_params here: see below.
   num_retries: 0            # retries are the platform's decision (02 §10.5)
   request_timeout: 30
   callbacks: ["otel"]
@@ -555,6 +567,14 @@ general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
   database_url: os.environ/DATABASE_URL
 ```
+
+**No `drop_params` in the mock configuration** (WP-0.2). With `litellm_settings.drop_params: true`, LiteLLM
+1.112.2 answers an upstream **HTTP 422** on `/v1/chat/completions` with **HTTP 200 and the body `null`**; 400,
+404, 429, 500 and 501 pass through as errors, and without `drop_params` a 422 passes through too (measured
+against a stub upstream answering each status). The mock's "no fixture matched" is exactly such a 422, meant
+to be loud (05 §12.4), and the mock accepts every parameter, so the setting would only hide a missing fixture.
+The live configuration keeps it; the platform's gateway client must treat a body that is not a completion as an
+upstream error, whatever the status (WP-2.2).
 
 ### 3.3 `deploy/litellm/config.live.yaml`
 
@@ -588,7 +608,7 @@ model_list:
     model_info: { mode: rerank }
 
 litellm_settings:
-  drop_params: true
+  drop_params: true         # beware: an upstream 422 becomes HTTP 200 with a `null` body (§3.2)
   num_retries: 0
   request_timeout: 60
   callbacks: ["otel"]
@@ -638,9 +658,26 @@ or the change is silently ignored.
 `deploy/keycloak/bootstrap.py` then applies, through the administrative interface and idempotently, what the
 import file of the pinned version cannot hold or what WP-0.2 finds it does not import: each organization's
 groups, the role assigned to each group, each user's membership of organizations and groups — `heidi` in
-both — and the service client `kb-sync-acme`. It runs as the last step of `make aep-up`, after Keycloak is
-healthy. The same script, pointed at another realm, is the reference for how a production tenant's groups are
+both — and the service client `kb-sync-acme`. It runs as the last step of `make aep-up` and of
+`make aep-reset-identity`, after Keycloak is healthy; `--check` prints what it would change and changes nothing.
+The same script, pointed at another realm, is the reference for how a production tenant's groups are
 built; production membership comes from the enterprise directory, never from a script.
+
+**What the import file of Keycloak 26.8 holds** (WP-0.2, by test: build the realm through the administrative
+API, export it, drop the `keycloak` database, start from the file alone, run `bootstrap.py`). Everything:
+organizations (`organizations[]`), their groups with the realm role of each (`organizations[].groups[]`,
+`realmRoles`), membership of organizations *and* of their groups (`organizations[].members[]` with the member's
+group ids and `membershipType`), the service client with its mappers, role scope and its service account's
+role. After an import `bootstrap.py` finds nothing to change; it stays as the idempotent guard against drift and
+as the reference above. A user's own `groups` list in the file is empty: organization groups are not realm
+groups.
+
+How the file is produced: build the realm through the administrative API, then with Keycloak stopped
+`kc.sh export --realm aep --users same_file --file <file>` (26.8 accepts `--users realm_file` only for a
+directory export), then remove `components."org.keycloak.keys.KeyProvider"` — the realm's generated private keys
+and secrets — so that Keycloak generates fresh keys at import and no key is committed. The only secrets left are
+the documented development values `aep-console-dev-secret` and `kb-sync-acme-dev-secret` (the latter
+overridable as `KB_SYNC_ACME_CLIENT_SECRET`), and the users' password hashes of `password`.
 
 ---
 
@@ -648,15 +685,19 @@ built; production membership comes from the enterprise directory, never from a s
 
 Added to the root `Makefile`, following its existing style (one `##` help line each).
 
+`AEP_ENV` has no default (02 §19): a platform process started without it refuses to start. Every target
+below that runs one on the host sets it (`dev`, or `test` for the test targets), and every command written
+out in these documents for the host carries it — `AEP_ENV=dev uv run aep …` — so that it works when pasted.
+
 | Target | Does |
 |---|---|
 | `aep-dev-keys` | Generates `.dev/txn_signing_key.pem` if absent (`.dev/` is git-ignored) |
 | `aep-policies` | `aep policies build` — assembles and tests the policy bundle into `aep/policies/build` |
-| `aep-up` | `aep-dev-keys`, `aep-policies`, then `$(COMPOSE_AEP) --profile aep up -d --wait`, then `deploy/keycloak/bootstrap.py` (§3.4) |
+| `aep-up` | `aep-dev-keys`, `aep-policies`, then `$(COMPOSE_AEP) --profile aep build` of the profile's own services (three run the `./aep` image, and a stale one hides a change; `up --build` would rebuild `api` and `web` too), then `$(COMPOSE_AEP) --profile aep up -d --wait`, then `deploy/keycloak/bootstrap.py` (§3.4) |
 | `aep-durable-up` | `AEP_DURABLE_ENGINE=temporal $(COMPOSE_AEP) --profile aep --profile durable up -d --wait` |
 | `aep-down` | Stops and removes the `aep` and `durable` services; keeps volumes and the base stack |
-| `aep-reset-identity` | Drops and recreates the `keycloak` database, restarts Keycloak |
-| `aep-dev` | Runs `aep-api` on the host with reload against the Compose dependencies |
+| `aep-reset-identity` | Drops and recreates the `keycloak` database, restarts Keycloak (which imports `aep-realm.json` into the empty database), then runs `deploy/keycloak/bootstrap.py` |
+| `aep-dev` | Runs `uvicorn aep.api.main:app --reload --port 8100` with `AEP_ENV=dev` on the host, against the Compose dependencies |
 | `console-dev` | Runs the console's server and the Vite development server on the host with reload, against the Compose dependencies (needs `aep-up`) |
 | `console-test` | The console's tests: `pytest` on `console/server`, Vitest on `console/web`, `lint-imports`, and the accessibility check with Playwright and `@axe-core/playwright` |
 | `console-types` | Generates `console/web/src/api/schema.d.ts` from the platform's OpenAPI document; never edited by hand |
@@ -671,7 +712,7 @@ Added to the root `Makefile`, following its existing style (one `##` help line e
 | `aep-containment` | `aep guards containment` for every pack under `domain_packs/` (06 §8.2) — needs `postgres`, `opa`, `valkey` and the durable engine: run it after `aep-durable-up` |
 | `aep-eval` | `aep eval run --all --mode mock --fail-on-gate` |
 | `aep-eval-judges` | `aep eval judge --all` — validates every judge against its labelled cases (06 §6.8), skipping one whose prompt and model already have a passing row. Needs real model credentials: it is part of the nightly live evaluation and of every release, not of `aep-verify` |
-| `aep-token USER=alice` | Prints an access token for a development user (password grant on `aep-dev-cli`). `ORG=<alias>` names the organization for a user who belongs to several; `CLIENT=<id>` prints a service client's token instead |
+| `aep-token USER=alice` | Prints an access token for a development user: a scripted browser sign-in on `aep-dev-cli` (authorization code with PKCE, `aep.devtools.dev_token`) — no client of the realm accepts the password grant, whose tokens carry no `auth_time` (04 §2.1). `ORG=<alias>` names the organization for a user who belongs to several (several may be named); `CLIENT=<id>` prints a service client's token instead (client credentials, secret `<CLIENT_ID>_CLIENT_SECRET` from the environment or `.env`); `CLAIMS=1` prints the decoded payload, unverified, instead of the token |
 | `aep-ask Q="…" USER=alice` | Sends a request and pretty-prints the result |
 | `aep-dashboards` | Posts the Grafana dashboards to the local Grafana |
 | `llmops-up` · `llmops-down` | Starts, and stops, the workbench of the `llmops` profile (Langfuse) and the fan-out collector |
@@ -856,7 +897,7 @@ model to find platform limits and with real profiles to find provider limits.
 | Data | Backup | Recovery objective |
 |---|---|---|
 | Platform PostgreSQL | Continuous archiving, point-in-time recovery, daily snapshot, cross-zone replica | RPO ≤ 5 minutes, RTO ≤ 1 hour |
-| Audit events | Additionally exported to write-once object storage hourly | No loss tolerated |
+| Audit events | Additionally exported hourly, with each tenant's anchor (the last exported `seq` and `event_hash`), to object storage with object lock (write once) | No loss tolerated |
 | Temporal persistence | As PostgreSQL | In-flight workflows resume after restore |
 | Keycloak database | As PostgreSQL | Sign-in unavailable during restore; issued tokens stay valid until expiry |
 | Knowledge index | Rebuildable from sources; backed up with PostgreSQL | Re-ingestion is the fallback |

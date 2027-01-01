@@ -475,9 +475,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_eval_metrics.py
   tests/unit/test_eval_datasets.py tests/unit/test_fixture_set.py tests/unit/test_egress_recorder.py \
   tests/unit/test_entity_fixtures.py tests/integration/test_evaluation.py
 make aep-eval          # every sample suite: gates pass; exit 0
-uv run aep eval list   # the runs just recorded, with their versions
-uv run aep eval compare <run_a> <run_b>             # two run ids from the list: the case flips between them
-uv run aep eval run --suite sample.routing --mode mock --baseline latest-approved   # the case-by-case comparison
+AEP_ENV=dev uv run aep eval list   # the runs just recorded, with their versions
+AEP_ENV=dev uv run aep eval compare <run_a> <run_b>             # two run ids from the list: the case flips between them
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock --baseline latest-approved   # the case-by-case comparison
 ```
 
 ### Out of scope
@@ -600,8 +600,8 @@ and the drift is computed on all of them); `test_reconcile_drift_above_two_perce
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_tenant_keys.py \
   tests/integration/test_tenant_budget.py tests/integration/test_usage_rollup.py
-uv run aep jobs run usage_rollup
-uv run aep cost report --tenant acme --since 7d       # per capability: cost per completed request, split by purpose
+AEP_ENV=dev uv run aep jobs run usage_rollup
+AEP_ENV=dev uv run aep cost report --tenant acme --since 7d       # per capability: cost per completed request, split by purpose
 make aep-up && cd aep && uv run pytest -m e2e tests/e2e/test_gateway_keys_e2e.py
 curl -fsS -H "Authorization: Bearer $(make -s aep-token USER=carol)" \
   "localhost:8100/v1/admin/usage?group_by=capability" | python -m json.tool
@@ -638,7 +638,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `POST /v1/admin/kill-switch/lift` (02 §6), `GET /v1/admin/audit-events` |
 | `aep/src/aep/api/routers/traces.py` | `GET /v1/traces/{trace_id}` |
 | `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, and the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19); Valkey and Temporal reported but non-fatal |
-| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3) |
+| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); for each tenant it writes, beside the exported lines, the anchor — `seq` and `event_hash` of the last event it exported (`ChainAnchor`, WP-0.3) — to storage with object lock in production. Daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), reads each tenant's latest anchor and passes it to `verify_chain(conn, tenant_id, anchor=…)`: without it the newest rows removed, or a rewrite, would go unnoticed (03 §9.1) |
 | `aep/src/aep/models/profiles.py`, `aep/src/aep/api/main.py` | `ProfileRepository.pin(name, provider_model, retires_on, actor) -> ModelProfile` (the repository is WP-2.1's): sets `provider_model` and `retires_on` (null when the flag is absent), bumps the profile's `version`, drops the 60-second profile cache, and audits `model.profile_pinned` under `_platform` with the profile, the old and new provider model, the dates and the new version — all in one transaction; an unknown profile is an error and nothing changes |
 | `aep/src/aep/worker/jobs/model_lifecycle.py` | Job `model_lifecycle_check`, daily. Lists profiles and, from the previous UTC day's `runtime.model_calls`, the calls across tenants through `ops_session("model_lifecycle_check")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3). Sets `aep_model_profile_retires_in_days{profile}` and counts `aep_model_served_mismatch_total{profile}` (WP-7.1 created both) |
 | `aep/src/aep/cli.py` | `aep audit export`, `aep audit verify --all`, `aep workflows cancel --tenant <id> --capability <id>`, `aep models pin --profile <name> --provider-model <id> [--retires-on <date>]` |
@@ -740,7 +740,11 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 `aep/tests/integration/test_readiness.py`: one case per dependency down; `test_report_has_class_names_only`.
 
 `aep/tests/integration/test_audit_export.py`: `test_export_is_incremental`; `test_exported_lines_verify_as_a_chain`;
-`test_tampered_database_row_detected_by_verify` (the test alters a row as the migrator role);
+`test_export_writes_an_anchor` (beside each tenant's lines: the `seq` and `event_hash` of its last exported event);
+`test_verify_job_uses_the_latest_anchor` (the newest row deleted through `admin_conn()` after an export: the
+job reports that tenant's chain broken at the anchor's `seq`);
+`test_tampered_database_row_detected_by_verify` (the test alters a row through `admin_conn()` — under forced row
+security not even the owner, the migrator, can);
 `test_workflows_cancel_cli`.
 
 `aep/tests/integration/test_model_pinning.py`:
@@ -786,10 +790,10 @@ sleep 5 && make aep-ask Q="What is the weather in Hanoi today?" USER=alice     #
 # then lift it as frank — carol, who stopped it, is refused
 curl -fsS -X POST localhost:8100/v1/admin/kill-switch/lift -H "Authorization: Bearer $(make -s aep-token USER=frank)" \
   -H 'Content-Type: application/json' -d '{"scope":"capability","id":"weather.current.read","comment":"acceptance test"}'
-uv run aep audit verify --all
-uv run aep models pin --profile general-reasoning --provider-model mock-general --retires-on 2027-06-30
-uv run aep jobs run model_lifecycle_check            # "model_lifecycle_check: ok"
-cd aep && uv run python -m aep.devtools.alert_rules ../deploy/alerts/alerts.yaml ../deploy/alerts/routes.yaml   # exit 0
+AEP_ENV=dev uv run aep audit verify --all
+AEP_ENV=dev uv run aep models pin --profile general-reasoning --provider-model mock-general --retires-on 2027-06-30
+AEP_ENV=dev uv run aep jobs run model_lifecycle_check            # "model_lifecycle_check: ok"
+cd aep && AEP_ENV=dev uv run python -m aep.devtools.alert_rules ../deploy/alerts/alerts.yaml ../deploy/alerts/routes.yaml   # exit 0
 ```
 
 ### Out of scope
@@ -951,10 +955,10 @@ uv run pytest -m "integration or security" tests/integration/test_feedback.py te
   tests/integration/test_retention.py tests/integration/test_erasure.py
 make aep-up
 make aep-ask Q="Find why production yield decreased" USER=alice          # refused: unsupported
-AEP_REVIEW_COLLECT_LAG_SECONDS=0 uv run aep jobs run understanding_review_collect   # "…: ok", 1 item
+AEP_REVIEW_COLLECT_LAG_SECONDS=0 AEP_ENV=dev uv run aep jobs run understanding_review_collect   # "…: ok", 1 item
 curl -fsS "localhost:8100/v1/admin/understanding/reviews?status=open" \
   -H "Authorization: Bearer $(make -s aep-token USER=bob)" | python -m json.tool   # the question, reason unknown_intent
-uv run aep understanding export --tenant acme --out /tmp/aep-review && ls /tmp/aep-review
+AEP_ENV=dev uv run aep understanding export --tenant acme --out /tmp/aep-review && ls /tmp/aep-review
 ```
 
 ### Out of scope
@@ -1077,9 +1081,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_policy_replay.p
   tests/integration/test_policy_replay.py tests/integration/test_access_report.py \
   tests/integration/test_access_explain.py tests/integration/test_policy_input_sweep.py
 make aep-up && make aep-ask Q="What is the weather in Hanoi today?" USER=alice
-uv run aep policies replay --bundle policies/build --since 1d      # "0 changed" against the running bundle
-uv run aep access report --tenant acme
-uv run aep access explain --tenant acme --roles employee --capability procurement.po.create
+AEP_ENV=dev uv run aep policies replay --bundle policies/build --since 1d      # "0 changed" against the running bundle
+AEP_ENV=dev uv run aep access report --tenant acme
+AEP_ENV=dev uv run aep access explain --tenant acme --roles employee --capability procurement.po.create
 ```
 
 ### Out of scope
@@ -1236,19 +1240,19 @@ data_residency: any
 administrators: ["group:/admins", "group:/security"]
 packs: [sample_pack]
 EOF
-uv run aep tenants provision --file /tmp/initech.yaml --actor dev
-uv run aep tenants status --tenant initech --to suspended --reason "acceptance" --actor dev
+AEP_ENV=dev uv run aep tenants provision --file /tmp/initech.yaml --actor dev
+AEP_ENV=dev uv run aep tenants status --tenant initech --to suspended --reason "acceptance" --actor dev
 # purge_after is fixed when offboarding starts, so the grace period is shortened there (dev and test only)
-AEP_TENANT_PURGE_GRACE_DAYS=0 uv run aep tenants status --tenant initech --to offboarding --reason "acceptance" --actor dev
-uv run aep tenants export --tenant initech --actor dev
-uv run aep tenants purge --tenant initech --actor dev        # refused: no authorisation on the tenant's row
+AEP_TENANT_PURGE_GRACE_DAYS=0 AEP_ENV=dev uv run aep tenants status --tenant initech --to offboarding --reason "acceptance" --actor dev
+AEP_ENV=dev uv run aep tenants export --tenant initech --actor dev
+AEP_ENV=dev uv run aep tenants purge --tenant initech --actor dev        # refused: no authorisation on the tenant's row
 CAROL=$(make -s aep-token USER=carol); FRANK=$(make -s aep-token USER=frank)
 CHG=$(curl -fsS -X POST -H "Authorization: Bearer $CAROL" -H 'Content-Type: application/json' \
   -d '{"reason":"acceptance"}' localhost:8100/v1/admin/tenants/initech/purge | python -c 'import json,sys; print(json.load(sys.stdin)["change_id"])')
 curl -fsS -X POST -H "Authorization: Bearer $FRANK" -H 'Content-Type: application/json' \
   -d '{"decision":"approve","comment":"acceptance"}' "localhost:8100/v1/admin/changes/$CHG/decision?tenant_id=initech"
-uv run aep tenants purge --tenant initech --actor dev        # prints the purge report
-uv run aep tenants provision --file /tmp/initech.yaml --actor dev      # refused: the id has been used
+AEP_ENV=dev uv run aep tenants purge --tenant initech --actor dev        # prints the purge report
+AEP_ENV=dev uv run aep tenants provision --file /tmp/initech.yaml --actor dev      # refused: the id has been used
 ```
 
 ### Out of scope
@@ -1302,9 +1306,11 @@ check itself would notice if it could.
     `relforcerowsecurity` are true; it has at least one policy; and **every** policy on it is a tenant
     policy: each expression it has — `qual`, and `with check` where the policy's command takes one (a
     `for select` or `for delete` policy has none, and that is not a failure) — is
-    `tenant_id = current_setting('app.tenant_id', true)`, alone or as one operand of a top-level `AND`
-    (the purge policy adds `control.purge_allowed(tenant_id)`). Any other policy — one with an `OR`, one
-    without the comparison — fails the table unless it is in `POLICY_EXCEPTIONS` (WP-0.3). Work on the
+    `tenant_id = nullif(current_setting('app.tenant_id', true), '')` (`TENANT_MATCH` in
+    `aep.storage.tenant_data`), alone or as one operand of a top-level `AND` (the purge policy adds
+    `control.purge_allowed(tenant_id)`). Any other policy — one with an `OR`, one without the comparison, one
+    comparing with the bare `current_setting(…)`, which would admit `tenant_id = ''` on a pooled connection
+    (03 §2.1) — fails the table unless it is in `POLICY_EXCEPTIONS` (WP-0.3). Work on the
     expression text from `pg_get_expr`, normalised for whitespace, parentheses and casts; do not accept
     "contains the setting's name";
   - `audit.roles` — for each of `request_roles`: `rolsuper` and `rolbypassrls` are false, and a recursive
@@ -1403,7 +1409,7 @@ check itself would notice if it could.
 ```bash
 cd aep && uv run pytest -m "security or integration" tests/security/test_isolation_checks.py tests/unit/test_runbooks.py
 make aep-up && make aep-isolation        # both commands print every check ok, the tables not exercised, and the not-covered list
-uv run aep isolation check --json | python -c 'import json,sys; r=json.load(sys.stdin); assert all(c["ok"] for c in r), r'
+AEP_ENV=dev uv run aep isolation check --json | python -c 'import json,sys; r=json.load(sys.stdin); assert all(c["ok"] for c in r), r'
 ```
 
 The two gauges are set by the scheduled job in the worker's process, not by the command; the tests above
@@ -1972,14 +1978,14 @@ CHG=$(curl -fsS -X PATCH localhost:8100/v1/admin/tenants/acme/settings -H "Autho
   -H 'Content-Type: application/json' -d '{"decision":"approve","comment":"acceptance"}'
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)                                             # before the question
 make aep-ask Q="What is our annual leave policy?" USER=alice
-AEP_REVIEW_COLLECT_LAG_SECONDS=0 uv run aep jobs run quality_review_collect --since "$SINCE"   # "quality_review_collect: ok"
+AEP_REVIEW_COLLECT_LAG_SECONDS=0 AEP_ENV=dev uv run aep jobs run quality_review_collect --since "$SINCE"   # "quality_review_collect: ok"
 BOB=$(make -s aep-token USER=bob)
 curl -fsS localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $BOB" | python -m json.tool   # one item; stratum and reasons are null
 curl -fsS localhost:8100/v1/admin/quality/reviews/<review_id> -H "Authorization: Bearer $BOB" | python -m json.tool   # item, record, failure_modes
 curl -fsS -X POST localhost:8100/v1/admin/quality/reviews/<review_id>/verdict -H "Authorization: Bearer $BOB" \
   -H 'Content-Type: application/json' -d '{"verdict":"fail","failure_mode":"unsupported_statement","note":"acceptance"}'
 curl -fsS localhost:8100/v1/admin/quality/summary -H "Authorization: Bearer $BOB" | python -m json.tool   # this week: one more sampled, reviewed and failed than before (compare, the stack may be used)
-uv run aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out /tmp/aep-quality \
+AEP_ENV=dev uv run aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out /tmp/aep-quality \
   --actor dev --reason "acceptance" && ls /tmp/aep-quality
 # restore: the same PATCH with {"quality":{"review_enabled":false}} (a tightening, applied at once)
 ```
@@ -2375,10 +2381,10 @@ uv run pytest -m "unit or integration or security" tests/unit/test_judge_arithme
   tests/integration/test_quality_evidence.py tests/integration/test_event_emission.py tests/integration/test_retention.py \
   tests/security/test_unvalidated_judge.py tests/unit/test_runbooks.py
 make aep-up && make aep-dashboards              # ten dashboards, Quality among them
-uv run aep eval judge --evaluator platform.groundedness --mode mock     # "validated", with TPR, TNR and their intervals
-uv run aep eval judge --all --mode mock                                  # evaluators with a valid row are skipped
-uv run aep jobs run online_evaluate             # "online_evaluate: ok"
-uv run aep quality evidence --tenant acme --since 90d | head -40
+AEP_ENV=dev uv run aep eval judge --evaluator platform.groundedness --mode mock     # "validated", with TPR, TNR and their intervals
+AEP_ENV=dev uv run aep eval judge --all --mode mock                                  # evaluators with a valid row are skipped
+AEP_ENV=dev uv run aep jobs run online_evaluate             # "online_evaluate: ok"
+AEP_ENV=dev uv run aep quality evidence --tenant acme --since 90d | head -40
 make aep-eval-judges                            # live; needs real model credentials (the nightly stage)
 ```
 

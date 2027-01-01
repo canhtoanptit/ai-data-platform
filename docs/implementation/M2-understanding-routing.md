@@ -127,6 +127,10 @@ Classification, routing, execution, SSE, summarisation, preferences.
 
 - `GET /v1/requests/{id}` must not leak existence through timing or status code.
 - Build every Valkey key through `cache.key`; a test greps the source for direct `redis` key strings.
+- A NUL character (`\u0000`) in any string of a request body is refused `422 request.invalid` at ingress:
+  PostgreSQL's `text` and `jsonb` cannot store it, and the insert would fail inside the request's
+  transaction. Test: `test_nul_character_in_request_is_invalid`. The audit emitter's normalisation (WP-0.3,
+  03 §9.1) is the last line of defence, not the first.
 
 ---
 
@@ -208,7 +212,7 @@ server so the stack runs without credentials.
 ### Tests
 
 `aep/tests/unit/test_litellm_gateway.py` (with `respx`): `test_sends_profile_as_model`;
-`test_sends_attribution_headers_and_user`; `test_maps_429_to_rate_limited`; `test_maps_timeout_and_5xx_to_unavailable`;
+`test_sends_attribution_headers_and_user`; `test_maps_429_to_rate_limited`; `test_maps_timeout_and_5xx_to_unavailable`; `test_non_completion_200_is_unavailable`;
 `test_provider_message_not_exposed`; `test_structured_valid_first_time`; `test_structured_repairs_once`;
 `test_structured_fails_after_one_repair`; `test_classification_not_allowed_for_profile`;
 `test_budget_exhausted_before_call`; `test_usage_recorded_on_success_and_failure`;
@@ -253,6 +257,11 @@ Per-tenant virtual keys and gateway budgets (WP-7.3), tracing spans (WP-7.1). A 
 - An OpenAI-compatible `api_base` generally needs the `/v1` suffix.
 - The system message's header comment is how the mock identifies a prompt; keep it as the very first line.
 - Costs are `Decimal`, never `float`.
+- With `litellm_settings.drop_params: true`, LiteLLM 1.112.2 answers an upstream `422` on a chat completion with
+  HTTP `200` and the body `null` (07 §3.2 — why the mock configuration has no `drop_params`; the live one keeps
+  it). The client treats a `200` whose body is not a completion object as an upstream error, `model.unavailable`
+  (05 §12.1's "anything else"), never as an empty answer: `test_non_completion_200_is_unavailable` (bodies
+  `null`, `{}` and a list).
 
 ---
 
@@ -599,7 +608,7 @@ Also `test_selection_is_pure` (no I/O — the function is called with plain data
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_decision_table.py tests/unit/test_discovery.py \
   tests/unit/test_match_rows.py tests/integration/test_routing.py
-uv run aep registry validate tests/fixtures/routing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/routing_pack
 make aep-up
 curl -fsS -X POST localhost:8100/v1/requests -H "Authorization: Bearer $(make -s aep-token USER=alice)" \
   -H 'Content-Type: application/json' \

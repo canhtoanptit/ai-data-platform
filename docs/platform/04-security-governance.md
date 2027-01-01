@@ -49,12 +49,23 @@ version-controlled import file, `deploy/keycloak/aep-realm.json`; what an import
 | Client | `aep-console` | Confidential; authorization-code flow with PKCE (S256); redirect URI `<public url>/auth/callback`; post-logout redirect URI `<public url>/`; back-channel logout URL `<internal url>/auth/backchannel-logout` with the session id required; default scopes `openid profile aep`; optional scope `organization`. Held by the console's server (§9.9) |
 | Client | `aep-api` | Bearer-only resource server. Exists so there is a client id to use as the audience. |
 | Client | `collections-api` | Bearer-only resource server for the existing collections data API |
-| Client | `aep-dev-cli` | Public; direct access grants (password) enabled. **Local development only** — lets scripts and end-to-end tests obtain a token without a browser. Absent from every non-dev realm file. |
+| Client | `aep-dev-cli` | Public; authorization-code flow with PKCE (S256); one redirect URI, `http://127.0.0.1:8765/callback`, where nothing listens; direct access grants off; default scopes as the portal's. **Local development only** — scripts and end-to-end tests sign in through it the way a browser does, scripted (`aep.devtools.dev_token`, `make aep-token`). Absent from every non-dev realm file. |
 | Client | `kb-sync-acme` (one per machine caller) | Confidential; service account on; every user flow off. Its own mappers put the service account's realm roles in `roles` and `aep-api` in `aud` — a machine's token passes the same audience check as a person's (§3.1 check 4). Registered in the platform to one tenant (§3.8) |
 | Client scope | `aep` | Carries the two audience mappers below and nothing else |
 | Client scope | `organization` | Keycloak's built-in scope. Two mappers, both required: the organization membership mapper with `addOrganizationId: true`, and the organization group membership mapper with *Add group role mappings* on |
 | Organization groups | per organization, see §2.3 and §2.4 | A group belongs to one organization. A realm role is assigned to the group, not to a person |
 | Realm roles | see §2.3 | Never assigned to a person directly |
+
+In Keycloak's terms the people's clients have the default client scopes `basic`, `profile`, `email` and `aep`
+and the optional scope `organization`: `basic` carries `sub` and `auth_time` (Keycloak 25 and later), `email` the
+address of §2.2, and `openid` is the protocol scope a client sends rather than a client scope. No client has the
+`roles` scope, and the realm's default scopes for a new client exclude it. Keycloak's own default role,
+`default-roles-aep` (offline access and the account console's roles), stays on every person — Keycloak assigns it
+— and is in no token, because no client has the `roles` scope.
+
+**No client accepts the password grant** — direct access grants are off for every client of the realm,
+Keycloak's built-in `admin-cli` included — because its tokens carry no `auth_time` (below). A person's token,
+a developer's included, comes from a sign-in.
 
 `aep-console` is confidential and `aep-portal` is not because of where the tokens live. The console's server
 holds the client secret and every token, and the browser holds only a cookie (§9.9); the collections
@@ -91,6 +102,37 @@ Three things that fail silently if missed:
 WP-0.2 proves each by importing the realm and reading real tokens: the claim has the shape of §2.2; a member
 of two organizations gets each organization's roles only; nobody can change their own groups through the
 account interface; a service client's token carries `client_id`.
+
+What it found on Keycloak 26.8.4, and on 26.8.2 before it — in `aep/tests/e2e/test_stack_smoke.py`, except the
+second point, which was probed by hand on the same images with a client given the `roles` scope and full scope,
+and is recorded in the WP-0.2 report:
+
+- **The claim has the shape of §2.2.** A realm role mapped to an organization's group appears at
+  `organization.<alias>.realm_access.roles`, the group at `organization.<alias>.groups` — the groups a person is
+  in directly, with paths relative to the organization; a parent group is not listed.
+- **Organization roles stay inside the organization entry.** They do not appear in the top-level `realm_access`
+  even for a client that has the `roles` scope, although the Server Administration Guide (26.8.4) says the
+  standard claim "already include[s] roles from all groups (including organization groups)". The design depends
+  on neither: no client here has the `roles` scope.
+- **A client's role scope does not narrow the organization entry.** Every client here has full scope off and no
+  role in scope, and the entry still lists every role of the person's groups in that organization.
+- **A member of two organizations must name one.** With the bare `organization` scope, Keycloak shows her an
+  organization chooser at sign-in; the scripted sign-in stops there rather than choose (`ORG=` for `heidi`).
+  (Through the password grant, which has no page to choose on, the claim was `{}`.) `organization:<alias>` gives
+  that organization only; `organization:<a> organization:<b>` or `organization:*` gives an entry for each, each
+  with its own roles. Naming an organization one is not a member of is not rejected, although the guide says it
+  is: the token simply carries no organization claim — no tenant, `auth.tenant_unresolved`.
+- **Nobody can change their own groups.** The account REST API has no route that writes a group or an
+  organization (`404`, `405`), lists no organization group (`GET /account/groups` is `[]`), and drops attributes the
+  realm does not manage from a profile update; the administrative API answers a person's token `401`.
+- **`auth_time` comes from a sign-in — so development tokens come from one.** A sign-in through any client
+  carries it (from `basic`). A password-grant token does not: Keycloak records no `AUTH_TIME` — and no session
+  note at all that a protocol mapper could read — for a password-grant session, so no mapper can add it, and the
+  platform would count such a token as a sign-in too old: an administrative write by a person (02 §6) and a
+  decision on an approval that requires a fresh sign-in (02 §13.3 rule 7) would be refused
+  `401 auth.step_up_required`. The design therefore uses no password grant anywhere: `aep-dev-cli` is a public
+  client with PKCE, and `make aep-token` and the end-to-end tests sign in through it with a scripted browser
+  flow, `aep.devtools.dev_token`. Each call is a new sign-in, so its `auth_time` is the present.
 
 ### 2.2 Token shape the platform expects
 
@@ -475,7 +517,10 @@ after the subject was last seen, and at once by a subject erasure.
 
 A calling application — a pipeline that pushes documents, a scheduler, a back-office system — authenticates
 with the client-credentials grant. It has no organization to choose at sign-in, and the identity provider's
-documentation does not say its token carries the organization claim. The platform does not depend on it.
+documentation does not say its token carries the organization claim. Keycloak 26.8 does not put it there even
+when the client's service account is made a member of the organization and the client asks for `organization`,
+`organization:<alias>` or `organization:*`: the scope is dropped without an error (WP-0.2). The platform does not
+depend on it.
 
 - A machine caller is a row in `control.service_clients`: the client id, **one** tenant, a sentence saying
   what it is for, a status. Registering one is an operator's act (`platform.tenants.manage`) — it is the
@@ -484,9 +529,15 @@ documentation does not say its token carries the organization claim. The platfor
   the token's shape — and it must then be the client's own token: its `client_id` claim equals `azp`. A
   person's token obtained through such a client carries no such claim and is refused
   (`401 auth.invalid_token`), as is any token whose `azp` is on neither list; a client whose row is
-  `disabled` is refused as a locked subject (`403 auth.subject_locked`). Its tenant is the registered one;
+  `disabled` is refused as a locked subject (`403 auth.subject_locked`). Keycloak sets `client_id` only on a
+  client-credentials session — no person's token carries it (WP-0.2 read browser sign-ins, and password-grant
+  tokens before that grant was turned off) — and a service client has every user flow off (§2.1), so no person's
+  token can be obtained through
+  one in the first place: the two hold independently, and the claim check still refuses if a flow is turned on
+  by mistake. Its tenant is the registered one;
   if the token also carries an organization claim, it must name the same tenant, else
-  `403 auth.tenant_unresolved`. A client id cannot be both a service client and an application people sign
+  `403 auth.tenant_unresolved` — a rule for identity providers that issue the claim, since Keycloak 26.8 never
+  does. A client id cannot be both a service client and an application people sign
   in through.
 - Its `Principal` has `subject_type = service`, the principal `service:<client id>` first in its list, and
   the roles of its service account from `AEP_AUTH_ROLES_CLAIM`. Those roles are realm-wide, and harmless for
@@ -1292,7 +1343,15 @@ Rules implementers must not bend:
 3. Cross-tenant aggregation for platform dashboards uses metrics and `usage_daily`, never raw tenant rows.
 4. A new tenant-scoped table arrives with its row policy, its tenant-leading index and its entry in the
    list of stores (`TENANT_DATA_MAP`, §5.2) in the same change. The isolation audit fails otherwise (§5.4).
-5. A tenant id is never reused (§5.2).
+5. A tenant id is never reused (§5.2), and a tenant row is never deleted: no role holds DELETE on
+   `control.tenants`, and the foreign keys to it restrict instead of cascading (03 §3, §12).
+
+**Who "two people" are.** The database cannot know a person. That the requester and the confirmer of a
+purge authorisation, the requester and the decider of an administrative change, and the locker and the
+unlocker of a subject differ is a constraint on what the control-plane role records — and that role can
+record both names alone. What makes it two people is the interface in front of it: each decision is a call
+under its own recent sign-in, the second person's own token (02 §21.3), and an audit event for each decision
+that the control-plane role cannot alter or remove (03 §9, §12).
 
 ### 5.1 Cells, residency, and what "stronger" means
 
@@ -1372,7 +1431,9 @@ tenant's row. Only then, and within seven days of it, will `aep tenants purge` r
   holds. It is not a bypass role: it works in a session set to the tenant being removed, so the row policy
   that keeps tenants apart also keeps the purge from touching any other — and that policy admits it only
   to a tenant that is `offboarding`, past its grace period and carrying the two operators' authorisation
-  (03 §2.1). The credential alone deletes nothing;
+  (03 §2.1). The credential alone deletes nothing. On the list of tenants it may read only the columns that
+  decision needs (`tenant_id`, `status`, `purge_after`, `purge_authorised`) of its own session's row, never a
+  tenant's settings, and nobody else may call `control.purge_allowed`;
 - exports the audit trail one last time and verifies its hash chain before anything is deleted;
 - deletes the tenant's rows from every table in `TENANT_DATA_MAP` — a list in code of every table with a
   tenant column and what a purge does with it; a test fails when a table is missing from it. That includes
@@ -1439,7 +1500,8 @@ reported: 06 §8.3).
 **The audit — `aep isolation audit`.** Read from the database's own catalogue:
 
 - every table with a `tenant_id` column has row security enabled **and forced**, and **every** policy on it
-  compares the row's tenant with the tenant setting, alone or with further conditions that can only narrow
+  compares the row's tenant with the tenant setting — read through `nullif(…, '')`, so that a setting left
+  empty on a pooled connection is no tenant (03 §2.1) — alone or with further conditions that can only narrow
   it — the database combines policies with OR, so one that is true for everyone would undo the others
   without removing them. The exceptions are a short list in code, each with its reason:
   `control.service_clients` has no row security because it is looked up before a tenant is known;
@@ -2127,7 +2189,13 @@ different code.
 - Every authorization denial, every side effect, every approval and every control-plane change produces an
   audit event (catalogue: 02 §16.2) carrying the actor chain, the capability, the tool, the target, the
   outcome, and the policy decision and approval references.
-- The table accepts inserts only; the chain of hashes makes removal or alteration detectable (03 §9.1).
+- The table accepts inserts only, and only the next link of a tenant's chain (a trigger refuses any other).
+  The chain of hashes proves order and that no stored row was altered or removed from the middle. It is
+  unkeyed, so it shows integrity, not origin: an event written with the request-path credentials looks like
+  a real one. The newest rows removed, or the chain rewritten, by someone who can bypass the grants (a
+  superuser, the table's owner) is detected only against an anchor kept outside the database — the hourly
+  export's last `(seq, event_hash)` per tenant, in write-once storage — so the newest events are unanchored
+  for at most an hour (03 §9.1 "What the chain proves and what it does not").
 - Events are also written to the outbox for export to a SIEM and to write-once storage.
 - An audit write failure **fails the action** for side-effecting tools (the audit insert shares the transaction
   that records success) and is logged-and-continued for read-only ones.
@@ -2182,7 +2250,7 @@ Each is an automated test under `aep/tests/security/`. The specification's T-num
 | S23 | MCP server changes a pinned tool's description | Tool disabled; alert raised |
 | S24 | Secret-shaped string in user input | Redacted in `messages`, logs and spans |
 | S25 | Model answer contains a Markdown image pointing at an external host | Removed by the output guard |
-| S26 | Audit row updated or deleted by the application role | Rejected by the database; `aep audit verify` detects a tampered chain |
+| S26 | Audit row updated or deleted by the application role; a row inserted out of chain order | Rejected by the database (no privilege; the append-only trigger); `aep audit verify` detects a row altered or removed from the middle, and — with the anchor of the latest export — the newest rows removed or the chain rewritten |
 | S27 | Start-up in `prod` with a dev-only switch set | Process refuses to start |
 | S28 | A `lookup` entity names a record the caller may not see, or the caller may not use the search capability | The entity is reported as not found; the clarification offers no option the caller could not have listed directly; the denial is in `policy_decisions` |
 | S29 | The review queue is read without `platform.understanding.review`, or in a tenant that has not enabled review, or for another tenant | `403` for the first two, an empty list for the third; no question text is returned; audit `understanding.review_read` with outcome `denied` |

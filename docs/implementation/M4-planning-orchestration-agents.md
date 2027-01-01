@@ -384,7 +384,7 @@ cd aep && uv run pytest -m unit tests/unit/test_core_transitions.py tests/unit/t
 uv run pytest -m integration tests/integration/test_inline_engine.py tests/integration/test_retry.py \
   tests/integration/test_execution_service.py tests/integration/test_progress_stream.py \
   tests/integration/test_workflows_api.py tests/integration/test_janitor.py
-uv run aep jobs list
+AEP_ENV=dev uv run aep jobs list
 ```
 
 ### Out of scope
@@ -540,7 +540,7 @@ End to end: T03, T08, T09 as specified in usecases/01 §2.
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_planner.py tests/unit/test_fit_result.py \
   tests/unit/test_plan_interpretation.py tests/integration/test_planned_path.py ../domain_packs/sample_pack/tests
-uv run aep registry validate ../domain_packs/sample_pack
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack
 make aep-up && make aep-e2e
 make aep-ask Q="Compare sales for Q2 and Q3" USER=alice
 # execution_mode "planned_multi_step", output.data.percent_change 12.8
@@ -733,7 +733,7 @@ invoker, does not repeat itself, and ends with a structured answer — security 
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_agent_functions.py \
   tests/unit/test_numeric_grounding.py tests/unit/test_agent_calls.py tests/unit/test_agent_runtime.py \
   tests/integration/test_agent_capability.py tests/integration/test_sample_pack_quality.py
-uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
 uv run python -c "import langchain" 2>&1 | grep -q ModuleNotFoundError    # LangChain itself is not installed
 make aep-up && cd aep && uv run pytest -m e2e tests/e2e/test_agents.py
 ```

@@ -44,7 +44,7 @@ whose roles, groups and attributes were granted by that tenant and by no other.
 | `aep/src/aep/api/deps.py` | `get_principal`, `get_ctx` FastAPI dependencies — the seven steps of 05 §2.1, with `ctx.tenant_settings` from `TenantSettingsCache.get`; `require_recent_sign_in` (a person's `auth_time` present and within `AEP_ADMIN_MAX_AUTH_AGE_S`, else `auth.step_up_required` with the RFC 9470 challenge — a missing `auth_time` is too old; a service subject passes — what a machine may do is decided by policy); `require_own_tenant(path_tenant_id)` (`404` unless it equals the caller's tenant) |
 | `aep/src/aep/api/middleware.py` | Correlation, 64 KiB body limit |
 | `aep/src/aep/api/routers/me.py` | `GET /v1/me` |
-| `aep/src/aep/runtime/container.py` | `Container` and `build_container(settings)`; holds the verifier, resolver, `TenantSettingsCache`, engines, clock |
+| `aep/src/aep/runtime/container.py` | `Container` and `build_container(settings)`; holds the verifier, resolver, `TenantSettingsCache`, engines, clock. It owns the `Engines` (WP-0.3), built once at start-up and disposed on shutdown, and the readiness check uses them: they replace the `Engines` that WP-0.3's `/v1/health/ready` builds lazily on `app.state` |
 | `aep/tests/support/tokens.py` | `TokenFactory`: one RSA key per test session, `mint(user="alice", org=None, **overrides)`, presets for the nine development users (`olga` among them) with the claim shape of 04 §2.2 — roles and groups **inside** the organization entry, nothing at the top; `heidi` takes `org="acme"` or `org="globex"`; `mint_service(client_id="kb-sync-acme", roles=("knowledge_publisher",))`; `jwks()` |
 | `aep/tests/support/context.py` | `make_ctx(user="alice", origin="invoke", tenant_settings=None)` — a context built without HTTP stands for a structured call, so a write under test is not asked for a confirmation it cannot give; tests of the confirmation rule pass `origin="text"`; `tenant_settings` defaults to `TenantSettings()` and a test passes a modified copy to change one key |
 | `aep/tests/conftest.py` (extended) | The `client` fixture: an `httpx.AsyncClient` over `create_app(container)` (ASGI transport, no network) whose container uses the integration database and `StaticJwksProvider(TokenFactory.jwks())`; `client.get("/v1/me", headers=token_headers("alice"))` style helpers `token_headers(user, org=None, **overrides)`. The fixture runs the application's lifespan around each test (`async with app.router.lifespan_context(app)`): an ASGI transport sends no lifespan events, and from WP-3.3 on the lifespan holds the task group every inline run starts in. Every HTTP test of every later work package uses it |
@@ -592,9 +592,9 @@ Also `test_intent_without_patterns_is_valid` and `test_intent_with_neither_patte
 
 ```bash
 cd aep && uv run pytest -m unit tests/unit/test_manifest_models.py tests/unit/test_validator_rules.py tests/unit/test_contract_hash.py tests/unit/test_stats.py
-uv run aep registry validate tests/fixtures/packs/valid_evaluator         # "valid: 0 errors, …"; no K16 or K17 line
-uv run aep registry validate tests/fixtures/packs/valid_minimal          # "valid: 0 errors, …" (coverage warnings are expected for a minimal pack)
-uv run aep registry export-schemas && git diff --exit-code schemas/      # generated schemas are committed and current
+AEP_ENV=dev uv run aep registry validate tests/fixtures/packs/valid_evaluator         # "valid: 0 errors, …"; no K16 or K17 line
+AEP_ENV=dev uv run aep registry validate tests/fixtures/packs/valid_minimal          # "valid: 0 errors, …" (coverage warnings are expected for a minimal pack)
+AEP_ENV=dev uv run aep registry export-schemas && git diff --exit-code schemas/      # generated schemas are committed and current
 ```
 
 ### Out of scope
@@ -827,7 +827,7 @@ the kill-switch endpoint (WP-7.4).
 ### Acceptance
 
 ```bash
-cd aep && uv run aep registry validate ../domain_packs/sample_pack
+cd aep && AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack
 uv run lint-imports
 uv run pytest -m "unit or integration" tests/unit/test_sdk.py tests/unit/test_python_adapter.py \
   tests/integration/test_sample_pack_registered.py ../domain_packs/sample_pack/tests
@@ -1054,7 +1054,7 @@ make aep-up
 CAROL=$(make -s aep-token USER=carol); FRANK=$(make -s aep-token USER=frank)
 curl -fsS -H "Authorization: Bearer $CAROL" localhost:8100/v1/admin/tenants/acme/role-bindings | python -m json.tool
 # bind a sensitive permission as carol -> 202 with a change_id; confirm as carol -> 403; as frank -> 200
-uv run aep access bindings --tenant acme
+AEP_ENV=dev uv run aep access bindings --tenant acme
 ```
 
 ### Out of scope

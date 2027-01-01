@@ -459,7 +459,7 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_preference_vali
   tests/integration/test_preferences_api.py tests/integration/test_no_silent_promotion.py \
   tests/integration/test_summary.py tests/integration/test_followups.py tests/integration/test_retention.py \
   tests/integration/test_erasure.py
-uv run aep jobs run retention_sweep        # "retention_sweep: ok" with per-table counts
+AEP_ENV=dev uv run aep jobs run retention_sweep        # "retention_sweep: ok" with per-table counts
 ```
 
 ### Out of scope
@@ -854,9 +854,9 @@ cd aep && uv run pytest -m unit tests/unit/test_semantic_dates.py tests/unit/tes
   tests/unit/test_semantic_validate.py tests/unit/test_semantic_derive.py tests/unit/test_semantic_verified.py \
   tests/unit/test_semantic_interpret.py tests/unit/test_semantic_cache.py
 uv run pytest -m "integration or security" tests/integration/test_semantic_tools.py tests/security/test_semantic_access.py
-uv run aep registry validate tests/fixtures/testing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/testing_pack
 uv run lint-imports                                   # the new forbidden contract holds
-uv run aep semantic check --help                      # the live check itself is exercised in WP-9.3
+AEP_ENV=dev uv run aep semantic check --help                      # the live check itself is exercised in WP-9.3
 ```
 
 ### Out of scope
@@ -1102,7 +1102,7 @@ widen access — scenarios S32, S33, S34, S36 and S37.
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_pushed_acl.py \
   tests/integration/test_knowledge_push.py tests/security/test_knowledge_sources.py
 uv sync --extra docling && uv run pytest -m integration tests/integration/test_knowledge_push.py -k "docx or pdf"
-uv run aep registry validate tests/fixtures/testing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/testing_pack
 make aep-up
 TOKEN=$(make -s aep-token CLIENT=kb-sync-acme)
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1583,9 +1583,9 @@ kept out, or quarantine what they suspect. Security scenarios S56–S58, S60.
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_http_detector.py \
   tests/integration/test_guard_review.py tests/integration/test_screening_decisions.py \
   tests/security/test_detector_failure.py
-uv run aep guards evaluate --tenant acme --detector heuristic
+AEP_ENV=dev uv run aep guards evaluate --tenant acme --detector heuristic
 docker build deploy/guard-detector
-uv run aep dev seed && uv run aep knowledge check --tenant acme --source sample.company_policies --strict   # exit 0
+AEP_ENV=dev uv run aep dev seed && AEP_ENV=dev uv run aep knowledge check --tenant acme --source sample.company_policies --strict   # exit 0
 ```
 
 ### Out of scope
@@ -1780,7 +1780,7 @@ cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_hos
   tests/unit/test_schema_examples.py tests/security/test_containment_check.py \
   tests/integration/test_guard_selfcheck.py tests/integration/test_guards_report.py
 make aep-durable-up && make aep-containment   # every pack under domain_packs/: all checks pass
-uv run aep guards report --tenant acme --since 7d
+AEP_ENV=dev uv run aep guards report --tenant acme --since 7d
 ```
 
 ### Out of scope

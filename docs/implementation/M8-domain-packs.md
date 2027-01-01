@@ -128,8 +128,8 @@ real binary; skipped with a clear reason when `cosign` is not installed.
 ### Acceptance
 
 ```bash
-cd aep && uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack.tgz && \
-  uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack2.tgz && cmp /tmp/sample_pack.tgz /tmp/sample_pack2.tgz
+cd aep && AEP_ENV=dev uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack.tgz && \
+  AEP_ENV=dev uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack2.tgz && cmp /tmp/sample_pack.tgz /tmp/sample_pack2.tgz
 uv run pytest -m "unit or integration" tests/unit/test_bundle.py tests/unit/test_signing.py \
   tests/integration/test_release_pipeline.py
 ```
@@ -321,8 +321,8 @@ The deliverables are the tests. In addition:
 
 ```bash
 make aep-verify          # every stage green; the checklist prints twenty-five scenarios and the criteria of 00-plan §7 as passing
-cd aep && uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
-uv run aep eval judge --evaluator sample.judge.unsupported_statement --mode mock   # validated; TPR and TNR with intervals (works on a fresh stack because the seed pins `judge-default`, WP-2.2)
+cd aep && AEP_ENV=dev uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
+AEP_ENV=dev uv run aep eval judge --evaluator sample.judge.unsupported_statement --mode mock   # validated; TPR and TNR with intervals (works on a fresh stack because the seed pins `judge-default`, WP-2.2)
 git status --porcelain aep/src        # empty after the end-to-end run
 ```
 
@@ -431,7 +431,7 @@ server manifest; plain `http` URL to a third-party host; server host missing fro
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_mcp_descriptor.py tests/unit/test_mcp_isolation.py \
   tests/integration/test_mcp_adapter.py
 uv run python -m tests.support.mcp_stub --port 8765 &          # the stub
-uv run aep mcp inspect http://localhost:8765/mcp               # prints tools with sha256 hashes
+AEP_ENV=dev uv run aep mcp inspect http://localhost:8765/mcp               # prints tools with sha256 hashes
 ```
 
 ### Out of scope

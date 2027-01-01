@@ -24,22 +24,24 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Content |
 |---|---|
-| `aep/pyproject.toml` | Project `aep`, `requires-python = ">=3.12,<3.13"`, hatchling build with `packages = ["src/aep"]`, script `aep = "aep.cli:app"`. Runtime dependencies for this work package only: `fastapi`, `uvicorn[standard]`, `pydantic>=2`, `pydantic-settings`, `structlog`, `python-ulid`, `typer`. Dev group: `pytest`, `pytest-asyncio`, `pytest-cov`, `hypothesis`, `ruff`, `mypy`, `import-linter`, `httpx`. `[tool.uv] exclude-newer` set seven days before today. pytest: `asyncio_mode = "auto"`, markers `unit`, `integration`, `security`, `e2e`, `needs_time_skipping`; `pythonpath = ["../domain_packs"]`; `addopts = "--import-mode=importlib"` — several work packages add a test file with the same name in two directories (`test_discovery.py`, `test_retry.py`, `test_confirmation.py`, …) and the test directories carry no `__init__.py`, so without this pytest stops with "import file mismatch". |
+| `aep/pyproject.toml` | Project `aep`, `requires-python = ">=3.12,<3.13"`, hatchling build with `packages = ["src/aep"]`, script `aep = "aep.cli:app"`. Runtime dependencies for this work package only: `fastapi`, `uvicorn[standard]`, `pydantic>=2`, `pydantic-settings`, `structlog`, `python-ulid`, `typer`. Dev group: `pytest`, `pytest-asyncio`, `pytest-cov`, `hypothesis`, `ruff`, `mypy`, `import-linter`, `httpx`. `[tool.uv] exclude-newer` set seven days before today. pytest: `asyncio_mode = "auto"`, markers `unit`, `integration`, `security`, `e2e`, `needs_time_skipping`; `pythonpath = ["../domain_packs", "."]` (the dot so tests can `from tests.support… import`); `addopts = "--import-mode=importlib"` — several work packages add a test file with the same name in two directories (`test_discovery.py`, `test_retry.py`, `test_confirmation.py`, …) and the test directories carry no `__init__.py`, so without this pytest stops with "import file mismatch". |
 | `aep/.python-version` | `3.12` |
 | `aep/src/aep/__init__.py` | `__version__ = "1.0.0"` — the platform version packs declare compatibility against |
 | `aep/src/aep/<module>/__init__.py` | An empty package for **every** module in the 05 §1 map, so import contracts can be declared now |
 | `aep/src/aep/common/settings.py` | `Settings` with **every** variable in 02 §19, each with its "local" default and type, and `validate_for_env()`. Later work packages do not add variables: they add only the start-up refusals, validation and tests for the variables they use. |
 | `aep/src/aep/common/ids.py` | `new_id(prefix)`, `is_id(value, prefix)`, the prefix table as an `Enum` |
 | `aep/src/aep/common/hashing.py` | `canonical_json`, `sha256_hex` exactly as 02 §3.10 |
-| `aep/src/aep/common/clock.py` | `Clock` protocol (`now() -> datetime`, UTC-aware), `SystemClock` |
+| `aep/src/aep/common/clock.py` | `Clock` protocol (`now() -> datetime`, UTC-aware), `SystemClock`, `format_timestamp` (the §1 timestamp format; its one home) |
 | `aep/src/aep/common/errors.py` | `ErrorCategory`, `ErrorSpec`, `ERROR_CATALOGUE` (one entry per code of 02 §4.2; the row `plan.*` stands for every code of 02 §9.3 and is expanded to one entry each), `PlatformError`, `ErrorInfo` |
 | `aep/src/aep/common/types.py` | `Actor`, `Taint`, `ExecutionBudget`, `UsageSummary`, `JsonValue` (02 §3). `Principal` and `RequestContext` arrive in WP-1.1. |
 | `aep/src/aep/observability/logging.py` | structlog JSON configuration; `bind_request(request_id, trace_id, tenant_id)` |
-| `aep/src/aep/api/main.py` | `create_app(container=None) -> FastAPI`; module-level `app` |
-| `aep/src/aep/api/errors.py` | Exception handlers producing RFC 9457 bodies (02 §4.1) for `PlatformError`, validation errors and unexpected exceptions |
+| `aep/src/aep/api/main.py` | `create_app(container=None, *, settings=None) -> FastAPI`; module-level `app`. `settings` is what a test passes before the container exists; WP-1.1's container carries its own |
+| `aep/src/aep/api/errors.py` | Exception handlers producing RFC 9457 bodies (02 §4.1) for `PlatformError`, validation errors, the framework's own 404 and 405, and unexpected exceptions |
+| `aep/src/aep/api/middleware.py` | `CorrelationMiddleware` (the correlation middleware of the notes below; WP-7.1 extends it) |
 | `aep/src/aep/api/routers/health.py` | `GET /v1/health/live` → `{"status":"ok"}`; `GET /v1/health/ready` → `200` with an empty dependency report for now |
 | `aep/src/aep/cli.py` | Typer app with `aep version` |
 | `aep/.importlinter` | The layer contract (siblings joined with `:`), the `forbidden` pairs and the three further contracts in 05 §1. A `forbidden` contract naming a module that does not exist yet is added by the work package that creates the module. |
+| `aep/.dockerignore` | Keeps the virtualenv, caches and tests out of the build context |
 | `aep/Dockerfile` | Two-stage, same pattern as `api/Dockerfile`: non-root user, `python:3.12-slim`, `uv sync --locked --no-dev` in the builder |
 | `aep/tests/conftest.py`, `aep/tests/support/determinism.py` | `settings` fixture; `FixedClock`, `SequentialIds`. `aep/tests/conftest.py` is the one conftest every test directory sees (`unit`, `integration`, `security`, `e2e`): shared fixtures are added there, or in a module under `aep/tests/support/` that it imports |
 | `aep/README.md` | What the project is, how to run and test it |
@@ -69,12 +71,13 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 | File | Cases |
 |---|---|
-| `test_settings.py` | `test_defaults_load_without_env`; `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `…_full_content_capture`; `test_content_capture_accepts_three_values` (`metadata_only`, `reference`, `full` load in `dev`/`test`; any other value is a validation error); `test_prod_allows_reference_content_capture` (`reference` passes `validate_for_env()` in `prod`; `full` is the refusal above); `test_allowed_clients_default` (`AEP_AUTH_ALLOWED_CLIENTS` is `aep-portal,aep-console,aep-dev-cli`) |
+| `test_settings.py` | `test_defaults_load_with_only_the_environment_named`; `test_refuses_to_start_without_an_environment` (no `AEP_ENV` → `load_settings()` refuses with the one line `AEP_ENV must be set: dev, test, staging or prod`; WP-0.3 removed the variable's default); `test_prod_refuses_static_policy`; `…_fake_model_gateway`; `test_dev_refuses_static_policy`; `test_dev_refuses_fake_model_gateway`; `…_auto_approve`; `…_autoload`; `…_dev_database_password`; `…_dev_gateway_key`; `test_prod_refuses_dev_model_key_secret`; `…_full_content_capture`; `test_content_capture_accepts_three_values` (`metadata_only`, `reference`, `full` load in `dev`/`test`; any other value is a validation error); `test_prod_allows_reference_content_capture` (`reference` passes `validate_for_env()` in `prod`; `full` is the refusal above); `test_allowed_clients_default` (`AEP_AUTH_ALLOWED_CLIENTS` is `aep-portal,aep-console,aep-dev-cli`); `test_every_documented_variable_has_a_field` (parses the table of 02 §19) |
 | `test_ids.py` | `test_format_and_prefix`; `test_unknown_prefix_rejected`; `test_ids_sort_by_creation_time` |
-| `test_hashing.py` | `test_key_order_does_not_matter`; `test_unicode_preserved`; `test_nan_rejected`; `test_known_answer` (a fixed input with its expected SHA-256 hard-coded) |
-| `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message` |
+| `test_hashing.py` | `test_key_order_does_not_matter`; `test_unicode_preserved`; `test_nan_rejected`; `test_unsupported_type_rejected`; `test_known_answer` (a fixed input with its expected SHA-256 hard-coded) |
+| `test_errors.py` | `test_catalogue_is_complete` (compares the dict's keys with the codes parsed from `docs/platform/02-contracts.md` §4.2, the row `plan.*` expanded to the codes listed in §9.3); `test_unknown_code_raises`; `test_every_raised_code_is_catalogued` (scans `aep/src` and `domain_packs` for string literals passed to `PlatformError(` and `ToolError(` and checks each against the catalogue — it keeps passing as later work packages add code); `test_problem_details_shape`; `test_unexpected_exception_hides_message`; `test_unknown_route_is_problem_json`; `test_wrong_method_is_problem_json`; `test_other_http_exception_is_internal_error` |
 | `test_health.py` | `test_live`; `test_ready` |
 | `test_import_contracts.py` | Runs `lint-imports` as a subprocess and asserts exit code 0 |
+| `test_docs_consistency.py` | `test_every_node_of_the_plan_is_a_work_package_and_the_reverse`; `test_each_depends_on_line_matches_the_plan` (each work package's **Depends on** line against the graph of [00-plan §1.1](./00-plan.md)); `test_the_plan_has_no_cycle`; `test_links_between_documents_resolve` — every work package corrects the documents it finds wrong (plan rule 5), and these keep the plan and seventy-two work packages from drifting apart |
 
 ### Acceptance
 
@@ -82,8 +85,9 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 cd aep && uv sync && uv run ruff check . && uv run ruff format --check . \
   && uv run mypy --strict src && uv run lint-imports && uv run pytest -m unit --cov=aep --cov-fail-under=85
 docker build -t aep:dev aep
-docker run --rm -e AEP_ENV=dev -p 8100:8100 aep:dev uvicorn aep.api.main:app --host 0.0.0.0 --port 8100 &
-curl -fsS localhost:8100/v1/health/live      # {"status":"ok"}
+docker run -d --name aep-check -e AEP_ENV=dev -p 8100:8100 aep:dev uvicorn aep.api.main:app --host 0.0.0.0 --port 8100
+for i in 1 2 3 4 5 6 7 8 9 10; do curl -fsS localhost:8100/v1/health/live && break; sleep 1; done   # {"status":"ok"}
+docker rm -f aep-check
 ```
 
 ### Out of scope
@@ -109,69 +113,90 @@ and §3.8 (machine callers); 01 §5.
 
 | File | Content |
 |---|---|
-| `docker-compose.yml` | One change: `postgres.image` → `pgvector/pgvector:0.8.7-pg16` |
-| `deploy/compose/aep.yml` | As 07 §2.3, without `temporal` and `aep-worker` (added in WP-5.2) and with `aep-migrate` running `aep version` until WP-0.3 (WP-0.3 gives it the command and the environment of 07 §2.3) |
+| `docker-compose.yml` | One change: `postgres.image` → `pgvector/pgvector:0.8.7-pg16@sha256:<digest>` |
+| `deploy/compose/aep.yml` | As 07 §2.3 without `temporal` and `aep-worker` (WP-5.2), `cube` (WP-9.1), `aep-console` and `console-valkey` (WP-11.3 — `./console` does not exist before it), and with `aep-migrate` running `aep version` until WP-0.3 (WP-0.3 gives it the command and the environment of 07 §2.3). Every third-party image as `tag@sha256:<digest>` |
 | `deploy/postgres/init-aep.sh` | As 07 §3.1 |
-| `deploy/keycloak/aep-realm.json` | Realm per 04 §2.1–§2.4 |
-| `deploy/keycloak/bootstrap.py` | Applies through the admin REST API, idempotently, what the export does not carry (07 §3.4): each organization's groups, the realm role assigned to each group, each user's organizations and groups, the service client `kb-sync-acme` with its own roles mapper. Standard library and `httpx` only. `make aep-up` runs it after Keycloak is healthy |
-| `deploy/litellm/config.mock.yaml`, `config.live.yaml` | As 07 §3.2, §3.3 |
+| `deploy/keycloak/aep-realm.json` | Realm per 04 §2.1–§2.4: the `kc.sh export` of a realm built through the admin REST API, **without** `components."org.keycloak.keys.KeyProvider"` — the realm's generated keys — so Keycloak generates fresh ones at import and no private key is committed (07 §3.4) |
+| `deploy/keycloak/bootstrap.py` | Converges through the admin REST API, idempotently, what sits on top of the import file (07 §3.4): each organization's groups, the realm role assigned to each group, each user's organizations and groups, the service client `kb-sync-acme` with its own roles mapper, and no client accepting the password grant. Prints every change; `--check` changes nothing and exits 1 if anything differs. Standard library and `httpx` only. `make aep-up` and `make aep-reset-identity` run it after Keycloak is healthy. On Keycloak 26.8 the import file carries all of it, so after an import it reports 0 changes — it stays as the guard against drift and as the reference script |
+| `deploy/litellm/config.mock.yaml`, `config.live.yaml` | As 07 §3.2, §3.3 — the mock configuration without `drop_params` (07 §3.2) |
 | `aep/src/aep/devtools/mock_llm.py` | A minimal OpenAI-compatible server: `GET /health`; `POST /v1/chat/completions` → HTTP 422 `{"error":{"message":"no fixture matched"}}`; `POST /v1/embeddings` → HTTP 501. Completed in WP-2.2. |
-| `aep/src/aep/devtools/dev_keys.py` | `generate_dev_keys()`, also runnable as `python -m aep.devtools.dev_keys`: writes an RSA-2048 private key to `AEP_TXN_SIGNING_KEY_FILE` (default `.dev/txn_signing_key.pem`, mode `0600`) if absent. `make aep-up` needs it before the transaction-token service exists, so it is delivered here; WP-5.4 adds the `aep dev keys` command that calls the same function |
+| `aep/src/aep/devtools/dev_keys.py` | `generate_dev_keys()`, also runnable as `python -m aep.devtools.dev_keys`: writes an RSA-2048 private key to `AEP_TXN_SIGNING_KEY_FILE` (default `.dev/txn_signing_key.pem`, mode `0600`) if absent; refuses a directory (what Docker leaves at a bind-mounted path that was missing). `make aep-up` needs it before the transaction-token service exists, so it is delivered here; WP-5.4 adds the `aep dev keys` command that calls the same function |
+| `aep/src/aep/devtools/dev_token.py` | Development tokens the way a person's or a machine's are obtained — never by the password grant. **Standard library only** (it imports in the production image). `fetch_user_token(user, *, org=None, password="password", issuer=…, client_id="aep-dev-cli", redirect_uri=…, scope=None, client_secret=None) -> str`: the scripted browser sign-in — authorization request with PKCE (S256) and the scopes of `user_scope(org)`, Keycloak's sign-in form (username step, then password step), the code exchange; the redirect URI `http://127.0.0.1:8765/callback` is read from `Location`, never followed. `fetch_client_token(client_id, secret, …) -> str`: client credentials. `decode_claims(token) -> dict`: the payload with correct base64url padding and **no signature check** — for display and tests, never for a decision. A screen it does not expect (an error page, a required action, an organization chooser) fails with one line naming what it saw; it never guesses. `python -m aep.devtools.dev_token --user alice [--org acme …] [--client kb-sync-acme] [--claims]` |
 | `aep/policies/platform/authz.rego` | A placeholder that denies everything: `package aep.authz` with `decision := {"allow": false, "reasons": ["policy.not_installed"], "obligations": {}, "policy_revision": "bootstrap"}`. Replaced in WP-3.1. |
-| `Makefile` | `COMPOSE_AEP`; `aep-dev-keys`, `aep-policies` (for now: copy `aep/policies/platform` to `aep/policies/build/platform`), `aep-up`, `aep-down`, `aep-reset-identity`, `aep-token` |
+| `aep/pyproject.toml` | Runtime: `cryptography` (`dev_keys`; the standard library cannot generate an RSA key, and WP-1.1's `pyjwt[crypto]` brings it anyway). Dev group: `psycopg[binary]` (the smoke test's database checks; WP-0.3 makes it a runtime dependency) |
+| `domain_packs/.gitkeep` | So the directory exists before the bind mounts of `mock-llm` and `aep-api` — otherwise Docker creates it, root-owned on Linux |
+| `Makefile` | `COMPOSE_AEP`; `aep-dev-keys`, `aep-policies` (for now: copy `aep/policies/platform` to `aep/policies/build/platform`), `aep-up` (builds the `aep` profile's own images, never `api` and `web`, then `up -d --wait`, then the bootstrap), `aep-down` (the profiles' services, computed), `aep-reset-identity` (drop the `keycloak` database, restart Keycloak, bootstrap), `aep-token` (calls `aep.devtools.dev_token`). And the existing `DBT` line passes `--env-file .env` only when `.env` exists — `uv run --env-file` fails on a missing file, so `make local-build` failed on a clean checkout |
 | `.env.example` | A new section listing every new variable with its default, commented out, in the file's existing style |
-| `docs/platform/07-deployment-operations.md` | Update image references to `tag@sha256:digest` once pulled; record any tag that had to change |
+| `docs/platform/07-deployment-operations.md` | Image references as `tag@sha256:digest` once pulled; any tag that had to change |
 
 ### Specification notes
 
 - **Verify every image tag by pulling it.** If a tag does not exist, use the newest patch release of the same
-  minor line, and say so in the report. After pulling, pin by digest.
-- **Authoring the realm file.** Do not hand-write it. Start Keycloak, create the realm through the admin
-  console or `kcadm.sh` following 04 §2, then export
-  (`/opt/keycloak/bin/kc.sh export --realm aep --users realm_file --file /tmp/aep-realm.json`) and commit the
-  result. Then prove it by dropping the `keycloak` database and starting from the file alone.
+  minor line, and say so in the report. After pulling, pin by digest (the multi-platform index digest).
+  Keycloak runs on 26.8.4, the newest patch of its line when WP-0.2 ran (04 §2.5); the smoke test passed on
+  26.8.2 and on 26.8.4.
+- **Authoring the realm file.** Do not hand-write it. Start Keycloak without `--import-realm` on an empty
+  `keycloak` database, build the realm through the admin REST API following 04 §2, then with Keycloak stopped
+  export it (`/opt/keycloak/bin/kc.sh export --realm aep --users same_file --file /tmp/aep-realm.json` —
+  `--users realm_file` is accepted only for a directory export), remove
+  `components."org.keycloak.keys.KeyProvider"`, and commit the result. Then prove it by dropping the
+  `keycloak` database and starting from the file alone (`make aep-reset-identity`): the bootstrap must
+  report 0 changes.
 - The realm must: enable Organizations; define organizations `acme` and `globex`; give each organization one
   group per role of 04 §2.3 that its users need, with that realm role assigned **to the group**, and the
-  groups `/teams/early_stage` and `/teams/late_stage` in `acme`; assign no realm role to any user directly;
-  set the organization membership mapper's `addOrganizationId` to true and add the organization group
-  membership mapper to the same scope with *Add group role mappings* on; put **no** roles or attribute mapper
-  on the `aep` client scope; contain the nine users of 04 §2.4 (`olga`, the use case's owner, with the role `usecase_owner` in `acme`, is defined in the same way as the others) with password `password` — `heidi` a member
-  of both organizations with different groups in each; contain the confidential client `aep-console` beside `aep-portal` (04 §2.1: authorization-code flow
+  groups `/teams/early_stage` and `/teams/late_stage` in `acme`; assign no role of 04 §2.3 to any user
+  directly (Keycloak's own `default-roles-aep` stays, and is in no token); set the organization membership
+  mapper's `addOrganizationId` to true and add the organization group membership mapper to the same scope
+  with *Add group role mappings* on; put **no** roles or attribute mapper on the `aep` client scope; give no
+  client the `roles` scope, and take it out of the realm's defaults for new clients; contain the nine users of
+  04 §2.4 (`olga`, the use case's owner, with the role `usecase_owner` in `acme`, is defined in the same way
+  as the others) with password `password` — `heidi` a member of both organizations with different groups in
+  each; contain the confidential client `aep-console` beside `aep-portal` (04 §2.1: authorization-code flow
   with PKCE (S256); the fixed development client secret `aep-console-dev-secret`, which the compose file gives the
   console as its default (07 §2.3); redirect URI `http://localhost:3100/auth/callback`,
   post-logout redirect URI `http://localhost:3100/`; back-channel logout URL
-  `http://aep-console:3100/auth/backchannel-logout` with the session id required; default scopes
-  `openid profile aep`, optional scope `organization`); contain the dev-only `aep-dev-cli` client with direct
-  access grants; contain the confidential client `kb-sync-acme` with a service account holding
-  `knowledge_publisher`, every user flow off, and a mapper that puts the service account's realm roles in
-  `roles`. Keep group self-service off and leave unmanaged user attributes disabled.
-- **Settle four facts about the pinned Keycloak by test, and record the answers in your report.** The design
-  rests on documentation that could not be exercised when it was written (deep dive 07 §9):
-  1. a role assigned to an organization's group appears at `organization.<alias>.realm_access.roles` of an
-     access token, and the group at `organization.<alias>.groups`, when the scope `organization` is requested;
-  2. which of organizations, their groups, group role assignments and memberships survive
-     `kc.sh export` / import — whatever does not is `bootstrap.py`'s job, and say which;
-  3. a client-credentials token of `kb-sync-acme` carries a `client_id` claim equal to its `azp`; whether a
-     person's token carries a `client_id` claim at all (the platform tells people from machines by which
-     list `azp` is on, so it works either way — but if people's tokens carry it, the refusal of "a person's
-     token obtained through a service client" rests on that client's user flows being off, and 04 §3.8 must
-     say so); and whether
-     it carries an `organization` claim when the service account is made a member of `acme` (the platform
-     works either way — 04 §3.8 — but the answer goes in 04 §3.8 and deep dive 07 §9);
-  4. a signed-in user cannot add themselves to a group or change which groups they are in through the
-     account console or the account REST API.
-  If (1) is false in the pinned version, stop and report: the fallback is to bind permissions to
-  `group:` principals and leave roles empty (04 §2.3), which changes the seed and the packs' defaults and
-  must be decided, not improvised. Access tokens must carry `auth_time` — the
-  platform refuses a high-impact approval decision from a sign-in older than the tenant's limit (02 §13.3
-  rule 7). Keycloak sets the claim from the session; confirm it is present in access tokens of both the
-  browser client and the direct-grant client, and add an `auth_time` protocol mapper to the `aep` client
-  scope if it is not. Each `make aep-token` call starts a new session, so its `auth_time` is the present.
-- `make aep-token USER=alice` posts to
-  `http://localhost:8180/realms/aep/protocol/openid-connect/token` with `grant_type=password`,
-  `client_id=aep-dev-cli`, `scope=openid organization aep` and prints `access_token`. `ORG=<alias>` replaces
-  the scope `organization` with `organization:<alias>` — `heidi` needs it. `CLIENT=<client id>` returns a
-  client-credentials token of that client instead (secret from `.env`).
+  `http://aep-console:3100/auth/backchannel-logout` with the session id required); contain the dev-only public
+  client `aep-dev-cli` with the authorization-code flow, PKCE (S256) and the one redirect URI
+  `http://127.0.0.1:8765/callback`; contain the confidential client `kb-sync-acme` with a service account
+  holding `knowledge_publisher`, every user flow off, and a mapper that puts the service account's realm roles
+  in `roles`. **No client accepts the password grant** — direct access grants off everywhere, Keycloak's
+  built-in `admin-cli` of the realm included. Keep group self-service off and leave unmanaged user attributes
+  disabled.
+- **Default scopes, in Keycloak's terms.** The people's clients (`aep-portal`, `aep-console`, `aep-dev-cli`)
+  have the default client scopes `basic profile email aep` and the optional scope `organization`. `basic` is
+  required: since Keycloak 25 it carries the `sub` and `auth_time` mappers, so a client without it issues
+  tokens with neither. `openid` is the protocol scope a client sends, not a client scope.
+- **Settled on Keycloak 26.8.4 (and 26.8.2 before it)** — the design rested on documentation that could not
+  be exercised when it was written (deep dive 07 §9). Tests: `aep/tests/e2e/test_stack_smoke.py`,
+  `aep/tests/unit/test_realm_file.py`; details in 04 §2.1 and §3.8.
+  1. A role assigned to an organization's group appears at `organization.<alias>.realm_access.roles`, and the
+     group at `organization.<alias>.groups` (direct memberships, paths relative to the organization), when
+     the scope `organization` is requested. Those roles never appear in the top-level `realm_access`, and a
+     client's role scope does not narrow them.
+  2. Everything survives `kc.sh export` / import: organizations, their groups, the role on each group, and the
+     membership of organizations and of their groups (`organizations[].members[].groups`). After an import
+     `bootstrap.py` has nothing to change.
+  3. A client-credentials token of `kb-sync-acme` carries `client_id` equal to its `azp`; no person's token
+     carries `client_id`; and the service token never carries an `organization` claim — not even when its
+     service account is made a member of `acme` and the client asks for `organization`, `organization:acme` or
+     `organization:*` (the scope is dropped without an error).
+  4. A signed-in user cannot add themselves to a group or change which groups or organizations they are in
+     through the account console or the account REST API: no route writes them (`404`, `405`), unmanaged
+     attributes are dropped from a profile update, and the administrative API answers a person's token `401`.
+- **`auth_time`.** Access tokens must carry it — the platform refuses an administrative write (02 §6) and a
+  high-impact approval decision (02 §13.3 rule 7) from a sign-in older than the limit, and counts a token
+  without it as too old. *Finding:* a browser sign-in carries it (from `basic`); a password-grant token cannot
+  — Keycloak records no `AUTH_TIME`, and no session note at all that a protocol mapper could read, for a
+  password-grant session. *Decision:* no client accepts the password grant; development tokens come from the
+  same flow as a person's, scripted (`aep.devtools.dev_token`). Each `make aep-token` call is a new sign-in,
+  so its `auth_time` is the present.
+- `make aep-token USER=alice` runs `python -m aep.devtools.dev_token --user alice`: the scripted sign-in on
+  `aep-dev-cli` with the scopes `openid organization aep`, printing the access token. `ORG=<alias>` (several
+  may be given) replaces the scope `organization` with `organization:<alias>` — `heidi` needs it: with a bare
+  `organization` Keycloak shows her an organization chooser, and the script stops there instead of choosing.
+  `CLIENT=<client id>` returns a client-credentials token of that client instead (secret
+  `<CLIENT_ID>_CLIENT_SECRET` from the environment or `.env`, else the realm's development value).
+  `CLAIMS=1` prints the decoded payload (unverified) instead of the token.
 - If a health check in 07 §2.3 cannot work because the image lacks the binary it calls, remove that health
   check, change dependants to `service_started`, and note it in the report and in 07.
 - The existing stack must be unaffected: `make stack-up` alone still starts only `postgres`, `api`, `web`.
@@ -183,25 +208,44 @@ and §3.8 (machine callers); 01 §5.
 | Case | Asserts |
 |---|---|
 | `test_databases_and_roles_exist` | `aep`, `aep_test`, `keycloak`, `litellm` exist; the six `aep_*` roles (`aep_purge` among them) and `cube_reader` exist; `aep_ops` has `rolbypassrls`, the others do not, and none of `aep_app`, `aep_control`, `aep_purge` is a member of another role; `vector` is installed in `aep` |
-| `test_keycloak_token_shape` | For `alice`: `iss` is `http://localhost:8180/realms/aep`; `aud` contains `aep-api`; `organization` has the single key `acme`; `organization.acme.realm_access.roles` contains `collections_analyst`; `organization.acme.groups` contains `/teams/early_stage`; `auth_time` is an integer within 60 seconds of now |
+| `test_keycloak_token_shape` | For `alice` (`make aep-token`): `iss` is `http://localhost:8180/realms/aep`; `aud` contains `aep-api`; `organization` has the single key `acme`; `organization.acme.realm_access.roles` contains `collections_analyst`; `organization.acme.groups` contains `/teams/early_stage`; `auth_time` is an integer within 60 seconds of now |
+| `test_browser_sign_in_carries_auth_time` | Sign-ins through `aep-portal` (public) and `aep-console` (confidential) carry `auth_time`, the organization claim and `aep-api` in `aud` |
 | `test_no_realm_wide_role_or_attribute_claims` | For `alice` and `heidi`: the token has no `roles`, `realm_access`, `team` or `department` claim at its top level |
 | `test_console_client_and_owner_exist` | The realm file defines the confidential client `aep-console` with redirect URI `http://localhost:3100/auth/callback`, and `olga`'s token has `usecase_owner` in `organization.acme.realm_access.roles` and no other role of `acme` than `employee` |
 | `test_dave_is_in_globex` | `organization` has the single key `globex` |
-| `test_member_of_two_organizations_gets_each_ones_roles_only` | `heidi` with `ORG=acme`: roles `["employee"]`, no `hr_staff`. With `ORG=globex`: roles include `hr_staff`. With both organizations requested: two keys in `organization` |
-| `test_user_cannot_change_own_groups` | As `alice`, with her own token, every account-API call that could add or remove a group membership is refused; her next token has the same groups |
+| `test_member_of_two_organizations_gets_each_ones_roles_only` | `heidi` with `ORG=acme`: roles `["employee"]`, no `hr_staff`. With `ORG=globex`: roles include `hr_staff`. With both organizations requested: two keys in `organization`, each with its own roles |
+| `test_member_of_two_organizations_must_name_one` | `heidi` without `ORG`: the sign-in stops at Keycloak's organization chooser with a `DevTokenError` naming it |
+| `test_naming_an_organization_one_is_not_in_gives_no_tenant` | `alice` asking for `organization:globex` gets a token without an organization claim (Keycloak does not reject the request) |
+| `test_user_cannot_change_own_groups` | As `alice`, with her own tokens (the account console's and `aep-dev-cli`'s), every account-API call that could add or remove a group or organization membership is refused; her next token has the same groups |
 | `test_service_client_token_shape` | `CLIENT=kb-sync-acme`: `client_id == azp == "kb-sync-acme"`; `roles` contains `knowledge_publisher`; record whether `organization` is present |
+| `test_person_tokens_carry_no_client_id` | Neither `aep-dev-cli`'s nor `aep-portal`'s token for `alice` has `client_id` |
+| `test_password_grant_is_refused_for_every_client` | For every client of the realm, `grant_type=password` (with the client's secret where it has one) answers an error and no token |
 | `test_bootstrap_is_idempotent` | Running `bootstrap.py` twice changes nothing the second time |
 | `test_opa_answers` | `POST /v1/data/aep/authz/decision` returns `result.allow == false` |
 | `test_litellm_live` | `GET /health/liveliness` is 200 |
 | `test_litellm_routes_to_mock` | A chat completion for `general-reasoning` with the master key fails with an upstream error mentioning the mock's message — proving the route |
 | `test_valkey_ping` | `PING` → `PONG` |
 
+`aep/tests/unit/test_realm_file.py` (marker `unit`, no Keycloak): no key material in the file; Organizations on,
+`acme` and `globex` defined; no role of 04 §2.3 mapped to a person; the file's memberships and group roles equal
+`bootstrap.py`'s declaration; the `aep` scope holds only the two audience mappers; the `organization` scope holds
+both mappers; no person's client has the `roles` scope or mappers of its own; `kb-sync-acme` has only
+client credentials; `test_no_client_accepts_the_password_grant`; `aep-dev-cli` signs in like a browser (PKCE S256,
+the one redirect URI); unmanaged attributes stay disabled.
+
+`aep/tests/unit/test_devtools.py` (marker `unit`, no network): the mock server's three answers; `dev_keys` writes
+once with mode `0600`, refuses a directory, defaults to the setting; `dev_token` — the PKCE pair (RFC 7636
+appendix B's example), `decode_claims` padding for every payload length, the username and password steps, one
+line for each unexpected screen (wrong password, organization chooser, required action, error page, an
+unknown field), the redirect's code, state and error, the client secret's lookup, and that it imports only the
+standard library.
+
 ### Acceptance
 
 ```bash
-make stack-up && make local-build && make api-test        # the existing platform still works on the new image
+make stack-up && make deps && make local-build && make local-docs && make api-test   # the existing platform on the new image
 make aep-up                                               # exits 0 with everything healthy
-make aep-token USER=alice | cut -d. -f2 | base64 -d 2>/dev/null | python -m json.tool
+make aep-token USER=alice CLAIMS=1                        # the decoded payload of alice's token
 cd aep && uv run pytest -m e2e tests/e2e/test_stack_smoke.py
 make aep-down && docker compose ps                        # postgres, api, web still running
 ```
@@ -223,6 +267,12 @@ Kubernetes.
   and, later, a platform in which nobody may do anything.
 - Do not add a realm-roles or user-attribute mapper to the `aep` scope "to make a test pass". A role at the
   top of a person's token is the same in every organization they belong to; the design reads none (04 §2.1).
+- Keycloak marks its sign-in cookies `Secure`. A browser still sends them to `http://localhost`; an HTTP
+  library does not, and the sign-in then fails at the second step with HTTP 400. `dev_token` carries them by hand.
+- `kc.sh export` run inside the running container exports, then fails to bind the management port the
+  server holds; export with Keycloak stopped (`docker compose run --rm --no-deps keycloak export …`).
+- `docker compose up --build` builds every service it starts — `api` and `web` too. `make aep-up` builds only
+  the `aep` profile's images.
 
 ---
 
@@ -239,10 +289,11 @@ Kubernetes.
 |---|---|
 | `aep/pyproject.toml` | Add `sqlalchemy[asyncio]>=2`, `asyncpg`, `alembic`, `psycopg[binary]` |
 | `aep/alembic.ini`, `aep/migrations/env.py` | Synchronous Alembic using `AEP_DB_MIGRATIONS_URL` |
-| `aep/migrations/_helpers.py` | `rls(table, *, auditor_read=False)` — `table` is the schema-qualified name, `"runtime.requests"`; emits `enable` and `force row level security`, the `tenant_isolation` and `tenant_purge` policies of 03 §2.1 and, with `auditor_read=True`, the `auditor_read` policy; and `apply_grants()` — executes the grant block of 03 §12 plus `purge_grants()`, skipping a statement whose table does not exist (`to_regclass(...) is null`), so it is idempotent and runs at any revision. Every migration that creates a tenant table uses `rls()` and ends with `apply_grants()`. |
+| `aep/Dockerfile` | Copies `alembic.ini` and `migrations/` into `/srv` of the runtime image, so that `aep-migrate` can run `alembic upgrade head` there |
+| `aep/migrations/_helpers.py` | `rls(table, *, auditor_read=False)` — `table` is the schema-qualified name, `"runtime.requests"`; emits `enable` and `force row level security`, the `tenant_isolation` and `tenant_purge` policies of 03 §2.1 (comparing with `nullif(current_setting('app.tenant_id', true), '')`, `TENANT_MATCH` in `tenant_data.py`) and, with `auditor_read=True`, the `auditor_read` policy; and `apply_grants()` — executes the grant block of 03 §12 plus `purge_grants()`, skipping a statement whose table does not exist (`to_regclass(...) is null`), so it is idempotent and runs at any revision. Every migration that creates a tenant table uses `rls()` and ends with `apply_grants()`. |
 | `aep/migrations/versions/0001_base.py` | 03 §3 and §9 verbatim via `op.execute`; `rls()` on each tenant-scoped table of the migration (the audit table's own policies of 03 §9 are written out); `apply_grants()` as its last statement. First statement: assert the `vector` extension exists. |
 | `aep/src/aep/storage/engine.py` | `Engines` holding three async engines: runtime, control, ops |
-| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `platform_session()`, `ops_session(job_name)`, `purge_session(tenant_id)` — async context managers yielding an `AsyncConnection` inside a transaction. `platform_session()` is a session on the request-path role with `app.tenant_id = '_platform'`, for what the runtime records on its own account (`auth.denied`, a system model call); `control_session("_platform")` is the control-plane equivalent (03 §2.1 "The platform's own rows"). `purge_session` connects with `AEP_DB_PURGE_URL` (an engine created on first use and only by the purge command; the setting has a default in `dev`/`test` only, which `Settings` already carries) and sets the tenant exactly as `tenant_session` does |
+| `aep/src/aep/storage/session.py` | `tenant_session(tenant_id)`, `control_session(tenant_id=None)`, `platform_session()`, `ops_session(job_name)`, `purge_session(tenant_id)` — async context managers yielding an `AsyncConnection` inside a transaction. Each takes the `Engines` as its first argument — `tenant_session(engines, tenant_id)`; the documents write `tenant_session(tenant_id)` for short, and the container of WP-1.1 holds the engines (03 §2.1). `platform_session()` is a session on the request-path role with `app.tenant_id = '_platform'`, for what the runtime records on its own account (`auth.denied`, a system model call); `control_session("_platform")` is the control-plane equivalent (03 §2.1 "The platform's own rows"). `purge_session` connects with `AEP_DB_PURGE_URL` (an engine created on first use and only by the purge command; the setting has a default in `dev`/`test` only, which `Settings` already carries) and sets the tenant exactly as `tenant_session` does |
 | `aep/src/aep/storage/tables.py` | SQLAlchemy Core `Table` definitions matching the DDL (extended by each migration-bearing work package) |
 | `aep/src/aep/storage/repositories/tenants.py` | `get(tenant_id)`, `list(include_system=False)`, `create(...)`, `create_system(tenant_id, display_name)` (`system = true`, status `active`, a zero budget — for the evaluation, containment and canary tenants, which are never provisioned), `update_settings(..., expected_version)`, `set_status(...)`, `exists_in_any_status(tenant_id)` |
 | `aep/src/aep/storage/tenant_data.py` | `Store`, `TENANT_DATA_MAP`, `RLS_EXEMPT`, `POLICY_EXCEPTIONS` (the policies that are not a tenant comparison, each with its reason, exactly as 03 §2.1 lists them: `tenant_admin` on `control.tenants`, and `auditor_read` — `for select to aep_auditor using (true)` — on `audit.audit_events` and on each runtime table that role is granted in 03 §12), `purge_order()`, `purge_grants() -> list[str]` (03 §12) with the tables of migration 0001. Every later work package that adds a tenant-scoped table adds its entry to `TENANT_DATA_MAP` in the same change (00-plan rule 4 allows the edit); `apply_grants()` at the end of its migration then grants the purge role the new table |
@@ -253,7 +304,7 @@ Kubernetes.
 | `aep/src/aep/api/routers/health.py` | `ready` now checks the runtime database |
 | `deploy/compose/aep.yml` | `aep-migrate` runs `alembic upgrade head && aep dev seed`, with the environment of 07 §2.3: the migrations URL, the control and ops URLs (service name `postgres`, not `localhost`), `AEP_PACKS_DIR`, `AEP_PACKS_AUTOLOAD` and the read-only packs volume. WP-1.3's seed needs them to install and enable the autoloaded packs |
 | `Makefile` | Add `aep-test-int` (07 §4): `pytest -m "integration or security"` against the Compose `postgres`, `opa` and `valkey`. The target exports `AEP_TEST_ADMIN_DB_URL` for the Compose Postgres superuser when it is not already set — without it the database tests would skip and the run would look green |
-| `aep/tests/conftest.py` (extended), `aep/tests/support/db.py` | `db` (session-scoped: migrate `aep_test`) and the `tenant_session` helper, in `tests/support/db.py` and exposed as fixtures by `aep/tests/conftest.py`, so `integration`, `security` and `e2e` tests all see them. These helpers need a connection that row security does not bind: the tables are under *forced* row security, which holds the owner too (03 §2.1), and nobody but the purge role may delete an audit row. So cleanup, and every test step that inserts a row directly or tampers with one, uses `admin_conn()` from `tests/support/db.py` — a superuser connection read from `AEP_TEST_ADMIN_DB_URL` (02 §19; the local Compose Postgres superuser; set in CI). It exists only in tests: nothing under `aep/src` reads that variable. Per-test cleanup deletes, through it, every row **except** the seed rows: `control.tenants` rows `_platform`, `acme`, `globex` and the operator tenant, the `source = 'platform'` role bindings and the service client `kb-sync-acme`; the fixture `reseed()` (from `tests/support/db.py`) re-runs the idempotent seed of `devtools/seed.py` and is what a test calls after it has changed one of those rows, and the cleanup calls it once per session. A test that needs another state inserts its own rows and removes them |
+| `aep/tests/conftest.py` (extended), `aep/tests/support/db.py` | `db` (session-scoped: migrate `aep_test`) and the `tenant_session` helper, in `tests/support/db.py` and exposed as fixtures by `aep/tests/conftest.py`, so `integration`, `security` and `e2e` tests all see them. These helpers need a connection that row security does not bind: the tables are under *forced* row security, which holds the owner too (03 §2.1), and nobody but the purge role may delete an audit row. So cleanup, and every test step that inserts a row directly or tampers with one, uses `admin_conn()` from `tests/support/db.py` — a superuser connection built from `AEP_TEST_ADMIN_DB_URL` (02 §19; the local Compose Postgres superuser; set in CI), of which only the host, port and credentials are used: the helper always connects to `aep_test`, whatever database the URL names. It exists only in tests: nothing under `aep/src` reads that variable. Per-test cleanup deletes, through it, every row **except** the seed rows: `control.tenants` rows `_platform`, `acme`, `globex` and the operator tenant, the `source = 'platform'` role bindings and the service client `kb-sync-acme`; the fixture `reseed()` (from `tests/support/db.py`) re-runs the idempotent seed of `devtools/seed.py` and is what a test calls after it has changed one of those rows, and the cleanup calls it once per session. A test that needs another state inserts its own rows and removes them |
 | `.github/workflows/aep.yml` | Integration job with a Postgres service (`pgvector/pgvector:0.8.7-pg16`) running `init-aep.sh`, with `AEP_TEST_ADMIN_DB_URL` set to that service's superuser: without it the database tests cannot clean up, and a skipped test fails the job |
 
 ### Specification notes
@@ -296,6 +347,7 @@ Kubernetes.
 | Case | Asserts |
 |---|---|
 | `test_no_tenant_setting_sees_nothing` | A raw runtime connection with no setting selects zero rows from `control.role_bindings` and cannot insert (S05) |
+| `test_empty_tenant_setting_sees_and_writes_nothing` | On one runtime connection, a first transaction sets a tenant and commits; in a second, which sets nothing, the setting reads `''`: zero rows from `runtime.subjects` (a row with `tenant_id = ''` exists) and `control.role_bindings`, and an insert into `runtime.subjects` with `tenant_id = ''` is rejected by the policy — the case the `nullif` of 03 §2.1 closes |
 | `test_tenant_sees_only_its_rows` | Rows for `acme` and `globex`; each session sees only its own |
 | `test_cannot_insert_for_another_tenant` | Insert with a mismatched `tenant_id` is rejected by the policy |
 | `test_runtime_role_cannot_write_control` | `aep_app` insert into `control.tenants` → permission denied |
@@ -303,11 +355,11 @@ Kubernetes.
 | `test_platform_session_writes_platform_rows` | Through `platform_session()` and through `control_session("_platform")` an audit event under `_platform` is written and read back; `AuditEmitter.emit_platform(event)` writes one under `_platform` in its own transaction; a session on `acme` cannot read it |
 | `test_seed_binds_review_and_inspect_permissions` | After `aep dev seed`, `acme` has `source = 'platform'` bindings `platform.quality.review` → `role:data_steward` and `platform.requests.inspect` → `role:auditor`; `globex` has them too; re-running the seed adds no row |
 | `test_ops_session_requires_allowed_job` | Unknown job name raises before any query |
-| `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison of `tenant_id` with `app.tenant_id`, alone or AND-ed with more, never with an OR (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep` (the audit table has the same expression as two policies, `tenant_purge_select` and `tenant_purge_delete`, and the test accepts those two instead); it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
+| `test_every_tenant_table_is_isolated` | Reflect the catalogue: every table with a `tenant_id` column is in `TENANT_DATA_MAP`; unless it is in `RLS_EXEMPT`, it has row security enabled **and forced**, and **every** policy on it is a tenant policy — each expression it has (`using`; `with check` where its command takes one) is the comparison `tenant_id = nullif(current_setting('app.tenant_id', true), '')`, alone or AND-ed with more, never with an OR, and never the bare `current_setting(…)` comparison (a policy in `POLICY_EXCEPTIONS` excepted); it has the `tenant_purge` policy unless it is marked `keep` (the audit table has the same expression as two policies, `tenant_purge_select` and `tenant_purge_delete`, and the test accepts those two instead); it has an index whose first column is `tenant_id`. Runs against the migrated head, so it covers every later migration without being edited |
 | `test_request_path_roles_cannot_bypass` | `aep_app`, `aep_control` and `aep_purge` are neither superuser nor `BYPASSRLS`, and `pg_auth_members` gives none of them a role that is |
 | `test_purge_role_matches_the_map` | The tables on which `aep_purge` holds DELETE are exactly the entries of `TENANT_DATA_MAP` that are not marked `keep` and not in `RLS_EXEMPT`; it holds INSERT or UPDATE on nothing; it holds nothing on a table without a row policy (`control.service_clients` among them) |
 | `test_purge_session_is_confined_to_its_tenant` | With `acme` made purgeable in the test (status `offboarding`, `purge_after` in the past, `purge_authorised` set now): in `purge_session("acme")`, `delete from runtime.subjects` removes `acme`'s rows and leaves `globex`'s; `select` shows no `globex` row; with no tenant set, a delete removes nothing |
-| `test_purge_role_can_touch_nothing_of_a_tenant_that_may_not_be_purged` | In `purge_session("acme")`, one condition missing at a time — `acme` is `active`; `purge_after` is in the future; `purge_authorised` is null; it is eight days old — `select count(*)` is 0 and a delete removes nothing, on `runtime.subjects` and on `audit.audit_events` (the only tenant tables at migration 0001). The role cannot update `control.tenants` to make it otherwise |
+| `test_purge_role_can_touch_nothing_of_a_tenant_that_may_not_be_purged` | In `purge_session("acme")`, one condition missing at a time — `acme` is `active`; `purge_after` is in the future; `purge_authorised` is null; it is eight days old — `select count(*)` is 0 and a delete removes nothing, on every tenant table of migration 0001 the purge role is granted: `runtime.subjects`, `audit.audit_events`, `control.role_bindings`, `control.subject_locks` and `control.admin_changes`. The role cannot update `control.tenants` to make it otherwise |
 | `test_only_the_purge_role_can_delete_audit_rows` | A delete on `audit.audit_events` fails for `aep_app`, `aep_control` and `aep_ops`; an update fails for all four, `aep_purge` included |
 | `test_no_definer_functions_and_views_run_as_caller` | No function in the five schemas is `SECURITY DEFINER`; a view whose base table has a `tenant_id` column has `security_invoker=true` |
 | `test_decider_constraints` | Inserted through `admin_conn()`, so that it is the constraint and not a row policy that answers: a `subject_locks` row lifted by its locker, an `admin_changes` row applied by its requester, and a `purge_authorised` whose requester and confirmer are the same, are rejected by the database |
@@ -331,10 +383,72 @@ Kubernetes.
 
 ```bash
 make aep-up
-cd aep && uv run pytest -m "unit or integration"
-uv run aep audit verify --tenant acme           # "chain ok: 0 events" or a count
-curl -fsS localhost:8100/v1/health/ready
+make aep-lint && make aep-test                  # unit coverage >= 85 %
+make aep-test-int                               # zero skipped
+cd aep && AEP_ENV=dev uv run aep audit verify --tenant acme  # "chain ok: 0 events" or a count
+curl -fsS localhost:8100/v1/health/ready         # the runtime database in the dependency report
 ```
+
+A bare `pytest -m integration` without `AEP_TEST_ADMIN_DB_URL` skips the database tests locally (and fails
+them in CI, where `CI` is set); `make aep-test-int` supplies the variable.
+
+### As built
+
+Tests added beyond the named ones: `tests/integration/test_tenants_repository.py`,
+`tests/integration/test_health_ready.py`; in `test_tenancy.py` also `test_tenant_setting_does_not_outlive_its_transaction`,
+`test_tenant_expression_reader`, `test_policy_exceptions_are_the_listed_ones`, `test_purge_order_respects_foreign_keys`,
+`test_auditor_reads_only_what_it_is_granted`; in `test_audit.py` also `test_removed_row_is_detected`,
+`test_event_is_written_only_in_its_tenants_session`, `test_stored_event_reads_back_as_written`; in
+`test_migrations.py` also `test_upgrade_refuses_without_prerequisites`; unit tests
+`tests/unit/test_storage_rules.py`, `test_audit_chain.py`, `test_counters.py`, `test_migration_sql.py` (the
+migration's SQL equals 03's blocks, `apply_grants()` equals 03 §12) and `test_seed_rows.py`.
+
+Added by the review round:
+
+- `test_tenancy.py`: `test_privileges_match_the_document` — every privilege in the catalogue of the migrated
+  head (tables, views and sequences, columns, schemas, functions, default privileges, grants to `PUBLIC`,
+  grant options) compared, as an exact set, with `expected_privileges()` of `migrations/_helpers.py`, which
+  reads the same `grants()` list `apply_grants()` executes; `test_no_role_can_delete_a_tenant_row`;
+  `test_purge_role_reads_only_the_purge_columns_of_a_tenant`; `test_empty_tenant_setting_sees_and_writes_nothing`.
+- `test_audit.py`: `test_forged_sequence_is_rejected` (the append-only trigger, as `aep_app` and on both
+  `_platform` sessions); `test_truncation_is_detected_with_an_anchor`; `test_rewrite_is_detected_with_an_anchor`;
+  `test_sub_millisecond_change_is_detected`; `test_negative_zero_does_not_break_the_chain`;
+  `test_nul_character_does_not_abort_the_transaction`; `test_details_survive_the_jsonb_round_trip` (a
+  `hypothesis` property over arbitrary JSON: written through the emitter, read back, same `canonical_json`).
+- `tests/unit/test_settings.py`: `test_refuses_to_start_without_an_environment`,
+  `test_a_refused_configuration_is_one_line_without_values`; `tests/unit/test_cli.py`: the commands refuse
+  without `AEP_ENV`, `aep version` does not, `import aep.api.main` exits with one line.
+
+Decisions a later work package must know:
+
+- Error codes: a malformed tenant id, or `_platform`, given to `tenant_session`, `purge_session` or
+  `control_session` → `auth.tenant_unresolved`; `ops_session` with a job not in `ALLOWED_OPS_JOBS` →
+  `internal.error`; `TenantRepository.create` with an id already used in any status → `conflict.state`, with a
+  malformed id → `request.invalid`; `update_settings` with a stale `expected_version` → `conflict.state`, for
+  an unknown tenant → `resource.not_found`.
+- `AuditEmitter.emit` refuses (`internal.error`) an event whose `tenant_id` is not the session's
+  `app.tenant_id`, before inserting; row security would refuse it anyway. It fills `event_id` and
+  `occurred_at` from its injected id factory and clock when the event does not carry them.
+- `AuditEvent.details` may not hold a float that is not finite or is 1e16 or larger: jsonb stores numbers as
+  decimals and gives 1e20 back as `100000000000000000000`, which reads as an integer, so the recomputed hash
+  would not match and `verify_chain` would report tampering that did not happen.
+- `normalise_details` (03 §9.1), applied by the model and again by the emitter before hashing: NUL and lone
+  surrogates become U+FFFD in strings and keys, `-0.0` becomes `0.0`, the floats above are refused, and keys
+  that collide once normalised are refused. The text columns get the same replacement. `occurred_at` is
+  truncated to whole milliseconds; `verify_chain` reports a stored sub-millisecond part.
+- `verify_chain(conn, tenant_id, *, anchor=None)`; `ChainAnchor(seq, event_hash)`; `aep audit verify
+  --anchor-seq --anchor-hash`. Without an anchor the newest rows removed, or a rewrite, are not detected —
+  WP-7.4's export writes the anchors and its daily job passes them.
+- The trigger `audit_events_append_only` refuses (SQLSTATE 23000, fixed text) a row that is not the next link
+  of its tenant's chain — any writer, the superuser included: a test that writes audit rows past the emitter
+  writes them in chain order.
+- No role holds DELETE on `control.tenants`, and every foreign key to it restricts (03 §3, §4 included).
+- `aep_purge` holds column-level SELECT on `control.tenants` (the four columns `purge_allowed` reads) and is
+  the only role with EXECUTE on `control.purge_allowed`; nobody holds EXECUTE on the trigger function.
+- `AEP_ENV` has no default. `aep.common.settings.load_settings()` refuses in one line; `create_app`, the CLI
+  commands that load settings, `aep dev seed`, Alembic's environment and `aep.devtools.dev_keys` use it.
+  `tests/conftest.py` sets `AEP_ENV=test` before the platform is imported; host commands are written
+  `AEP_ENV=dev uv run aep …` (07 §4).
 
 ### Out of scope
 

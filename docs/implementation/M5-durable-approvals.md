@@ -552,7 +552,7 @@ End to end: `test_governed_write_from_a_form` against the stack with the `durabl
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_workflow_compiler.py \
   tests/unit/test_core_compensation.py tests/integration/test_workflows.py ../domain_packs/sample_pack/tests
-uv run aep registry validate ../domain_packs/sample_pack
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack
 make aep-durable-up && cd aep && uv run pytest -m "e2e and durable" tests/e2e/test_scenarios.py -k governed_write_from_a_form
 ```
 
@@ -675,6 +675,12 @@ the collections API (WP-9.1, WP-9.2).
 - A transaction token is for first-party services. The validator rejects `mode: transaction_token` on a tool
   whose `allowedHosts` are not all listed in `AEP_FIRST_PARTY_HOSTS` (02 §19) — implement that check as part
   of rule SF8 in this work package.
+- The signing key file is mode `0600`, owned by whoever ran `make aep-dev-keys`, and bind-mounted read-only into
+  `aep-api` and `aep-worker` (07 §2.3). On Linux a container user whose uid differs from the file's owner cannot
+  read it — the service then fails at start-up; Docker Desktop on macOS hides this (WP-0.2 did not see it). Make
+  the key readable without widening the mode — for example, run those services under the host's uid in Compose
+  (`user: "${AEP_UID:-1000}:${AEP_GID:-1000}"`, set by the Makefile from `id -u`/`id -g`) — and prove it in CI on
+  Linux: the end-to-end job mints a transaction token through the running `aep-api`.
 
 ---
 
@@ -1054,7 +1060,7 @@ approvals are being read.
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_notification_body.py \
   tests/integration/test_notifications.py tests/integration/test_approvals_report.py
-uv run aep approvals report --tenant acme --since 30d        # prints the six sections, zeros on a fresh stack
+AEP_ENV=dev uv run aep approvals report --tenant acme --since 30d        # prints the six sections, zeros on a fresh stack
 ```
 
 ### Out of scope
@@ -1180,7 +1186,7 @@ only `1042` does not ground `SKU-1042`; one containing `SKU-1042` does); `test_f
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_proposal_validation.py \
   tests/unit/test_agent_proposals.py tests/unit/test_plan_grounding.py tests/integration/test_proposals.py \
   tests/security/test_proposals.py
-uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
 make aep-durable-up && cd aep && uv run pytest -m "e2e and durable" tests/e2e/test_scenarios.py -k t19
 ```
 

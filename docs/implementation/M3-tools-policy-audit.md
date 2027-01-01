@@ -417,7 +417,7 @@ segment); `test_host_cannot_come_from_argument`; `test_response_mapping`; one ca
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_redaction.py tests/unit/test_idempotency_key.py \
   tests/unit/test_egress.py tests/unit/test_http_adapter.py tests/integration/test_tool_gateway.py
-uv run aep registry validate tests/fixtures/testing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/testing_pack
 ```
 
 ### Out of scope
@@ -462,7 +462,7 @@ modes use, and template-rendered answers — making T01, T04 and T06 pass end to
 | `aep/src/aep/runtime/service.py` | Wire the `Executor` and `Responder` ports; complete the result and usage |
 | `aep/src/aep/runtime/outcomes.py` | Maps an execution outcome to a request status and an HTTP response |
 | `aep/src/aep/guardrails/marking.py` | `new_boundary(rng)`, `mark_untrusted(text, boundary)`, `MARKING_INSTRUCTION` — the one way untrusted text is ever shown to a model |
-| `aep/tests/e2e/conftest.py` | `token(user)` from Keycloak (password grant, client `aep-dev-cli`); `ask(user, text, **kw)`; `audit_events(tenant_id, event_type=None) -> list[dict]` — reads `audit.audit_events` of that tenant through `tenant_session` on the running stack's database (the audit-events endpoint arrives only in WP-7.4); skips when the stack is down |
+| `aep/tests/e2e/conftest.py` | `token(user, org=None)` from Keycloak through `aep.devtools.dev_token.fetch_user_token` — the scripted browser sign-in on `aep-dev-cli` (WP-0.2); no client of the realm accepts the password grant, whose tokens carry no `auth_time`; `ask(user, text, **kw)`; `audit_events(tenant_id, event_type=None) -> list[dict]` — reads `audit.audit_events` of that tenant through `tenant_session` on the running stack's database (the audit-events endpoint arrives only in WP-7.4); skips when the stack is down |
 | `aep/tests/e2e/test_scenarios.py` | `test_t01_simple_read`, `test_t04_unsupported_domain`, `test_t06_unresolved_entity` |
 | `Makefile` | `aep-e2e`; `aep-ask Q="…" USER=alice` was added with the first request endpoint (WP-2.1) and is used in the acceptance below |
 

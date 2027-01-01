@@ -245,7 +245,8 @@ same directory group can mean different things in two tenants.
 ### 3.3 Machines
 
 A calling application has no organization to pick at sign-in, and whether the identity provider puts the
-claim in its token is not documented. The platform therefore does not depend on it.
+claim in its token is not documented — WP-0.2 found that Keycloak 26.8 does not, even for a service account
+that is a member of the organization. The platform therefore does not depend on it.
 
 - A machine caller is a **registered service client**: a row naming the client id, the one tenant it
   belongs to, and what it is for. A token is a service token when the client that obtained it (`azp`) is
@@ -716,11 +717,21 @@ flowchart TD
 - **The semantic layer in the isolation check.** Today per model, by its own test.
 - **A provider workspace per tenant** in a shared cell.
 - **Moving a tenant between cells.**
-- **Not confirmed for this review, and to be settled by WP-0.2 before anything depends on it:** that a role
-  assigned to an organization's group appears in the token exactly where the identity provider's
-  documentation says, in the pinned version; that organizations, their groups and role assignments can be
-  created from a file or need the administrative interface; that a service token carries `client_id`; that
-  a person cannot change their own group membership through any end-user interface.
+- **Settled by WP-0.2 against Keycloak 26.8.4** (and 26.8.2 before it), by reading real tokens (04 §2.1 lists
+  the details): a role
+  assigned to an organization's group appears at `organization.<alias>.realm_access.roles` and the group at
+  `organization.<alias>.groups`, and organization roles do not leak into the top-level `realm_access`, contrary to
+  the vendor's guide; organizations, their groups, the role on each group and every membership survive export
+  and import, so the import file holds them and `bootstrap.py` only guards against drift (07 §3.4); a service
+  token carries `client_id` equal to `azp`, no person's token carries `client_id`, and a service token never
+  carries the organization claim — not even when the service account is made a member of the organization and
+  asks for it (04 §3.8); a person cannot change their own groups or organizations through the account console or
+  the account REST API.
+- **Found by WP-0.2, and decided:** a password-grant token carries no `auth_time`, and no protocol mapper of
+  Keycloak 26.8 can add one, so the platform would count it as a sign-in too old for an administrative write or
+  a fresh-sign-in approval; browser sign-ins carry it. No client of the realm accepts the password grant:
+  `aep-dev-cli` is a public client with PKCE, and `make aep-token` and the end-to-end tests sign in through it
+  with a scripted browser flow (`aep.devtools.dev_token`, 04 §2.1).
 - **Not read directly:** Salesforce's documentation; the NIST concept paper; ISO/IEC 27001 and the SOC 2
   criteria (their expectations here are from secondary sources and are not quoted); several 2026 incident
   reports, which are therefore not in §2.6; the press reports on the Asana incident stand in for a primary

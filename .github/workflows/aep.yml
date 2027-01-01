@@ -1,0 +1,84 @@
+name: aep
+
+on:
+  push:
+    branches: [main]
+    paths: ["aep/**", "deploy/**", "domain_packs/**", "docs/platform/**", "docs/implementation/**", "Makefile", ".github/workflows/aep.yml"]
+  pull_request:
+    paths: ["aep/**", "deploy/**", "domain_packs/**", "docs/platform/**", "docs/implementation/**", "Makefile", ".github/workflows/aep.yml"]
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    working-directory: aep
+
+# Actions are pinned by commit SHA: a tag can be moved, a SHA cannot.
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.9"
+          enable-cache: true
+          cache-dependency-glob: aep/uv.lock
+      - run: uv sync --locked
+      - run: uv run ruff check .
+      - run: uv run ruff format --check .
+      - run: uv run mypy --strict src
+      - run: uv run lint-imports
+
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.9"
+          enable-cache: true
+          cache-dependency-glob: aep/uv.lock
+      - run: uv sync --locked
+      - run: uv run pytest -m unit --cov=aep --cov-fail-under=85
+        env:
+          AEP_ENV: test
+
+  # Integration and security (07 §6.2): the database tests against a Postgres service prepared by the same
+  # init-aep.sh as the Compose stack. AEP_TEST_ADMIN_DB_URL is that service's superuser: without it the tests
+  # cannot clean up and would skip — and with CI set, a test that would skip fails instead.
+  integration:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: pgvector/pgvector:0.8.7-pg16@sha256:484e838076e04939d27d3e176e91c86eea96236126023be8d3059761122e579f
+        env:
+          POSTGRES_USER: platform
+          POSTGRES_PASSWORD: platform
+          POSTGRES_DB: platform
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U platform -d platform"
+          --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      AEP_ENV: test   # no default (02 §19)
+      AEP_TEST_ADMIN_DB_URL: postgresql://platform:platform@localhost:5432/aep_test
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.9"
+          enable-cache: true
+          cache-dependency-glob: aep/uv.lock
+      - name: Databases, roles and extensions (deploy/postgres/init-aep.sh)
+        working-directory: .
+        env:
+          PGHOST: localhost
+          PGUSER: platform
+          PGPASSWORD: platform
+          PGDATABASE: platform
+          MARTS_SCHEMA: analytics_marts
+        run: bash deploy/postgres/init-aep.sh
+      - run: uv sync --locked
+      - run: uv run pytest -m "integration or security"

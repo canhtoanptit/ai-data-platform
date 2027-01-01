@@ -362,8 +362,8 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_release_changes
   tests/integration/test_insights_policy.py tests/integration/test_changes_visibility.py tests/integration/test_request_routing_title.py
 make aep-policies                                                                    # opa check --strict and opa test (part A)
 make aep-lint && make aep-test
-make aep-up && uv run aep dev seed
-uv run aep eval run --suite sample.routing --mode mock                               # creates one evaluation run (WP-7.2)
+make aep-up && AEP_ENV=dev uv run aep dev seed
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock                               # creates one evaluation run (WP-7.2)
 ALICE=$(make -s aep-token USER=alice); OLGA=$(make -s aep-token USER=olga); CAROL=$(make -s aep-token USER=carol)
 # part A
 curl -fsS localhost:8100/v1/me -H "Authorization: Bearer $ALICE" | python -m json.tool        # tenant, plane "tenant", features with understanding_review
@@ -636,16 +636,16 @@ cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_rec
   tests/integration/test_registry_waiting_check.py tests/security/test_insights_access.py tests/security/test_baseline_self_approval.py
 make aep-policies                      # opa check --strict and opa test: every test above passes
 make aep-lint && make aep-test
-make aep-up && uv run aep dev seed
+make aep-up && AEP_ENV=dev uv run aep dev seed
 OLGA=$(make -s aep-token USER=olga); CAROL=$(make -s aep-token USER=carol)
 # part A
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8100/v1/admin/quality/summary -H "Authorization: Bearer $OLGA"   # 200
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $OLGA"   # 403
-uv run aep eval run --suite sample.routing --mode mock                      # a run with no release (WP-7.2); note its run id
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock                      # a run with no release (WP-7.2); note its run id
 curl -fsS -X POST localhost:8100/v1/admin/evaluations/runs/<run id>/baseline -H "Authorization: Bearer $CAROL" \
   -H 'Content-Type: application/json' -d '{"reason":"first baseline of the mock routing suite"}'   # 200 with a fresh token; baseline_approved_by is "sub:…"
 # part B
-uv run aep jobs run registry_waiting_check                                  # "registry_waiting_check: ok"
+AEP_ENV=dev uv run aep jobs run registry_waiting_check                                  # "registry_waiting_check: ok"
 curl -fsS -X PATCH "localhost:8100/v1/admin/tenants/acme/settings" -H "Authorization: Bearer $CAROL" -H "If-Match: 1" \
   -H 'Content-Type: application/json' -d '{"guards":{"review_enabled":true}}'   # 202: held; GET /v1/admin/changes lists it for carol
 ```
@@ -752,7 +752,7 @@ Library, Playwright with `@axe-core/playwright`, `react-markdown`, `openapi-type
 | `e2e/a11y.spec.ts`, `e2e/renderer.spec.ts`, `e2e/my-work.keyboard.spec.ts`, `e2e/session.spec.ts`, `e2e/guard.spec.ts`, `e2e/support/test.ts`, `e2e/support/stack.ts`, `e2e/support/api.ts`, `e2e/support/users.ts`, `e2e/support/keyboard.ts`, `e2e/fixtures/index.ts`, `e2e/fixtures/my-work.ts`, `playwright.config.ts` | The harness: signing in as a development user, the fake API's fixtures, the keyboard helper (notes). Each page work package fills its own `e2e/fixtures/<area>.ts`, created here empty. `e2e/support/test.ts` exports `test` — Playwright's, extended with an automatic fixture that records every `securitypolicyviolation` event (an `addInitScript` listener) and fails the test if one was seen; every journey and `a11y.spec.ts` imports `test` from it |
 | `eslint.config.js` rules, `src/render/source-rules.test.ts` | The renderer's bans |
 | `console/Dockerfile`, `console/.dockerignore` | One image — see notes |
-| `deploy/compose/aep.yml`, `.env.example`, `Makefile` | The service `aep-console`; `CONSOLE_PORT`; `console-dev`, `console-test`, `console-build`, `console-types` |
+| `deploy/compose/aep.yml`, `.env.example`, `Makefile` | The services `aep-console` and `console-valkey` (WP-0.2 left both out of the file); `CONSOLE_PORT`; `console-dev`, `console-test`, `console-build`, `console-types` |
 | `aep/tests/support/scenarios.py` | `SCENARIOS` rows S86 and S87, each naming its test (`console/server/tests/unit/test_csrf_origin.py::test_s86_…`, `console/web/e2e/renderer.spec.ts::test_s87_…`). The unit test that checks every entry exists accepts a path under `console/`: it resolves the file part against the repository root, and for a `.py` file looks the function up by name in the file's text, for a `.ts` file looks for the title string in the spec |
 | `deploy/alerts/alerts.yaml`, and the scrape list where `aep-api:8100` is a target (`grep -rn 8100 deploy/otel`) | Rule `ConsoleCspViolation`: `increase(aep_console_csp_violations_total{session="yes"}[1h]) > 0`, `receiver: security`, ticket; the console's `/metrics` on the internal port (`aep-console:9100`) as a scrape target |
 
@@ -860,10 +860,10 @@ the rest; `api.expect_bearer(token)` makes any other `Authorization` a `401`. Wi
 entry of `dev_users.json` for the user whose access token it is given (`FakeApi(users, idp)`; an unknown token is `401`). Its `auth_time` is that of the login that issued the token (`idp.next_login(auth_time=)`), its `recent_sign_in` is `{ admin_max_age_seconds: 900, approval_max_age_seconds: 900 }`, and its `subject_id` is the user's `subject_id` in `dev_users.json`.
 
 **The development users and signing in as one.** `dev_users.json` is a list of the nine users of 04 §2.4 — `alice`, `bob`,
-`carol`, `erin`, `frank`, `dave`, `grace`, `olga`, `heidi` — each with `username`, `sub` and `subject_id` (both `u-<username>`: `subject_id` is what `GET /v1/me` returns), `tenant_id`
+`carol`, `erin`, `frank`, `dave`, `grace`, `olga`, `heidi` — each with `username`, `sub` and `subject_id` (both the user's id in `deploy/keycloak/aep-realm.json` — a UUID, stable across `make aep-reset-identity` because the export carries it; `subject_id` is what `GET /v1/me` returns), `tenant_id`
 (`acme`, `globex`; `heidi` signs in under `acme`), `tenant_display_name` (`Acme Finance`, `Globex`), `roles`, `permissions`
 (what the role bindings of 04 §2.3 give those roles in that tenant, written out), `plane`, `features` (`quality_review`, `guards_review`, `understanding_review`: true for `acme`,
-false for `globex`) and `team`. `plane` is `operator` for `carol` and `frank`, who hold operator permissions (`platform.registry.*`, `platform.killswitch`, `platform.tenants.manage`), and `tenant` for everyone else, as the platform computes it (02 §5.8). `test_dev_users_match_the_realm_and_the_documents` reads `deploy/keycloak/aep-realm.json` and fails when a username, tenant or realm role differs from
+false for `globex`) and `team`. `plane` is `operator` for `carol` and `frank`, who hold operator permissions (`platform.registry.*`, `platform.killswitch`, `platform.tenants.manage`), and `tenant` for everyone else, as the platform computes it (02 §5.8). `test_dev_users_match_the_realm_and_the_documents` reads `deploy/keycloak/aep-realm.json` and fails when a username, subject id, tenant or realm role differs from
 this file. The server tests use `idp.next_login(user="alice")` and `ConsoleClient.signed_in(user="alice")`. A Playwright journey signs in with
 `login(page, "alice")` (below).
 
@@ -1716,7 +1716,7 @@ or reasons, press `f`, choose a mode, Enter, read "After this you cannot change 
 ### Acceptance
 
 Automated proof is `make console-test`. The real-stack steps use `sample_pack` and the seeded users: `kb.policies.search` answers use no tool and are reviewable by `bob`
-(usecases/01, T25). The Answers steps create their own state — alice's answer and feedback through the console's *Ask*, then `uv run aep jobs run quality_review_collect`
+(usecases/01, T25). The Answers steps create their own state — alice's answer and feedback through the console's *Ask*, then `AEP_ENV=dev uv run aep jobs run quality_review_collect`
 (WP-7.9). *Questions*, *Documents* and *Findings* are proved on fixtures only (the journeys of `review.spec.ts` and the Vitest pages): no command of this milestone leaves a
 question to label, a held document or a guard finding on the real stack.
 
@@ -1724,7 +1724,7 @@ question to label, a held document or a guard finding on the real stack.
 make console-test
 make stack-up && make local-build && make aep-durable-up
 # then, in a browser at http://localhost:3100:
-#   alice: ask "What is our annual leave policy?" in /ask and press thumbs down with a reason; then run:  uv run aep jobs run quality_review_collect
+#   alice: ask "What is our annual leave policy?" in /ask and press thumbs down with a reason; then run:  AEP_ENV=dev uv run aep jobs run quality_review_collect
 #   bob:   /review/answers lists alice's answer with no text, no stratum and no reasons; open it — question, answer, evidence, no name; no rating
 #          and no reasons are shown; press f, choose a failure mode, Enter; the verdict is recorded and the panel is not shown;
 #          read "After this you cannot change your verdict", press "Show why this was in my queue": the panel appears and the form is gone;
@@ -2456,7 +2456,7 @@ and says "No evaluation run is recorded for this release."
 ```bash
 make console-test
 make stack-up && make local-build && make aep-durable-up
-uv run aep eval run --suite sample.routing --mode mock        # a run for the evaluation pages (WP-7.2)
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock        # a run for the evaluation pages (WP-7.2)
 # then, in a browser at http://localhost:3100 (carol and frank are operators of the local stack), each step by keyboard:
 #   carol: every page says "Operator" above its heading; /operations/releases lists releases; open the one in security_review
 #   frank: open it — the validation report and its warnings; tick the warning, choose a tier, write the review; the comment block reads

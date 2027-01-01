@@ -353,13 +353,16 @@ Used for payload hashes, contract hashes, idempotency keys and the audit chain. 
 `aep.common.hashing`:
 
 ```python
-def canonical_json(value: JsonValue) -> bytes:
+def canonical_json(value: object) -> bytes:
     """Deterministic UTF-8 encoding: keys sorted, no insignificant whitespace, non-ASCII kept."""
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False,
                       allow_nan=False).encode("utf-8")
 
 def sha256_hex(data: bytes) -> str: ...
 ```
+
+Rules 1, 2 and 4 below are applied by the function's own encoder, so a caller may pass a `Decimal`, a datetime or
+a set; anything else that is not JSON raises `TypeError`.
 
 Rules that make it deterministic across processes:
 
@@ -405,6 +408,7 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 |---|---|---|---|---|
 | `request.invalid` | 422 | validation | no | Body or parameters failed validation |
 | `request.too_large` | 413 | validation | no | Body exceeds the size limit |
+| `request.method_not_allowed` | 405 | validation | no | The path exists and does not take this method |
 | `auth.missing_token` | 401 | authentication | no | No bearer token |
 | `auth.invalid_token` | 401 | authentication | no | Signature, issuer, audience or expiry check failed |
 | `auth.tenant_unresolved` | 403 | authentication | no | Token carries no usable tenant, or more than one |
@@ -453,9 +457,11 @@ budget | timeout | upstream | schema | business_rule | unavailable | cancelled |
 | `plan.*` | — | validation | no | Plan validation failures, §9.3. Never returned as an HTTP error; they drive plan revision or a refusal. This row stands for every code of §9.3: `ERROR_CATALOGUE` has one entry per code, not one named `plan.*` |
 | `internal.error` | 500 | internal | no | Unexpected failure. The body carries only the request id. |
 
-Python: `aep.common.errors.PlatformError(code, message, *, details=None, cause=None)` is the base exception; the
-catalogue is a dict `ERROR_CATALOGUE: dict[str, ErrorSpec]` so the HTTP status, category and retryable flag have
-exactly one home. Raising a code that is not in the catalogue is a programming error and fails a unit test
+Python: `aep.common.errors.PlatformError(code, message=None, *, details=None, cause=None)` is the base exception
+(`message` defaults to the catalogue's); the catalogue is a dict `ERROR_CATALOGUE: dict[str, ErrorSpec]` so the HTTP
+status, category and retryable flag have exactly one home. An `ErrorSpec` also holds the code's `title` (the
+problem body's `title`, §4.1) and its default user-facing `message`. The `plan.*` entries carry status `422`, so a
+stray raise still maps to a well-formed answer; the table's `—` means they are never returned as an HTTP error. Raising a code that is not in the catalogue is a programming error and fails a unit test
 (`test_every_raised_code_is_catalogued`).
 
 ---
@@ -3500,12 +3506,12 @@ sender is in 04 §3.4.
 
 ## 19. Configuration
 
-`aep.common.settings.Settings` (pydantic-settings, prefix `AEP_`). Every variable has a default that works with
-the local compose stack. Secrets have no default outside `dev`/`test`.
+`aep.common.settings.Settings` (pydantic-settings, prefix `AEP_`). Every variable but `AEP_ENV` has a default
+that works with the local compose stack. Secrets have no default outside `dev`/`test`.
 
 | Variable | Default (local) | Purpose |
 |---|---|---|
-| `AEP_ENV` | `dev` | `dev` \| `test` \| `staging` \| `prod`. Several dev-only switches are refused outside `dev`/`test`. |
+| `AEP_ENV` | *(none — required)* | `dev` \| `test` \| `staging` \| `prod`. Several dev-only switches are refused outside `dev`/`test`. No default, for the reason `AEP_OPERATOR_TENANT` has none: a deployment that forgets it must not quietly become `dev`, where the seed and the development defaults are allowed |
 | `AEP_HTTP_PORT` | `8100` | API listener |
 | `AEP_METRICS_PORT` | `9464` | Internal Prometheus listener |
 | `AEP_LOG_LEVEL` | `INFO` | |
@@ -3593,10 +3599,18 @@ the local compose stack. Secrets have no default outside `dev`/`test`.
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | `http://localhost:4318` | Standard OpenTelemetry variable |
 | `OTEL_SERVICE_NAME` | `aep-api` / `aep-worker` | |
 
-Start-up validation (`Settings.validate_for_env()`), each a unit test: outside `dev`/`test` the service refuses
-to start if any of these hold — `AEP_POLICY_ENGINE=static`; `AEP_MODEL_GATEWAY=fake`;
+A process that is not told its environment refuses to start, in one line — `AEP_ENV must be set: dev, test,
+staging or prod` — from the application, from every command that loads the settings and from `aep dev seed`
+(`aep.common.settings.load_settings`); `aep version` needs nothing. No image or chart sets a default.
+
+Start-up validation (`Settings.validate_for_env()`), each a unit test: unless `AEP_ENV=test` the service
+refuses to start with `AEP_POLICY_ENGINE=static` or `AEP_MODEL_GATEWAY=fake` — they are for tests only, `dev`
+included. Outside `dev`/`test` it also refuses to start if any of these hold —
 `AEP_REGISTRY_AUTO_APPROVE=true`; `AEP_PACKS_AUTOLOAD` non-empty; a database URL containing a default dev
-password; `AEP_MODEL_GATEWAY_KEY` equal to the dev key; `AEP_CONTENT_CAPTURE=full`;
+password (the password of any role that `deploy/postgres/init-aep.sh` creates for local use, 07 §3.1 — each
+role's password is its own name: `aep_app`, `aep_control`, `aep_ops`, `aep_migrator`, `aep_purge`);
+`AEP_MODEL_GATEWAY_KEY` equal to the dev key; `AEP_MODEL_KEY_SECRET` equal to the dev default;
+`AEP_CONTENT_CAPTURE=full`;
 `AEP_INTERNAL_HOSTS` containing a bare `*` or a wildcard with fewer than two labels after the star
 (`*.com`); `AEP_ADMIN_TWO_PERSON=false`; `AEP_AUTH_ALLOWED_CLIENTS` empty or containing `aep-dev-cli`;
 `AEP_OPERATOR_TENANT` unset or empty; `AEP_CELL_REGION=any`; `AEP_TENANT_PURGE_GRACE_DAYS` below 7; a client id listed
@@ -3605,17 +3619,22 @@ Readiness fails while the tenant named by `AEP_OPERATOR_TENANT` does not exist o
 while any registered service client's id is also in `AEP_AUTH_ALLOWED_CLIENTS` — a client added to that list
 after it was registered would otherwise be read, silently, as an application people sign in through.
 
+In every environment the service also refuses to start when the host of `AEP_GUARD_DETECTOR_URL` is neither
+first-party nor internal: text sent to a detector is the tenant's content, and it does not leave the boundary on
+this path.
+
 Two variables belong to an optional hardening work package and are added to the table above by it, with
 their start-up validation: `AEP_AUTH_EXTRA_ISSUERS` (a tenant with an identity provider of its own) and
 `AEP_AUTH_DPOP` (proof-of-possession tokens for clients with no server, such as the collections portal; `AEP_AUTH_DPOP_EXEMPT_CLIENTS`, above, names the clients that need none) — WP-10.4. The same milestone adds two
 endpoints outside `/v1`, both specified in WP-10.1: `/mcp` and `/.well-known/oauth-protected-resource`.
 
 One variable is read by the test suite and by no process, and is therefore not a `Settings` field:
-`AEP_TEST_ADMIN_DB_URL`, an administrative PostgreSQL connection with which the isolation tests create and
-drop a scratch database and scratch roles (§21.7). It is set in CI and in the local Compose stack; where it
+`AEP_TEST_ADMIN_DB_URL`, an administrative PostgreSQL connection with which the database tests clean up and
+tamper with rows that row security holds every application role to, and the isolation tests create and
+drop a scratch database and scratch roles (§21.7). Only its host, port and credentials are used: the test
+helper (`admin_conn()`, `aep/tests/support/db.py`) always connects to the test database `aep_test`, whatever
+database the URL names. CI sets it; locally `make aep-test-int` sets it for the Compose superuser. Where it
 is absent those tests fail in CI and skip, saying why, on a laptop.
-In every environment it refuses to start when the host of `AEP_GUARD_DETECTOR_URL` is neither first-party nor
-internal: text sent to a detector is the tenant's content, and it does not leave the boundary on this path.
 
 ---
 
@@ -4382,9 +4401,10 @@ What each asserts is the table of 04 §5.4. In detail:
 
 - `audit.rls`: every table with a `tenant_id` column that is not in `RLS_EXEMPT` has row security enabled
   and forced, and **every** policy on it is a tenant policy: each expression it has — `using`, and
-  `with check` where its command takes one — is the comparison of `tenant_id` with the tenant setting, alone
-  or AND-ed with further conditions (the purge policy adds `control.purge_allowed`). A policy with an `OR`,
-  or without the comparison, fails the table: one policy that is true for everyone would silently undo the
+  `with check` where its command takes one — is the comparison of `tenant_id` with the tenant setting,
+  `tenant_id = nullif(current_setting('app.tenant_id', true), '')` (03 §2.1), alone or AND-ed with further
+  conditions (the purge policy adds `control.purge_allowed`). A policy with an `OR`, without the comparison,
+  or comparing with the bare `current_setting(…)`, fails the table: one policy that is true for everyone would silently undo the
   rest. The listed exceptions are `POLICY_EXCEPTIONS` (03 §2.1): `tenant_admin` on `control.tenants` and the
   auditor's read policies.
 - `audit.roles`: none of `request_roles` is a superuser or may bypass row security, and none is a member,

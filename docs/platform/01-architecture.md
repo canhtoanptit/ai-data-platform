@@ -279,7 +279,7 @@ not exist, use the newest patch of the same minor line and record the change in 
 |---|---|---|---|---|
 | Language | Python | 3.12 (matches `api/`) | PSF | repository |
 | API framework | FastAPI + Pydantic v2 | resolve with `uv lock` | MIT | — |
-| Identity | Keycloak | 26.8.2 — `quay.io/keycloak/keycloak:26.8.2` | Apache-2.0 | keycloak.org release post |
+| Identity | Keycloak | 26.8.4 — `quay.io/keycloak/keycloak:26.8.4` | Apache-2.0 | keycloak.org release post; pulled, pinned by digest and tested by WP-0.2 (first written as 26.8.2) |
 | Policy | Open Policy Agent | 1.23.0 — `openpolicyagent/opa:1.23.0-static` | Apache-2.0 | GitHub releases, Docker Hub tags |
 | Model gateway | LiteLLM proxy (open-source edition) | 1.112.2 — `ghcr.io/berriai/litellm:v1.112.2` (LTS line: 1.108.x) | MIT (core) | GitHub releases |
 | Semantic layer | Cube Core | 1.8.37 — `cubejs/cube:v1.8.37` | Apache-2.0 | GitHub releases, Docker Hub tags |

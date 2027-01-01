@@ -45,9 +45,9 @@ Created by the `db-init` job (cluster-level objects cannot live in a migration).
 |---|---|---|---|
 | `aep_migrator` | LOGIN, owns all objects | Alembic only | DDL |
 | `aep_app` | LOGIN, **no** BYPASSRLS | Runtime request path in `aep-api` and `aep-worker` | DML on `runtime`, `knowledge`; SELECT on `control`; INSERT+SELECT on `audit` |
-| `aep_control` | LOGIN, **no** BYPASSRLS | Control-plane modules (`registry`, `admin`) | DML on `control`; INSERT+SELECT on `audit`; SELECT on `runtime` |
+| `aep_control` | LOGIN, **no** BYPASSRLS | Control-plane modules (`registry`, `admin`) | DML on `control` except DELETE on `control.tenants` (a tenant row is never deleted, §3); INSERT+SELECT on `audit`; SELECT on `runtime` |
 | `aep_ops` | LOGIN, **BYPASSRLS** | Worker maintenance jobs only (retention sweeps, usage rollups, cross-tenant evaluation) — and only for statements that must span tenants; a job that works tenant by tenant opens a tenant session for each | DML on `runtime`, `knowledge`; SELECT on `control`, `audit` |
-| `aep_purge` | LOGIN, **no** BYPASSRLS | `aep tenants purge` only, from a one-off job (04 §5.2). Every tenant-scoped table has a policy for it (§2.1) that lets it reach the rows of the tenant its session is set to — and only while that tenant is `offboarding`, past its grace period, and carries a purge authorisation the control plane wrote. Holding this role's credential is therefore not enough to delete anything | SELECT and DELETE on the row-secured tables of `TENANT_DATA_MAP` that a purge deletes, `audit.audit_events` among them: the only role that can delete an audit row. SELECT on its own session's row of `control.tenants`. No INSERT, no UPDATE, nothing on a table without a row policy |
+| `aep_purge` | LOGIN, **no** BYPASSRLS | `aep tenants purge` only, from a one-off job (04 §5.2). Every tenant-scoped table has a policy for it (§2.1) that lets it reach the rows of the tenant its session is set to — and only while that tenant is `offboarding`, past its grace period, and carries a purge authorisation the control plane wrote. Holding this role's credential is therefore not enough to delete anything | SELECT and DELETE on the row-secured tables of `TENANT_DATA_MAP` that a purge deletes, `audit.audit_events` among them: the only role that can delete an audit row. SELECT on the columns of `control.tenants` that `purge_allowed` reads (`tenant_id`, `status`, `purge_after`, `purge_authorised`), of its own session's row only — not the tenant's settings. No INSERT, no UPDATE, nothing on a table without a row policy |
 | `aep_auditor` | LOGIN | The audit export to a SIEM. It reads every tenant's audit records, so it is an operator's role: a tenant's own auditor uses the audit API, never this | SELECT on `audit`, `runtime.policy_decisions`, `runtime.approval_*`, `runtime.proposed_actions`, `runtime.guard_findings` (§12) |
 
 Why three application roles: a bug or SQL injection on the request path (`aep_app`) cannot alter the registry, role bindings or policy bundles, because that role has no write privilege on `control`. This is the database half of "the LLM may recommend; only deterministic platform code may authorize".
@@ -88,13 +88,13 @@ alter table <t> force  row level security;   -- applies even to the table owner
 
 create policy tenant_isolation on <t>
     for all to aep_app, aep_control
-    using      (tenant_id = current_setting('app.tenant_id', true))
-    with check (tenant_id = current_setting('app.tenant_id', true));
+    using      (tenant_id = nullif(current_setting('app.tenant_id', true), ''))
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 
 -- The purge role: the same tenant, and only when that tenant may be purged.
 create policy tenant_purge on <t>
     for all to aep_purge
-    using (tenant_id = current_setting('app.tenant_id', true) and control.purge_allowed(tenant_id));
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), '') and control.purge_allowed(tenant_id));
 ```
 
 ```sql
@@ -113,8 +113,10 @@ $$;
 Those two policies per table, and no other. PostgreSQL combines permissive policies with OR, so one more
 policy that is true for everyone would undo these without removing them; the isolation audit therefore
 fails any policy on a tenant-scoped table whose `using` — and `with check`, where it has one — does not
-compare `tenant_id` with the tenant setting. The exceptions are a short list in code (`POLICY_EXCEPTIONS`),
-each with its reason: `tenant_admin` on `control.tenants` (§3) — the control plane administers the list of
+compare `tenant_id` with the tenant setting in exactly the form above,
+`tenant_id = nullif(current_setting('app.tenant_id', true), '')`; a bare `current_setting(…)` comparison
+fails it too (why, below). The exceptions are a short list in code (`POLICY_EXCEPTIONS`), each with its
+reason: `tenant_admin` on `control.tenants` (§3) — the control plane administers the list of
 tenants itself; and `auditor_read`, `for select to aep_auditor using (true)`, on `audit.audit_events` and on
 the runtime tables that role is granted (§12) — the operator's export reads every tenant's records, which
 is why that role is governed as it is (04 §5.3).
@@ -140,9 +142,17 @@ two transactions: the tenant's first, with the change it describes; the platform
 committed (`AuditEmitter.emit_platform`). If the second write fails it is logged and counted, and the
 tenant's own trail is complete without it.
 
-`current_setting('app.tenant_id', true)` returns `NULL` when unset, so a session that forgot to set the tenant sees **zero rows** and cannot insert — the failure mode is closed, not open.
+Why the `nullif`: `current_setting('app.tenant_id', true)` returns `NULL` when the setting was never
+defined — but `''` on a pooled connection where an earlier transaction set it, because PostgreSQL keeps the
+name defined for the rest of the session. Compared bare, `''` would admit a row whose `tenant_id` is `''`.
+`nullif(…, '')` turns both into `NULL`, the comparison is `NULL`, and a session that forgot to set the tenant
+sees **zero rows** and can insert **nothing** — the failure mode is closed, not open.
 
-The application sets the tenant at the start of every transaction:
+The application sets the tenant at the start of every transaction, through the session functions of
+`aep.storage.session` — `tenant_session`, `control_session`, `platform_session` and `purge_session`; the
+fifth, `ops_session`, is the bypass role's and sets none. Every session function takes the `Engines` as its
+first argument — `tenant_session(engines, tenant_id)` — and the documents write `tenant_session(tenant_id)`
+for short; the container of WP-1.1 holds the engines.
 
 ```sql
 select set_config('app.tenant_id', :tenant_id, true);   -- true = transaction-local
@@ -242,14 +252,14 @@ alter table control.tenants force  row level security;
 -- The runtime role sees only its own tenant row.
 create policy tenant_self on control.tenants
     for select to aep_app
-    using (tenant_id = current_setting('app.tenant_id', true));
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 -- The control-plane role administers all tenants.
 create policy tenant_admin on control.tenants
     for all to aep_control using (true) with check (true);
 -- The purge role reads the one row of its own session, to learn whether it may delete (§2.1).
 create policy tenant_purge_read on control.tenants
     for select to aep_purge
-    using (tenant_id = current_setting('app.tenant_id', true));
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
 
 -- Maps a principal of the tenant onto a platform permission.
 -- principal is 'role:<name>', 'group:<path within the organization>' or
@@ -257,7 +267,7 @@ create policy tenant_purge_read on control.tenants
 -- A row seeded by a pack cannot be deleted by a tenant, only suppressed: it then
 -- grants nothing and stays suppressed when the pack is upgraded (02 §21.2).
 create table control.role_bindings (
-    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
     principal   text not null check (principal ~ '^(role|group|service):.+'),
     permission  text not null,
     source      text not null default 'pack' check (source in ('pack', 'tenant_admin', 'platform')),
@@ -277,7 +287,7 @@ create index role_bindings_lookup on control.role_bindings (tenant_id, principal
 -- tenant is known, so the table is global: no row policy, SELECT only for aep_app.
 create table control.service_clients (
     client_id   text primary key check (client_id ~ '^[a-z0-9][a-z0-9_-]{1,62}$'),
-    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
     purpose     text not null,
     status      text not null default 'active' check (status in ('active', 'disabled')),
     changed_by  text not null,
@@ -290,7 +300,7 @@ create index service_clients_tenant on control.service_clients (tenant_id);
 -- every durable task; needs nothing from the identity provider (04 §3.7).
 create table control.subject_locks (
     lock_id     text primary key,                        -- slk_<ulid>
-    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
     subject_id  text not null,
     reason      text not null,
     source      text not null check (source in ('admin', 'operator', 'identity_provider')),
@@ -309,7 +319,7 @@ create unique index subject_locks_active on control.subject_locks (tenant_id, su
 -- person confirms it (02 §21.3).
 create table control.admin_changes (
     change_id    text primary key,                       -- chg_<ulid>
-    tenant_id    text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id    text not null references control.tenants (tenant_id) on delete restrict,
     kind         text not null check (kind in ('role_bindings', 'settings', 'pack_enable', 'tenant_purge')),
     change       jsonb not null,                         -- the change as requested
     summary      jsonb not null,                         -- what a confirmer is shown, computed by the platform
@@ -347,10 +357,16 @@ create index subjects_roles on runtime.subjects using gin (roles);
 -- RLS pattern §2.1.
 ```
 
-`control.role_bindings`, `control.subject_locks` and `control.admin_changes` get the §2.1 policy for
-`aep_control` (all) and a `for select` policy for `aep_app`. `runtime.subjects` gets the full §2.1 policy:
-it is written from the request path. `control.service_clients` has no row policy and is on the isolation
+`control.role_bindings`, `control.subject_locks` and `control.admin_changes` get the two policies of §2.1
+from `rls()`, exactly as every other tenant table does: `tenant_isolation` is `for all` to `aep_app` and
+`aep_control`, and because `aep_app` holds only SELECT on `control` (§12) it can read these rows and not
+write them — no separate `for select` policy is created. `runtime.subjects` gets the same policies and is
+written from the request path. `control.service_clients` has no row policy and is on the isolation
 audit's list of exceptions (`RLS_EXEMPT`) with this reason.
+
+Every foreign key to `control.tenants` says `on delete restrict`, not `cascade` (here and in §4): a tenant
+row is never deleted — no role holds DELETE on it (§12) — and a delete by anyone who could bypass that fails
+while the tenant still has rows, instead of taking its bindings, locks and held changes with it.
 
 The two `check` constraints on who decided are the database's copy of a rule the application enforces first:
 the person who locked does not unlock, and the person who asked does not confirm.
@@ -446,7 +462,7 @@ insert into control.registry_revision (id) values (1);
 
 -- Which packs a tenant has turned on.
 create table control.tenant_packs (
-    tenant_id   text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id   text not null references control.tenants (tenant_id) on delete restrict,
     pack_id     text not null references control.domain_packs (pack_id),
     enabled     boolean not null default true,
     config      jsonb not null default '{}',               -- pack-defined tenant configuration
@@ -457,7 +473,7 @@ create table control.tenant_packs (
 
 -- Per-tenant switch for a single capability inside an enabled pack.
 create table control.tenant_capability_overrides (
-    tenant_id     text not null references control.tenants (tenant_id) on delete cascade,
+    tenant_id     text not null references control.tenants (tenant_id) on delete restrict,
     capability_id text not null,
     enabled       boolean not null,
     reason        text not null default '',
@@ -1008,7 +1024,63 @@ create index audit_events_type on audit.audit_events (tenant_id, event_type, occ
 create index audit_events_request on audit.audit_events (tenant_id, request_id);
 ```
 
-RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy (`auditor_read`, a listed exception of §2.1). `aep_purge` gets the purge policy of §2.1 as two — `tenant_purge_select` and `tenant_purge_delete`, one command each, the same expression: it reads a departing tenant's trail for the final export and deletes it afterwards, and can do neither for a tenant that may not be purged.
+RLS: §2.1 pattern for `aep_app` and `aep_control`, restricted to `for select` and `for insert` (two policies, no update or delete policy exists, so both are denied). `aep_auditor` gets a `for select using (true)` policy (`auditor_read`, a listed exception of §2.1). `aep_purge` gets the purge policy of §2.1 as two — `tenant_purge_select` and `tenant_purge_delete`, one command each, the same expression: it reads a departing tenant's trail for the final export and deletes it afterwards, and can do neither for a tenant that may not be purged. Written out in migration 0001 rather than by `rls()`:
+
+```sql
+alter table audit.audit_events enable row level security;
+alter table audit.audit_events force  row level security;
+
+create policy tenant_isolation_select on audit.audit_events
+    for select to aep_app, aep_control
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+create policy tenant_isolation_insert on audit.audit_events
+    for insert to aep_app, aep_control
+    with check (tenant_id = nullif(current_setting('app.tenant_id', true), ''));
+
+create policy auditor_read on audit.audit_events
+    for select to aep_auditor
+    using (true);
+
+create policy tenant_purge_select on audit.audit_events
+    for select to aep_purge
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), '') and control.purge_allowed(tenant_id));
+create policy tenant_purge_delete on audit.audit_events
+    for delete to aep_purge
+    using (tenant_id = nullif(current_setting('app.tenant_id', true), '') and control.purge_allowed(tenant_id));
+```
+
+Append-only at the tail, in the database: a row is accepted only as the next link of its tenant's chain. The
+function is an ordinary one, run with the inserting role's rights — it reads that role's own tenant rows,
+which row security lets it see — and its message carries no row data. Nobody but its owner can call it
+directly (§12); a trigger needs no EXECUTE grant to fire.
+
+```sql
+create function audit.check_chain_append() returns trigger language plpgsql as $$
+declare
+    last_seq  bigint;
+    last_hash text;
+begin
+    select seq, event_hash into last_seq, last_hash
+      from audit.audit_events
+     where tenant_id = new.tenant_id
+     order by seq desc
+     limit 1;
+    if not found then
+        last_seq  := 0;
+        last_hash := repeat('0', 64);
+    end if;
+    if new.seq is distinct from last_seq + 1 or new.prev_hash is distinct from last_hash then
+        raise exception 'audit event does not extend its chain'
+            using errcode = 'integrity_constraint_violation';
+    end if;
+    return new;
+end
+$$;
+
+create trigger audit_events_append_only
+    before insert on audit.audit_events
+    for each row execute function audit.check_chain_append();
+```
 
 ### 9.1 Hash chain
 
@@ -1020,9 +1092,34 @@ Insertion algorithm, inside one transaction:
 
 1. `select pg_advisory_xact_lock(hashtextextended('audit:' || :tenant_id, 0));`
 2. `select seq, event_hash from audit.audit_events where tenant_id = :t order by seq desc limit 1;`
-3. Compute `seq = previous + 1`, `prev_hash`, `event_hash`; insert.
+3. Compute `seq = previous + 1`, `prev_hash`, `event_hash`; insert. The trigger of §9 checks the same two
+   values again and refuses a row that does not extend the chain.
 
-The advisory lock serialises writers per tenant so `seq` is gapless and the chain is linear. `aep audit verify --tenant <id>` recomputes the chain and exits non-zero at the first mismatch. The scaling path beyond one lock per event is recorded in ADR-013.
+Before hashing, the emitter makes the event what the database will give back, so that what is hashed is what
+is stored: `details` goes through `aep.observability.audit.normalise_details` — in strings and in object keys
+a NUL character (which `text` and `jsonb` cannot store) becomes U+FFFD, visibly, and so does a lone
+surrogate; `-0.0` becomes `0.0` (`jsonb` has no negative zero); a float that is not finite, or whose
+magnitude is 1e16 or more (`jsonb` would give it back as an integer), is refused. The text columns get the
+same replacement. `occurred_at` is truncated to whole milliseconds, the precision the hash covers (02 §1), so
+the stored value is the hashed one; `verify_chain` reports a row whose stored `occurred_at` has a part below
+the millisecond.
+
+The advisory lock serialises writers per tenant so `seq` is gapless and the chain is linear. `aep audit verify --tenant <id> [--anchor-seq <n> --anchor-hash <hash>]` recomputes the chain and exits non-zero at the first mismatch; with an anchor — `(seq, event_hash)` of a row kept outside the database — it also fails when the chain holds no row with that `seq` and that hash. The scaling path beyond one lock per event is recorded in ADR-013.
+
+#### What the chain proves and what it does not
+
+- **It proves** the order of a tenant's events, and that no stored row was altered or removed from the
+  middle: either changes a hash that a later row repeats.
+- **The tail is append-only for every application role**: none can update an audit row, only the purge role
+  can delete one (for a tenant it may purge), and the trigger refuses a row that is not the next link.
+- **It does not prove origin.** The chain is unkeyed: it shows integrity, not who wrote a row. An event
+  written by a holder of the request-path credentials is indistinguishable from a real one.
+- **The newest rows removed, or the whole chain rewritten** consistently, by someone who can bypass the
+  grants — a superuser, the table's owner — is detected only against an anchor kept outside the database:
+  the hourly export writes, per tenant, the `(seq, event_hash)` of the last event it exported, and the daily
+  verification passes the latest one to `verify_chain`. The newest events are therefore unanchored for at
+  most one hour. In production the export and its anchors are written to object storage with object lock
+  (write once).
 
 ---
 
@@ -1458,6 +1555,7 @@ grant select, insert on audit.audit_events to aep_app;
 
 -- control plane
 grant select, insert, update, delete on all tables in schema control to aep_control;
+revoke delete on control.tenants from aep_control;        -- a tenant row is never deleted (§3)
 grant select on all tables in schema runtime to aep_control;
 grant select, insert on audit.audit_events to aep_control;
 grant select, insert on all tables in schema evals to aep_control;
@@ -1467,24 +1565,39 @@ grant select, insert, update, delete on all tables in schema runtime, knowledge 
 grant select on all tables in schema control, audit to aep_ops;
 grant select, insert on all tables in schema evals to aep_ops;
 
--- auditors
-grant select on audit.audit_events, runtime.policy_decisions,
-                runtime.approval_requests, runtime.approval_decisions, runtime.approval_views,
-                runtime.proposed_actions, runtime.guard_findings to aep_auditor;
+-- auditors: one statement per table, so that each is applied from the migration that creates its table
+grant select on audit.audit_events to aep_auditor;
+grant select on runtime.policy_decisions to aep_auditor;
+grant select on runtime.approval_requests to aep_auditor;
+grant select on runtime.approval_decisions to aep_auditor;
+grant select on runtime.approval_views to aep_auditor;
+grant select on runtime.proposed_actions to aep_auditor;
+grant select on runtime.guard_findings to aep_auditor;
 
 -- a tenant's purge (04 §5.2). Granted table by table from TENANT_DATA_MAP — every entry that is not marked
 -- 'keep' and is not in RLS_EXEMPT — and never "on all tables": the registry's global tables have no tenant,
 -- and a table without a row policy has nothing to hold this role to one tenant.
 grant usage on schema control, runtime, knowledge, audit to aep_purge;
 grant select, delete on <each such table> to aep_purge;
-grant select on control.tenants to aep_purge;            -- its own session's row only (policy tenant_purge_read)
+-- what purge_allowed reads, of its own session's row only (policy tenant_purge_read); never the settings
+grant select (tenant_id, status, purge_after, purge_authorised) on control.tenants to aep_purge;
+
+-- Functions: nobody by default. purge_allowed is called by the purge role's policies only; the chain
+-- trigger's function is called by its trigger, which needs no grant.
+revoke execute on function control.purge_allowed(text) from public;
 grant execute on function control.purge_allowed(text) to aep_purge;
+revoke execute on function audit.check_chain_append() from public;
 
 -- Nobody rewrites audit history. Only the purge role deletes it — for a tenant being
 -- removed, after its final export has been verified — and row security holds it to that tenant.
 revoke update, truncate on audit.audit_events from aep_app, aep_control, aep_ops, aep_auditor, aep_purge;
 revoke delete on audit.audit_events from aep_app, aep_control, aep_ops, aep_auditor;
 ```
+
+These statements are the whole of what the platform grants: `test_privileges_match_the_document` reads every
+privilege in the catalogue — tables, columns, schemas, functions, sequences, default privileges, grants to
+`PUBLIC` — and compares it, as an exact set, with what this block grants, read from the same list
+`apply_grants()` executes.
 
 `aep.storage.tenant_data.purge_grants() -> list[str]` produces the purge role's grant statements from the
 map; `apply_grants()` executes those whose table exists, so a new tenant-scoped table is purgeable from the

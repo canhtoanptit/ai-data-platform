@@ -1,0 +1,114 @@
+# The layering of docs/platform/05-runtime-design.md §1. A module may import only from layers below it;
+# modules on one line (joined with ":") are siblings and may import each other.
+#
+# Contracts naming a module that does not exist yet (`aep.orchestration.core`, `aep.orchestration.invoker`,
+# `aep.tools.gateway`) are added by the work package that creates the module.
+
+[importlinter]
+root_package = aep
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Layers (05 §1)
+type = layers
+containers = aep
+layers =
+    api : worker : cli : devtools
+    runtime : evaluation : quality
+    routing : planning : orchestration : response
+    agents : tools : knowledge : semantic : approvals : intent : memory : guardrails
+    registry : policies : models : auth
+    storage : observability
+    common : sdk
+
+[importlinter:contract:planning-orchestration]
+name = planning and orchestration stay apart (proposing and executing are different authorities)
+type = forbidden
+source_modules = aep.planning
+forbidden_modules = aep.orchestration
+
+[importlinter:contract:orchestration-planning]
+name = orchestration does not import planning
+type = forbidden
+source_modules = aep.orchestration
+forbidden_modules = aep.planning
+
+[importlinter:contract:agents-reach-capabilities-by-port]
+name = agents reach capabilities only through ports
+type = forbidden
+source_modules = aep.agents
+forbidden_modules =
+    aep.tools
+    aep.knowledge
+    aep.approvals
+
+[importlinter:contract:tools-approvals]
+name = tools do not import approvals
+type = forbidden
+source_modules = aep.tools
+forbidden_modules = aep.approvals
+
+[importlinter:contract:approvals-tools]
+name = approvals do not import tools
+type = forbidden
+source_modules = aep.approvals
+forbidden_modules = aep.tools
+
+[importlinter:contract:intent-touches-no-data]
+name = understanding a request never touches data or execution
+type = forbidden
+source_modules = aep.intent
+forbidden_modules =
+    aep.memory
+    aep.knowledge
+    aep.tools
+    aep.agents
+
+[importlinter:contract:semantic-is-a-library]
+name = the semantic logic never executes anything by itself
+type = forbidden
+source_modules = aep.semantic
+forbidden_modules =
+    aep.tools
+    aep.agents
+    aep.knowledge
+    aep.intent
+    aep.memory
+
+[importlinter:contract:sdk-is-self-contained]
+name = aep.sdk imports nothing from aep outside itself
+type = forbidden
+source_modules = aep.sdk
+forbidden_modules =
+    aep.common
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.orchestration
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli
+
+[importlinter:contract:no-domain-packs]
+name = aep never imports a domain pack
+type = forbidden
+source_modules = aep
+forbidden_modules = domain_packs

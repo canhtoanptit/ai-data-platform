@@ -2,7 +2,9 @@
 # `uv run --env-file .env` loads your Snowflake creds into the environment,
 # and we point dbt at the project + profiles dirs explicitly.
 
-DBT   := uv run --env-file .env dbt
+# --env-file only when .env exists (the API_ENV pattern below): `uv run --env-file` errors on a missing file,
+# and the local Postgres targets need nothing from it.
+DBT   := uv run $(if $(wildcard .env),--env-file .env,) dbt
 FLAGS := --project-dir anz_banking --profiles-dir .dbt
 
 # The API and eval targets want GROQ_API_KEY from .env when it is there, and
@@ -14,7 +16,8 @@ API_ENV := $(if $(wildcard .env),--env-file ../.env,)
 .PHONY: help deps debug seed run test build snapshot docs clean fresh \
         local-up local-build local-run local-test local-docs local-down \
         api-dev api-test eval web-dev web-test stack-up stack-down \
-        pipeline-up pipeline-down
+        pipeline-up pipeline-down aep-dev aep-lint aep-test aep-test-int \
+        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -140,3 +143,91 @@ pipeline-down:   ## Stop Airflow (keeps its run history and the uploads volume)
 	# (airflow_state, uploads) survive, so run history and staged files come
 	# back with `make pipeline-up`.
 	docker compose --profile pipeline rm -sf airflow
+
+# --- Agentic enterprise platform (aep/) ---------------------------------------
+# aep/ is its own uv project with its own lockfile, like api/, so `cd aep`.
+# The platform reads its settings from AEP_* variables; the defaults match the
+# local compose stack — all but AEP_ENV, which has none (02 §19): every target
+# that runs a platform process on the host names it, `dev` or `test`.
+
+aep-dev:         ## Run the platform API on the host with autoreload (http://localhost:8100/v1/health/live)
+	cd aep && AEP_ENV=dev uv run uvicorn aep.api.main:app --reload --port 8100
+
+aep-lint:        ## ruff, mypy --strict and the import contracts on aep/
+	cd aep && uv run ruff check . && uv run ruff format --check . && uv run mypy --strict src && uv run lint-imports
+
+aep-test:        ## Run the aep unit tests with coverage (no services needed)
+	cd aep && AEP_ENV=test uv run pytest -m unit --cov=aep --cov-fail-under=85
+
+# The database tests clean up through the Postgres superuser (02 §19). Without this variable they would all
+# skip and the run would look green, so the target supplies the Compose superuser's URL unless one is set.
+AEP_TEST_ADMIN_DB_URL ?= postgresql://$(call env_or,POSTGRES_USER,platform):$(call env_or,POSTGRES_PASSWORD,platform)@localhost:$(call env_or,POSTGRES_PORT,5432)/aep_test
+
+aep-test-int:    ## Run the aep integration and security tests (needs postgres, opa, valkey: make aep-up)
+	cd aep && AEP_ENV=test AEP_TEST_ADMIN_DB_URL='$(AEP_TEST_ADMIN_DB_URL)' uv run pytest -m "integration or security"
+
+# --- The platform's subsystems (docker compose profile `aep`) -----------------
+# deploy/compose/aep.yml is merged over the root file rather than included, so its services can depend on
+# `postgres` and every relative path resolves from the repository root (07 §2.2). All of it is behind the
+# `aep` profile, which is why `make stack-up` is unaffected. No credentials needed: the models are mocked
+# and every secret has a development default, which .env may override.
+
+COMPOSE_AEP := docker compose -f docker-compose.yml -f deploy/compose/aep.yml
+# The services the given profiles add to the root file's default ones (postgres, api, web): computed, so a
+# service added to deploy/compose/aep.yml later is included without editing this file.
+profile_services = $(shell $(COMPOSE_AEP) $(foreach p,$(1),--profile $(p)) config --services \
+                     | grep -vxF $$($(COMPOSE_AEP) config --services | sed 's/^/-e /'))
+
+# A variable from the environment, else from .env, else a default — the precedence compose itself uses.
+# Read with sed rather than sourced, so nothing in .env is ever executed.
+env_or = $(or $($(1)),$(shell sed -n 's/^$(1)=\([^[:space:]\#]*\).*/\1/p' .env 2>/dev/null | tail -n 1),$(2))
+
+KEYCLOAK_URL = http://localhost:$(call env_or,KEYCLOAK_PORT,8180)
+# A confidential client's secret: <CLIENT_ID>_CLIENT_SECRET (upper case, `-` as `_`) from the environment or
+# .env, else the development value the realm gives it (deploy/keycloak/bootstrap.py).
+CLIENT_SECRET_VAR = $(shell printf '%s' '$(CLIENT)' | tr 'a-z-' 'A-Z_')_CLIENT_SECRET
+DEV_SECRET_kb-sync-acme := kb-sync-acme-dev-secret
+BOOTSTRAP    = KEYCLOAK_URL=$(KEYCLOAK_URL) \
+               KB_SYNC_ACME_CLIENT_SECRET=$(call env_or,KB_SYNC_ACME_CLIENT_SECRET,$(DEV_SECRET_kb-sync-acme)) \
+               uv run --project aep python deploy/keycloak/bootstrap.py
+
+# USER is also your login name in the environment, so only a value given on the command line
+# (`make aep-token USER=bob`) is taken; otherwise alice.
+TOKEN_USER = $(if $(filter command line,$(origin USER)),$(USER),alice)
+
+aep-dev-keys:    ## Generate the local transaction-token signing key (.dev/txn_signing_key.pem) if absent
+	@AEP_ENV=dev AEP_TXN_SIGNING_KEY_FILE=$(CURDIR)/.dev/txn_signing_key.pem uv run --project aep python -m aep.devtools.dev_keys
+
+aep-policies:    ## Assemble the policy bundle in aep/policies/build (for now: a copy of aep/policies/platform)
+	# Replaces build/'s contents, never build/ itself: OPA has that directory bind-mounted and watches it.
+	@mkdir -p aep/policies/build && rm -rf aep/policies/build/platform \
+	  && cp -R aep/policies/platform aep/policies/build/platform
+
+aep-up: aep-dev-keys aep-policies ## Start the platform's subsystems with mock models, wait until healthy, apply the realm bootstrap
+	# Builds the profile's own images first — three services run the ./aep image, and a stale one hides the
+	# change you are testing — but never the base stack's: `up --build` would rebuild api and web as well.
+	$(COMPOSE_AEP) --profile aep build $(call profile_services,aep)
+	$(COMPOSE_AEP) --profile aep up -d --wait
+	$(BOOTSTRAP)
+
+aep-down:        ## Stop and remove the platform's services (profiles aep, durable); keeps volumes and postgres/api/web
+	# Names the services, like pipeline-down: a bare `down` would take the base stack with it.
+	$(COMPOSE_AEP) --profile aep --profile durable rm --stop --force $(call profile_services,aep durable)
+
+aep-reset-identity: ## Drop and recreate the keycloak database, restart Keycloak on the realm file, re-apply the bootstrap
+	# Keycloak imports aep-realm.json only into an empty database; this is how an edit to it takes effect.
+	$(COMPOSE_AEP) --profile aep rm --stop --force keycloak
+	$(COMPOSE_AEP) up -d --wait postgres
+	$(COMPOSE_AEP) exec -T postgres sh -c 'psql -v ON_ERROR_STOP=1 -U "$$POSTGRES_USER" -d "$$POSTGRES_DB" -c "drop database if exists keycloak with (force)"'
+	# db-init runs again as Keycloak's dependency and recreates the empty database.
+	$(COMPOSE_AEP) --profile aep up -d --wait keycloak
+	$(BOOTSTRAP)
+
+# A person signs in through the browser flow, scripted (aep.devtools.dev_token): no client of the realm accepts
+# the password grant, whose tokens carry no auth_time. ORG may name several aliases. No comment inside the
+# recipe: make would echo it onto the token's stdout.
+aep-token:       ## Print an access token: USER=alice [ORG=<alias>] or CLIENT=<client id>; CLAIMS=1 prints the payload
+	@$(if $(CLIENT),$(CLIENT_SECRET_VAR)='$(call env_or,$(CLIENT_SECRET_VAR),$(DEV_SECRET_$(CLIENT)))') \
+	  AEP_ENV=dev uv run --project aep python -m aep.devtools.dev_token --issuer $(KEYCLOAK_URL)/realms/aep \
+	  $(if $(CLIENT),--client '$(CLIENT)',--user '$(TOKEN_USER)' $(foreach org,$(ORG),--org '$(org)')) \
+	  $(if $(CLAIMS),--claims)

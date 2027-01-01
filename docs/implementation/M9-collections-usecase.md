@@ -376,14 +376,14 @@ that is in no cited row is flagged by the grounding check); `test_metrics_item_n
 ### Acceptance
 
 ```bash
-cd aep && uv run aep registry validate ../domain_packs/collections_pack
+cd aep && AEP_ENV=dev uv run aep registry validate ../domain_packs/collections_pack
 uv run pytest ../domain_packs/collections_pack/tests
 uv run pytest -m integration tests/integration/test_collections_pack.py
 make stack-up && make local-build && make aep-up
 uv run pytest -m e2e tests/e2e/test_collections_e2e.py
-uv run aep semantic check --model collections.metrics --as erin    # clean: every member described, every verified query runs
-uv run aep semantic check --model collections.metrics --as bob     # clean; `team` lists one value; the two name columns visible
-uv run aep semantic check --model collections.metrics --as alice   # clean; the two name columns reported "hidden for this user"
+AEP_ENV=dev uv run aep semantic check --model collections.metrics --as erin    # clean: every member described, every verified query runs
+AEP_ENV=dev uv run aep semantic check --model collections.metrics --as bob     # clean; `team` lists one value; the two name columns visible
+AEP_ENV=dev uv run aep semantic check --model collections.metrics --as alice   # clean; the two name columns reported "hidden for this user"
 make aep-ask Q="Which team has the highest cure rate?" USER=bob     # one row: late_stage; "Cure rate by Team · …"; verified
 ```
 
@@ -510,7 +510,7 @@ End to end (add to `test_collections_e2e.py`): `test_policy_question_has_citatio
 make local-build && make local-docs && make aep-catalog && git diff --exit-code domain_packs/collections_pack/knowledge/data_catalog
 cd aep && uv run pytest ../domain_packs/collections_pack/tests/test_export_catalog.py
 uv run pytest -m integration tests/integration/test_collections_knowledge.py
-uv run aep eval judge --evaluator collections.judge.policy_statement --mode mock    # validated; rates with intervals
+AEP_ENV=dev uv run aep eval judge --evaluator collections.judge.policy_statement --mode mock    # validated; rates with intervals
 make aep-up && make aep-ask Q="What counts as a kept promise to pay?" USER=alice      # an answer whose citation shows the quoted sentence
 make aep-ask Q="What is the eligibility for hardship support?" USER=alice              # another word form → the hardship policy
 docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
@@ -626,7 +626,7 @@ audited result — journey 6.
 
 ```bash
 make api-test
-cd aep && uv run aep registry validate ../domain_packs/collections_pack
+cd aep && AEP_ENV=dev uv run aep registry validate ../domain_packs/collections_pack
 uv run pytest -m integration tests/integration/test_collections_ingest.py
 make stack-up && make local-build && make pipeline-up && make aep-durable-up
 uv run pytest -m "e2e and pipeline" tests/e2e/test_collections_ingest_e2e.py

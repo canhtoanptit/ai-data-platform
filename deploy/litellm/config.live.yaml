@@ -1,0 +1,49 @@
+# Selected with LITELLM_CONFIG=config.live.yaml (07 §3.3). The mapping is an **example** — which provider serves
+# a profile is a deployment decision recorded in the model-profile version, and every change runs the
+# evaluation gate (06 §6.4). Confirm model identifiers against the provider's current model list.
+#
+# To keep working with the repository's existing free Groq key instead, map the three chat profiles to
+# `groq/llama-3.3-70b-versatile` with `api_key: os.environ/GROQ_API_KEY`. A second deployment under the same
+# `model_name` gives load balancing and failover within a profile; only add one whose provider satisfies the
+# same data policy as the first.
+model_list:
+  # Small and fast: intent classification.
+  - model_name: fast-classifier
+    litellm_params: { model: anthropic/claude-haiku-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  # General reasoning: agents, grounded answers, summaries.
+  - model_name: general-reasoning
+    litellm_params: { model: anthropic/claude-sonnet-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  # Strongest: planning only.
+  - model_name: high-accuracy-planner
+    litellm_params: { model: anthropic/claude-opus-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  # Judging models (06 §6.8). A profile of its own: changing the model that answers must not change the
+  # model that judges. Record what it is pinned to with `aep models pin` (02 §15).
+  - model_name: judge-default
+    litellm_params: { model: anthropic/claude-sonnet-5-5, api_key: os.environ/ANTHROPIC_API_KEY }
+  # Embeddings: any 1024-dimension model (the platform asserts the dimension).
+  - model_name: embedding-default
+    litellm_params: { model: openai/bge-m3, api_base: os.environ/EMBEDDING_API_BASE, api_key: os.environ/EMBEDDING_API_KEY }
+    model_info: { mode: embedding }
+  # Reranker: optional. Without it, retrieval capabilities that set `rerank: true` fall back to the similarity
+  # gate (05 §10.4). A cross-encoder of this size wants a GPU; on CPU, expect seconds for 50 candidates.
+  - model_name: reranker-default
+    litellm_params: { model: infinity/bge-reranker-v2-m3, api_base: os.environ/RERANK_API_BASE, api_key: os.environ/RERANK_API_KEY }
+    model_info: { mode: rerank }
+
+litellm_settings:
+  # With drop_params on, LiteLLM 1.112.2 answers an upstream HTTP 422 on /v1/chat/completions with HTTP 200 and
+  # the body `null` (every other error status passes through). The platform's gateway client must treat a
+  # body that is not a completion as an upstream error (07 §3.2).
+  drop_params: true
+  num_retries: 0
+  request_timeout: 60
+  callbacks: ["otel"]
+
+router_settings:
+  routing_strategy: simple-shuffle
+  allowed_fails: 3
+  cooldown_time: 30
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL

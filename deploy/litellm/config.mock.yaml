@@ -1,0 +1,29 @@
+# The gateway's default configuration (07 §3.2): every profile routes to `mock-llm`. No provider key needed.
+# Select the live one with LITELLM_CONFIG=config.live.yaml.
+model_list:
+  - model_name: fast-classifier
+    litellm_params: { model: openai/mock-fast, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+  - model_name: general-reasoning
+    litellm_params: { model: openai/mock-general, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+  - model_name: high-accuracy-planner
+    litellm_params: { model: openai/mock-planner, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+  - model_name: embedding-default
+    litellm_params: { model: openai/mock-embed, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+    model_info: { mode: embedding }
+  - model_name: reranker-default
+    litellm_params: { model: infinity/mock-rerank, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+    model_info: { mode: rerank }
+  - model_name: judge-default
+    litellm_params: { model: openai/mock-judge, api_base: os.environ/MOCK_LLM_BASE, api_key: mock }
+
+litellm_settings:
+  # No `drop_params` here, unlike config.live.yaml: the mock accepts every parameter, and with it LiteLLM
+  # 1.112.2 answers an upstream 422 — the mock's "no fixture matched", meant to be loud (05 §12.4) — with
+  # HTTP 200 and the body `null` (07 §3.2).
+  num_retries: 0            # retries are the platform's decision (02 §10.5)
+  request_timeout: 30
+  callbacks: ["otel"]
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY
+  database_url: os.environ/DATABASE_URL
