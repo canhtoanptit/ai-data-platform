@@ -1,0 +1,39 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: rt_api.account_read
+  version: 1.0.0
+  owner: platform-samples
+  title: Read an account
+  description: Read an account.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: http://api:8000/api/account
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/account-in.json
+  outputSchema: schemas/account-out.json
+  permission: rt.accounts.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.rt_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api

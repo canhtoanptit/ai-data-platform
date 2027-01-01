@@ -1,0 +1,103 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "string",
+          "value": "no_teams"
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "input"
+                },
+                {
+                  "type": "string",
+                  "value": "context"
+                },
+                {
+                  "type": "string",
+                  "value": "channel"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "value": "teams"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "default": true,
+      "head": {
+        "name": "require_approval",
+        "ref": [
+          {
+            "type": "var",
+            "value": "require_approval"
+          }
+        ],
+        "value": {
+          "type": "boolean",
+          "value": false
+        },
+        "assign": true
+      },
+      "body": [
+        {
+          "index": 0,
+          "generated": true,
+          "terms": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      ]
+    }
+  ]
+}

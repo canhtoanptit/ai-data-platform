@@ -647,7 +647,8 @@ invoker, does not repeat itself, and ends with a structured answer — security 
   05 §8, with the status that table gives. Always write the `agent_runs` row, including `stop_reason`; mark
   where `aep_agent_runs_total` and `aep_agent_steps` belong with `# metric:` comments (recorded by WP-7.1).
 - **Prompt.** System message = the header comment of the agent's own prompt, then the platform preamble, then
-  the agent prompt body. Conversation history is added only when `memory.sessionMemory` is true, and then as a
+  the agent prompt body; its text is the agent item's stored `files[<spec.prompt as written>]` (`AgentView.files`,
+  08 §2.1), never read from the pack directory. Conversation history is added only when `memory.sessionMemory` is true, and then as a
   marked block in which each earlier assistant turn that has an `interpretation` is followed by the line
   `Executed as: <interpretation>`.
 - **Numeric grounding.** When the capability sets `response.numericGrounding`, extract numbers from the answer

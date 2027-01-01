@@ -33,6 +33,17 @@ def migration_0001() -> ModuleType:
 
 
 @cache
+def migration_0003() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "migration_0003", AEP_DIR / "migrations/versions/0003_runtime_core.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+@cache
 def migration_0002() -> ModuleType:
     spec = importlib.util.spec_from_file_location(
         "migration_0002", AEP_DIR / "migrations/versions/0002_registry.py"
@@ -177,3 +188,44 @@ def test_every_table_of_the_registry_block_has_a_core_definition() -> None:
     (block,) = sql_blocks("## 4. Registry (`0002`)")
     created = set(re.findall(r"create table (control\.\w+)", block))
     assert created <= set(tables.metadata.tables)
+
+
+def test_runtime_core_is_section_5_verbatim() -> None:
+    (block,) = sql_blocks("## 5. Conversations and requests (`0003`)")
+    assert migration_0003().RUNTIME_CORE == block
+    assert migration_0003().down_revision == migration_0002().revision
+
+
+def test_runtime_core_tenant_tables_are_all_four_of_the_section() -> None:
+    """03 §5: "All four tables: §2.1 RLS pattern". Each has a `tenant_id` column, a row policy from `rls()`
+    (no `auditor_read`: none is granted to the export role, §12) and an entry in `TENANT_DATA_MAP`."""
+    (block,) = sql_blocks("## 5. Conversations and requests (`0003`)")
+    carriers = set()
+    for table, body in re.findall(r"create table (runtime\.\w+) \((.*?)\n\);", block, re.DOTALL):
+        if re.search(r"^\s*tenant_id\s", body, re.MULTILINE):
+            carriers.add(table)
+    assert carriers == set(migration_0003().RLS_TABLES) and len(carriers) == 4
+    assert carriers <= {store.table for store in TENANT_DATA_MAP}
+    assert not carriers & {table for table in _helpers.AUDITOR_TABLES}
+    assert carriers <= set(tables_names())
+
+
+def test_the_columns_work_packages_depend_on_are_in_the_block() -> None:
+    """WP-2.1 names columns a later package reads: they are in 03 §5, which the migration copies."""
+    (block,) = sql_blocks("## 5. Conversations and requests (`0003`)")
+    requests = re.search(r"create table runtime\.requests \((.*?)\n\);", block, re.DOTALL)
+    calls = re.search(r"create table runtime\.model_calls \((.*?)\n\);", block, re.DOTALL)
+    assert requests is not None and calls is not None
+    for column in ("timezone", "run_deadline_at", "origin", "confirm_requested", "initial_taint"):
+        assert re.search(rf"^\s*{column}\s", requests.group(1), re.MULTILINE), column
+    for column in ("content_ref", "content_expires_at"):
+        assert re.search(rf"^\s*{column}\s", calls.group(1), re.MULTILINE), column
+    purposes = re.search(r"purpose\s+text not null check \(purpose in \((.*?)\)\)", calls.group(1))
+    assert purposes is not None
+    assert sorted(re.findall(r"'(\w+)'", purposes.group(1))) == sorted(
+        ["intent", "plan", "agent", "respond", "summarize", "embed", "rerank", "guard", "eval", "query"]
+    )
+
+
+def tables_names() -> list[str]:
+    return [f"{t.schema}.{t.name}" for t in tables.metadata.tables.values()]

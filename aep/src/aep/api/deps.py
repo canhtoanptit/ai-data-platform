@@ -15,6 +15,13 @@ roles,
    answer is `503 policy.unavailable`, never an empty list taken for an answer;
 7. record the subject (`SubjectRegistry.seen`) after the response is decided, never failing the request.
 
+What the caller may do is the policy engine's to say (WP-3.1, 02 §12): `require_permission(action, resource)`
+asks `PolicyService.require` for one action of 02 §12.3 on one resource, and `machine_refusal(action)` is how
+a machine is refused an administrative route before anything about the request is looked up — by the engine,
+whose `service.not_permitted` depends on nothing but the subject's type and the action. The tenant checks of
+the administrative routes (`acted_on_tenant`, `require_own_tenant`) stay here and run first, so another
+tenant's path is a `404` and never a `403` that would say it exists.
+
 Every refusal is counted (`aep_auth_denied_total`, 02 §17.3), logged with its request id and audited
 (`auth.denied`, 02 §16.2) with a reason code — never the token, never a claim's value. The audit event is
 written after the response, and repeats are folded (`aep.auth.denials`), so a refusal costs no database write
@@ -43,7 +50,9 @@ from aep.common.errors import PlatformError
 from aep.common.ids import IdPrefix, new_id
 from aep.common.types import Actor, ContractModel, Principal, RequestContext
 from aep.observability import counters
-from aep.policies.scopes import has_permission, is_operator
+from aep.policies.models import PolicyDecision, PolicyResource
+from aep.policies.resources import tenant_resource
+from aep.policies.scopes import has_permission
 from aep.runtime.container import Container
 from aep.storage.session import PLATFORM_TENANT, is_tenant_id
 
@@ -222,13 +231,22 @@ PrincipalDep = Annotated[Principal, Depends(get_principal)]
 
 
 async def get_ctx(request: Request, principal: PrincipalDep, container: ContainerDep) -> RequestContext:
+    """The request's context, stamped with the registry revision and the policy revision it is served under
+    (04 §4.5). A process that has never read a policy revision serves nothing authenticated:
+    `503 policy.unavailable` (the watcher's `revision()`)."""
     request_id, trace_id = _ids(request)
-    return build_request_context(
+    ctx = build_request_context(
         principal,
         await container.tenants.get(principal.tenant_id),
         request_id=request_id,
         trace_id=trace_id,
         received_at=container.clock.now(),
+    )
+    return ctx.model_copy(
+        update={
+            "registry_revision": container.registry.cache.revision,
+            "policy_revision": await container.policy_revision.revision(),
+        }
     )
 
 
@@ -261,43 +279,31 @@ async def require_own_tenant(tenant_id: Annotated[str, Path()], ctx: CtxDep) -> 
     return tenant_id
 
 
-def require_permission(permission: str) -> Callable[..., Awaitable[Principal]]:
-    """A dependency: the caller holds `permission` (a role-binding check; WP-3.1 re-implements it on the
-    policy decision point and no call site changes). Anything else is `403 policy.denied`."""
-
-    async def dependency(principal: PrincipalDep) -> Principal:
-        if not has_permission(principal.permissions, permission):
-            raise PlatformError("policy.denied", details={"reason": "permission", "permission": permission})
-        return principal
-
-    return dependency
+ResourceFor = Callable[[RequestContext, Request], PolicyResource]
 
 
-def require_operator_any(*permissions: str) -> Callable[..., Awaitable[Principal]]:
-    """The operator plane and at least one of `permissions`: for a route whose exact permission depends on the
-    request (a lifecycle move), where the rest is checked by the action itself."""
+def require_permission(action: str, resource: ResourceFor) -> Callable[..., Awaitable[PolicyDecision]]:
+    """A dependency: the policy engine allows `action` (02 §12.3) on `resource(ctx, request)`. Anything else
+    is `403 policy.denied`, whose only public part is the reason WP-1.5 gave the same refusal (02 §4.1); the
+    engine's own reasons are stored with the decision. The engine unreachable is `503 policy.unavailable`."""
 
-    async def dependency(principal: PrincipalDep, container: ContainerDep) -> Principal:
-        if not is_operator(principal.tenant_id, container.settings):
-            raise PlatformError("policy.denied", details={"reason": "scope.operator_only"})
-        if not any(has_permission(principal.permissions, permission) for permission in permissions):
-            raise PlatformError("policy.denied", details={"reason": "permission"})
-        return principal
+    async def dependency(request: Request, ctx: CtxDep, container: ContainerDep) -> PolicyDecision:
+        return await container.policy.require(action, resource(ctx, request), ctx)
 
     return dependency
 
 
-def require_operator(permission: str) -> Callable[..., Awaitable[Principal]]:
-    """That permission **and** a subject of the operator tenant. The resolver has already dropped an operator
-    permission bound elsewhere, so a caller outside the plane is refused by two checks that agree, on
-    purpose."""
+def machine_refusal(action: str) -> Callable[..., Awaitable[None]]:
+    """A machine administers nothing (04 §3.8): on every administrative route but the lock, a service subject
+    is refused before anything about the request is read — exactly where WP-1.5 refused it. The engine says
+    so: it is asked for the route's `action` on the tenant the machine acts in (a machine is never an
+    operator, so that is its own), and answers `service.not_permitted` for every administrative action outside
+    the five a machine may take. A person passes; the route asks the engine about them with what it then
+    knows."""
 
-    async def dependency(principal: PrincipalDep, container: ContainerDep) -> Principal:
-        if not is_operator(principal.tenant_id, container.settings):
-            raise PlatformError("policy.denied", details={"reason": "scope.operator_only"})
-        if not has_permission(principal.permissions, permission):
-            raise PlatformError("policy.denied", details={"reason": "permission", "permission": permission})
-        return principal
+    async def dependency(principal: PrincipalDep, ctx: CtxDep, container: ContainerDep) -> None:
+        if principal.subject_type == "service":
+            await container.policy.require(action, tenant_resource(ctx.tenant_id), ctx)
 
     return dependency
 
@@ -376,22 +382,16 @@ ActedOnPath = Annotated[ActedOn, Depends(operator_path_tenant)]
 ActedOnQuery = Annotated[ActedOn, Depends(query_tenant)]
 
 
-def require_in_tenant(acted: ActedOn, principal: Principal, *permissions: str) -> None:
-    """The caller may act on `acted`: an operator always (these are operator routes), anyone else in their
-    own tenant by one of `permissions`. Checked after the tenant, so another tenant's path is a `404` and
-    never a `403` that would say it exists."""
-    if acted.operator:
-        return
-    if not acted.own:
-        raise PlatformError("resource.not_found")
-    if not any(has_permission(principal.permissions, p) for p in permissions):
-        raise PlatformError("policy.denied", details={"reason": "permission", "permission": permissions[0]})
+def tenant_action(acted: ActedOn, action: str) -> str:
+    """The action a call on a route marked "permission in the tenant, or *operator*" (02 §6) asks for: an
+    operator's is `tenants.manage` — "an operator's read of another tenant's settings, enabled packs, service
+    clients and held changes" (02 §12.3) — and anyone else's the tenant's own `action`."""
+    return "tenants.manage" if acted.operator else action
 
 
-async def refuse_service(principal: PrincipalDep) -> None:
-    """A machine administers nothing (04 §3.8): every administrative route but the lock refuses a service
-    subject, whatever it was bound. WP-3.1's engine names the same refusal `service.not_permitted`."""
-    if principal.subject_type == "service":
-        raise PlatformError(
-            "policy.denied", "A machine does not administer.", details={"reason": "service.not_permitted"}
-        )
+async def require_in_tenant(
+    container: Container, ctx: RequestContext, acted: ActedOn, action: str
+) -> PolicyDecision:
+    """The caller may take `action` on the tenant acted on (`tenant_action`). Called after the tenant was
+    resolved, so another tenant's path is a `404` and never a `403` that would say it exists."""
+    return await container.policy.require(tenant_action(acted, action), tenant_resource(acted.tenant_id), ctx)

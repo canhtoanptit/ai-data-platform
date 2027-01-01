@@ -857,7 +857,10 @@ Service-level objectives for the first production release (starting points — t
 | Durable workflow start-to-first-task | p95 < 5 s |
 | Answers the use case's expert would pass, per capability | The pack's `quality.objectives` (08 §3) — the share of randomly sampled answers passed, over four weeks (§8.4). Not a platform default: each use case sets its own, after its first four weeks |
 
-Alerts: policy decision point unreachable for 1 minute (page); audit chain verification failure (page);
+Alerts: policy decision point unreachable for 1 minute (page); any increase of
+`aep_policy_decisions_total{reason=~"input.invalid|action.unknown"}` (page — the platform asked the engine a
+question the baseline cannot answer, so some call is being refused that a correct build would decide; 04
+§4.3); audit chain verification failure (page);
 error-budget burn rate above 14× over 1 hour (page); any `acl_leakage` above zero in a nightly run (page);
 tenant at 80 % of budget (ticket); MCP descriptor mismatch (ticket); model reconciliation drift (ticket);
 a pushed knowledge source at 80 % of its permission age (ticket) and past it (page — the source has gone
@@ -894,7 +897,8 @@ measurement; for the knowledge judge, statements are being removed by one);
 `aep_evaluator_agreement_ok` at zero (ticket for the use case's owner — the judge and that tenant's
 reviewers have drifted apart: look at the labels and the prompt); `aep_model_profile_retires_in_days` below 60 (ticket for the
 platform team) and below 14 (the same ticket, raised to urgent); any increase of
-`aep_model_served_mismatch_total` (ticket — the model answering is not the one that was evaluated); the
+`aep_model_served_mismatch_total` (ticket — the model answering is not the one that was evaluated); `aep_model_gateway_config_mismatch`
+at 1 (the same ticket — a pinned profile's group is configured with another model, or has no group); the
 weekly count of `reasked` for a capability at twice its four-week average (ticket for the use case's
 owner); any increase of `aep_content_capture_errors_total` over an hour (ticket); a pack release in
 `security_review` for more than 48 hours, that is `aep_registry_release_oldest_waiting_seconds{status="security_review"}`

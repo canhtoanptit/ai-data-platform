@@ -12,6 +12,12 @@ new status, the items' status, the
 `control.registry_transitions` row, the `registry.transition` audit event and the revision bump in ONE
 transaction on `control_session("_platform")`.
 
+A release that ships a policy file is activated — by anyone, the autoload included — only while the running
+policy bundle's `pack_policies` entry for its pack equals the release's `policy_hash` (04 §4.2): otherwise the
+pack would be live with its own rules silently missing, so the bundle is always deployed first. The bundle is
+read through the `BundleMeta` port at the moment of activation; a lifecycle without one, or a decision point
+that cannot answer, activates no such release.
+
 Three checks belong to work packages that do not exist yet — a verified signature (WP-8.1), a passing
 evaluation run for every suite (WP-7.2) and a stored containment report (WP-6.11). Their port is
 `ActivationChecks`; until they land its placeholder names each as unmet, so **no one but the development
@@ -35,6 +41,7 @@ from aep.common.ids import IdPrefix, new_id
 from aep.common.settings import Settings
 from aep.common.types import Actor, JsonValue, Principal
 from aep.observability.audit import AuditEmitter, AuditEvent
+from aep.policies.ports import BundleMeta
 from aep.policies.scopes import MACHINE_PERMISSIONS, has_permission, is_operator
 from aep.registry.manifests import DomainPackManifest
 from aep.registry.repository import ItemRecord, RegistryRepository, ReleaseRecord, ReleaseStatus, TrustTier
@@ -293,6 +300,7 @@ class Lifecycle:
         *,
         checks: ActivationChecks | None = None,
         pins: PinnedVersions | None = None,
+        bundle: BundleMeta | None = None,
         follow_up: ActivationFollowUp | None = None,
         on_change: ChangeListener | None = None,
         id_factory: Callable[[str], str] = new_id,
@@ -304,6 +312,7 @@ class Lifecycle:
         self._repo = repository
         self._checks: ActivationChecks = checks or PendingActivationChecks(settings)
         self._pins: PinnedVersions = pins or NoDurableWork()
+        self._bundle = bundle
         self._follow_up = follow_up
         self._on_change: ChangeListener = on_change or (lambda: None)
         self._new_id = id_factory
@@ -406,6 +415,7 @@ class Lifecycle:
         items = await repo.items_of_release(conn, release_id)
         superseded: ReleaseRecord | None = None
         if to == "active":
+            await self._check_pack_policy(release)
             if from_status == "approved":
                 await self._check_activation(conn, release, items, actor)
                 superseded = await self._supersede(conn, release, actor, now)
@@ -444,6 +454,21 @@ class Lifecycle:
         updated = await repo.get_release(conn, release_id)
         assert updated is not None
         return TransitionResult(updated, from_status, superseded)
+
+    async def _check_pack_policy(self, release: ReleaseRecord) -> None:
+        """04 §4.2: the release's policy file is the one the running bundle serves for its pack."""
+        if release.policy_hash is None:
+            return
+        served = (
+            None if self._bundle is None else (await self._bundle.meta()).pack_policies.get(release.pack_id)
+        )
+        if served != release.policy_hash:
+            raise PlatformError(
+                "conflict.state",
+                "The release ships a policy file the running policy bundle does not hold; deploy the bundle "
+                "first (aep policies build), then activate.",
+                details={"reason": "activation_preconditions", "unmet": ["pack_policy_not_in_bundle"]},
+            )
 
     async def _check_activation(
         self,

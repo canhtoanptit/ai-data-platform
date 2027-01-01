@@ -40,6 +40,8 @@ app.add_typer(access_app, name="access")
 app.add_typer(subjects_app, name="subjects")
 app.add_typer(tenants_app, name="tenants")
 tenants_app.add_typer(service_client_app, name="service-client")
+policies_app = typer.Typer(help="The policy bundle OPA serves (04 §4.2).", no_args_is_help=True)
+app.add_typer(policies_app, name="policies")
 
 
 @app.callback()
@@ -398,3 +400,68 @@ def service_client_disable(
 ) -> None:
     """Disable a machine caller: its tokens are refused as a locked subject within the cache time."""
     _put_client(tenant, client, purpose, "disabled", actor, reason)
+
+
+# --- the policy bundle (WP-3.1) ----------------------------------------------------------------------------
+# Build time only: the platform's rules and each pack's policy file, checked, then put where OPA reads them.
+# Neither command needs the platform's settings: they read files and run the OPA command line.
+
+_PLATFORM_POLICIES = Path("policies/platform")
+_BUILT_POLICIES = Path("policies/build")
+_PACKS = Path("../domain_packs")
+
+
+def _policy_packs(packs_dir: Path) -> list[Path]:
+    from aep.policies.bundle import packs_with_policies
+
+    if not packs_dir.is_dir():
+        typer.echo(f"refused: no packs directory at {packs_dir}", err=True)
+        raise typer.Exit(2)
+    return packs_with_policies(packs_dir)
+
+
+@policies_app.command("build")
+def policies_build(
+    packs_dir: Annotated[Path, typer.Option(help="Where packs live.")] = _PACKS,
+    out: Annotated[Path, typer.Option(help="The directory OPA serves.")] = _BUILT_POLICIES,
+    platform_dir: Annotated[Path, typer.Option(help="The platform's rules.")] = _PLATFORM_POLICIES,
+) -> None:
+    """Build the bundle: the platform's rules, each pack's validated policy file and meta.rego; then
+    `opa check --strict` and `opa test`. On any failure the previous bundle stays as it was."""
+    from aep.policies.bundle import BundleError, OpaUnavailableError, build_bundle
+
+    try:
+        info = build_bundle(platform_dir, _policy_packs(packs_dir), out)
+    except OpaUnavailableError as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(2) from None
+    except BundleError as exc:
+        typer.echo(f"not built, the previous bundle is unchanged: {exc}", err=True)
+        raise typer.Exit(1) from None
+    packs = ", ".join(f"{pack} {digest}" for pack, digest in sorted(info.pack_policies.items())) or "none"
+    typer.echo(f"built {info.revision} in {out}: pack policies: {packs}")
+
+
+@policies_app.command("test")
+def policies_test(
+    packs_dir: Annotated[Path, typer.Option(help="Where packs live.")] = _PACKS,
+    platform_dir: Annotated[Path, typer.Option(help="The platform's rules.")] = _PLATFORM_POLICIES,
+) -> None:
+    """Build the bundle in a temporary directory — which holds each pack's policy and tests to rule SF9
+    (its `opa check` and `opa test` with the allow-list's capabilities) and runs `opa check --strict` and
+    `opa test` over the whole — and say what it found; nothing OPA serves is touched. Exit 1 on a failure."""
+    import tempfile
+
+    from aep.policies.bundle import BundleError, OpaUnavailableError, stage_bundle
+
+    packs = _policy_packs(packs_dir)
+    try:
+        with tempfile.TemporaryDirectory(prefix="aep-policies-") as tmp:
+            info = stage_bundle(platform_dir, packs, Path(tmp) / "bundle")
+    except OpaUnavailableError as exc:
+        typer.echo(f"refused: {exc}", err=True)
+        raise typer.Exit(2) from None
+    except BundleError as exc:
+        typer.echo(f"failed: {exc}", err=True)
+        raise typer.Exit(1) from None
+    typer.echo(f"passed: the bundle ({info.revision}) and the policy tests of {len(packs)} packs")

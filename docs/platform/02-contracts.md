@@ -399,7 +399,7 @@ RFC 9457 Problem Details, media type `application/problem+json`.
 `errors` is present only for validation failures. `reason` is present only on `conflict.state`, `policy.denied`
 and `request.invalid`, and only when the refusal has a cause a caller can act on — `stale`, `last_admin`,
 `needs_second_person`, `separation_of_duties`, `activation_preconditions` — as a short code, never a value or
-a name; every other code keeps its reasons on the server, and an authentication failure's reason is exactly what
+a name (for `policy.denied`, the short list of §12.4: the policy engine's own reason codes are not sent); every other code keeps its reasons on the server, and an authentication failure's reason is exactly what
 must not be said (04 §3.1). Where §6 and §21 write `details.reason` for one of those three codes, this is the
 field. On the same three codes the body may carry, besides `reason`, exactly three more members — each about
 the caller's own request, and nothing else of the server's `details`: `cause` (a code, on `superseded`, §21.3),
@@ -527,8 +527,8 @@ Submit a request. Either natural language (`input.text`) or a direct structured 
 | Field | Type | Rules |
 |---|---|---|
 | `conversation_id` | string \| null | Must belong to the caller. Null creates a new conversation — except for a machine's request (`origin = service`), which has none and creates none (05 §2.4). |
-| `input.text` | string | 1–4000 characters after trimming. Required unless `invoke` is set. |
-| `invoke` | object \| null | `{ "capability_id": "...", "arguments": { ... } }`, or `{ "proposal_id": "pa_…" }` to start an action an agent proposed (§13.7) — then `capability_id` and `arguments` must be absent: the stored ones are used. Skips intent classification; **does not** skip routing, policy, confirmation, approval or validation. |
+| `input.text` | string | 1–4000 characters after trimming, and measured again after the cleaning of 05 §2.2 step 3. Required unless `invoke` is set; exactly one of the two. A machine (`origin = service`) sends none: `input.text` from a service principal is `422 request.invalid`, reason `machine_text` (05 §2.4). |
+| `invoke` | object \| null | `{ "capability_id": "...", "arguments": { ... } }` (`arguments` may be omitted and is then `{}`), or `{ "proposal_id": "pa_…" }` to start an action an agent proposed (§13.7) — then `capability_id` and `arguments` must be absent: the stored ones are used. Skips intent classification; **does not** skip routing, policy, confirmation, approval or validation. |
 | `mode` | `auto` \| `async` | `auto`: when the selected engine is the inline one (05 §6.5), wait for the answer for up to `AEP_SYNC_TIMEOUT_S` and return it; otherwise `202`. `async`: always `202`; it needs the durable engine, and without one the request fails with `workflow.durable_engine_unavailable`. |
 | `options.route_only` | bool, default `false` | Classify and route, then stop: the result has `status = completed`, a full `routing` object and no `output`. Nothing is executed. Used by routing evaluations and for debugging. |
 | `options.plan_only` | bool, default `false` | Classify, route, build the plan (compile the workflow, call the planner, or assemble the parts of a compound request), validate it, then stop: the result has `status = completed`, `routing`, a `plan` object (§5.2) and no `output`. Nothing is executed and no approval is created. For a request that routes to a single read it behaves as `route_only`. Used by planner evaluations and by channels that show a workflow before it is started. |
@@ -542,6 +542,10 @@ Responses:
 - `200 OK` — a `RequestResult` whose `status` is `completed`, `waiting_input` or `refused`.
 - `202 Accepted` — `{ "request_id", "status", "status_url", "events_url" }` with a `Location` header.
 - `4xx` / `5xx` — Problem Details (§4).
+
+**A repeat of an `Idempotency-Key` whose first request is still running** answers `202` with the same
+`request_id` (and `200` with the stored result once it has finished); the first body is what counts — the same key
+with another body is `409 conflict.idempotency_mismatch`.
 
 **A read that takes longer than the call waits is not a failure.** `AEP_SYNC_TIMEOUT_S` is how long the
 HTTP call waits for an inline run — set below the timeout of whatever stands in front of the API — and not
@@ -664,8 +668,9 @@ click.
 
 ### 5.3 `GET /v1/requests/{request_id}`
 
-Returns the current `RequestResult`. Callers other than the request owner receive `404 resource.not_found`
-unless policy grants `request.read` (auditors).
+Returns the current `RequestResult`. Callers other than the request owner receive `404 resource.not_found`,
+an auditor too (`request.read` is the owner's, §12.3): another person's request is read as the inspector's
+record (§5.11).
 
 ### 5.4 `GET /v1/requests/{request_id}/events`
 
@@ -693,11 +698,52 @@ the event shape.
 
 | Method and path | Purpose | Notes |
 |---|---|---|
-| `POST /v1/conversations` | Create | Body `{ "title"?: str, "channel"?: enum }` → `201` `{ "conversation_id", … }` |
-| `GET /v1/conversations` | List the caller's conversations | `?limit=20&cursor=` |
-| `GET /v1/conversations/{id}` | Metadata + pending clarification | Owner only |
-| `GET /v1/conversations/{id}/messages` | Messages, oldest first | `?limit=50&cursor=` |
+| `POST /v1/conversations` | Create | Body `CreateConversation` → `201` `ConversationView`, with `Location: /v1/conversations/{id}`. Counts against the request rate limits (05 §2.1 step 4). A machine has none: `422 request.invalid`, reason `machine_conversation` |
+| `GET /v1/conversations` | List the caller's conversations, most recently updated first | `?limit=20&cursor=` → `ConversationPage` |
+| `GET /v1/conversations/{id}` | Metadata + pending clarification | Owner only → `ConversationView` |
+| `GET /v1/conversations/{id}/messages` | Messages, oldest first | `?limit=50&cursor=` → `MessagePage` |
 | `DELETE /v1/conversations/{id}` | Delete the conversation and its messages now | `204`. Audit event `conversation.deleted`. |
+
+A conversation that is not the caller's, is in another tenant or does not exist is `404 resource.not_found` —
+one query, one answer. Deleting a conversation keeps its requests, with `conversation_id` null.
+
+```python
+class CreateConversation(StrictBody):          # the body of POST
+    title: str = ""                            # trimmed, at most 200 characters
+    channel: Channel = "api"                   # as RequestBody.channel (§5.1)
+
+class ConversationView(BaseModel):
+    conversation_id: str                       # conv_<ulid>
+    channel: str
+    title: str                                 # "" when none was given
+    status: Literal["open", "closed"]
+    pending_clarification: PendingClarification | None   # §8.5; null when none, or when it has expired
+    created_at: datetime
+    updated_at: datetime                       # moved by every message
+    expires_at: datetime                       # the retention deadline, moved by every message (03 §13)
+
+class MessageView(BaseModel):
+    message_id: str                            # msg_<ulid>
+    request_id: str | None                     # the request the message belongs to
+    role: Literal["user", "assistant", "system", "tool"]
+    content: str                               # as stored: normalised, redacted
+    interpretation: str | None                 # §5.2; assistant messages only, otherwise null
+    created_at: datetime
+
+class ConversationPage(BaseModel):  items: list[ConversationView]; next_cursor: str | None
+class MessagePage(BaseModel):       items: list[MessageView];      next_cursor: str | None
+```
+
+Lists answer `{ "items": [...], "next_cursor": "…" | null }`. `limit` is 1–100 for conversations (default 20)
+and 1–200 for messages (default 50); another value is `422`. `cursor` is opaque, at most 256 characters: it
+names the position of the last item shown (its `updated_at` or `created_at`, and its id), so the next page
+continues after it even if conversations are added meanwhile; `next_cursor` is null on the last page. A cursor
+the platform did not issue is `422 request.invalid`.
+
+Not exposed, on purpose: the rolling `summary`, `summary_through`, `summary_taint` and a message's `taint`
+(`content_meta.taint`) and `offered` — the taint and the wording the platform offered are inputs to the next
+request's routing (05 §2.3), not something a channel acts on; `token_count`; and the rest of `content_meta`
+(citations and the status are on the request's `RequestResult`, §5.2).
 
 ### 5.6 Workflows
 
@@ -1184,7 +1230,7 @@ caller may discover runs it.
 | `GET /v1/health/live` | none | `200 {"status":"ok"}` whenever the process is serving |
 | `GET /v1/health/ready` | none | `200` when Postgres, the policy decision point and the registry cache are usable; else `503` with a per-dependency report. Never includes connection strings or exception messages — class names only. |
 | `GET /metrics` | internal listener only (`AEP_METRICS_PORT`, default 9464) | Prometheus exposition |
-| `GET /v1/traces/{trace_id}` | `platform.audit.read` or request owner | `{ "trace_id", "request_id", "backend_url", "routing": {…}, "spans_summary": […] }` |
+| `GET /v1/traces/{trace_id}` | `platform.audit.read` or request owner (action `trace.read`) | `{ "trace_id", "request_id", "backend_url", "routing": {…}, "spans_summary": […] }` |
 | `GET /v1/.well-known/jwks.json` | none | Public keys for transaction tokens (§18) |
 
 ---
@@ -1241,10 +1287,23 @@ extractor, when an entity that takes one value matches two or more different val
 "in Hanoi and Da Nang" for a single `location`), and routing, when a `lookup` search returns several records
 (05 §4.5). Either way the user is asked which one; a second value is never dropped silently.
 
-`IntentClassifier` protocol: `async def classify(self, text: str, ctx: RequestContext, candidates: list[IntentSpec], *, allow_parts: bool = True) -> IntentResult`.
-`allow_parts=False` is how one part of a compound request is classified (§8.7): the conversation window is
-not consulted, the compound hint is skipped, and any parts the model returns are dropped.
-`candidates` is the tenant's enabled intents — a classifier cannot return an id outside that list.
+`IntentClassifier` protocol:
+
+```python
+async def classify(self, text: str, ctx: RequestContext, candidates: list[IntentView], *,
+                   entity_types: Mapping[str, EntityTypeView] | None = None,
+                   capabilities: Mapping[str, CapabilityView] | None = None,
+                   history: Sequence[HistoryTurn] = (), allow_parts: bool = True) -> IntentResult
+```
+
+`candidates` is the tenant's enabled intents, as the registry's `IntentView` (title, description, `notFor`,
+examples, patterns and entities of the manifest) — a classifier cannot return an id outside that list.
+`entity_types` are the tenant's `EntityTypeView`s by id; `capabilities` the tenant's enabled capabilities by id,
+which the fallback intent's usability check reads. `history` is the last turns of the conversation
+(`HistoryTurn(role, text, tainted)`; `aep.intent` may not import `aep.memory`, so the runtime converts its
+window); a tainted turn is shown to the model marked as untrusted content.
+`allow_parts=False` is how one part of a compound request is classified (§8.7): `history` is not consulted, the
+compound hint is skipped, and any parts the model returns are dropped.
 
 ### 8.2 Thresholds
 
@@ -1285,6 +1344,25 @@ class RoutingSignals(BaseModel):
     strategy: Literal["single", "plan"]   # from the intent manifest; 'plan' sends the request to the planner
     planning_enabled: bool
     required_entities_missing: list[str] = []   # plan intents: required entities with no value (missing, unresolved or ambiguous)
+    hints: AskHints = AskHints()          # plain data the wording of a question or refusal needs (below)
+
+class AskHints(BaseModel):                   # read from the registry before the table runs, so the table stays pure
+    locale: str = "en"
+    entity_for_input: dict[str, str] = {}     # a capability input -> the intent entity that fills it (`mapsTo`)
+    prompts: dict[str, str] = {}              # entity -> the manifest's own question
+    labels: dict[str, str] = {}               # entity -> its type's label
+    choices: dict[str, list[EntityOption]] = {}   # entity -> the values of an enum or short gazetteer, alphabetical
+    mentions: dict[str, str] = {}             # entity -> the words the user wrote for it
+    intent_titles: dict[str, str] = {}        # intent id -> title, for "which did you mean?"
+    catalogue: list[str] = []                 # up to five titles of what the caller may use: the "unsupported" text
+
+class Routed(BaseModel):                     # what `Router.route` returns: the decision, and what routing decided besides
+    decision: RoutingDecision
+    origin: Literal["text", "invoke", "proposal", "service"]   # §3.3: the router may change it
+    taint: Taint = Taint()                    # §3.7: what the request starts with
+    pending: PendingClarification | None = None   # §8.5: to keep for the conversation's next message
+    clear_pending: bool = False               # the one the message arrived to was used up
+    offered: list[str] = []                   # the parts this answer asked about, folded (05 §2.3)
 
 class Clarification(BaseModel):
     question: str
@@ -1323,7 +1401,7 @@ Evaluated top to bottom; the first matching row wins. Implemented as data plus o
 
 | # | Condition | Mode | Reason codes |
 |---|---|---|---|
-| 1 | `safety_flags` contains a blocking flag | `refuse_or_escalate` (`guard.blocked`) | `safety_block` |
+| 1 | `safety_flags` contains a blocking flag (`blocked`; `suspected_injection` is advisory and is not one) | `refuse_or_escalate` (`guard.blocked`) | `safety_block` |
 | 2 | No intent candidate, or top-1 confidence < `T_LOW` | `refuse_or_escalate` (`capability.not_found`, user-facing "unsupported") | `unknown_intent` |
 | 3 | Top-1 in [`T_LOW`, `T_HIGH`), or the margin rule in §8.2 fires | `clarify` — ask which of the top candidates is meant | `ambiguous_intent` |
 | 4 | Intent accepted but it has no enabled capability for this tenant | `refuse_or_escalate` (`capability.unavailable`) | `no_capability` |
@@ -1342,6 +1420,11 @@ tenant's fallback intent was used) and `entity_lookup_failed` (a `lookup` entity
 
 Chosen capability for rows 6–11: the highest-scoring `authorized` candidate. For row 12 `capability` is
 `null` and the authorised candidates are the planner's catalogue (§9.1).
+
+A structured call (`invoke`) skips understanding and the table applies from row 5. A refusal by row 4 or 5
+stores the whole decision but answers without the intent that matched and the values taken for it
+(`routing.intent` is null): a caller who may not use what a sentence leads to learns nothing about what it
+leads to.
 
 How sure the classifier is and how many steps a request needs are independent (spec §4.2): rows 2–3 use only
 confidence; the number of steps comes from what was declared — the intent's `strategy` — or from the message
@@ -1364,7 +1447,9 @@ It expires after 10 minutes. On the next message in the same conversation the co
 reply against the stored `options` of each missing entity — a folded label, or a 1-based position — and then
 runs entity extraction for the `missing` types only. If all are filled the original intent proceeds with merged
 entities, otherwise the new message is classified from scratch and the pending state is cleared. `options` is
-present only for entities whose question offered choices.
+present only for entities whose question offered choices; the values of an enum or short gazetteer are offered
+alphabetically by label, because the stored manifest keeps no author order. An expired pending clarification is
+cleared, with the request's own writes, by the next message of the conversation.
 
 ### 8.6 `EntityResolver`
 
@@ -1382,9 +1467,16 @@ class NotFound(BaseModel):
     failed: bool = False                  # True when the lookup itself failed (denied, timeout, error)
 
 class EntityResolver(Protocol):
-    async def resolve(self, entity_type: EntityTypeSpec, raw: str, ctx: RequestContext
+    async def resolve(self, entity_type: LookupEntitySpec, raw: str, ctx: RequestContext
                       ) -> Resolved | Ambiguous | NotFound: ...
 ```
+
+`LookupEntitySpec` (`aep.common.entities`) is the `lookup` block of the entity type's manifest — `capability`,
+`queryArgument`, `resultsPath`, `valueField`, `labelField`, `maxOptions` — with the type's id and its English
+label. It is defined in `common`, not imported from the registry's manifest model, because the resolver that
+implements the port (`aep.orchestration`) and the port's other callers sit below `registry`; the registry's
+`EntityTypeView` builds one from the stored manifest. `match_rows(rows, raw, spec)` in the same module is the
+row-count table of 05 §4.5 as a pure function.
 
 Implementations: `NullEntityResolver` (always `NotFound`), `CapabilityEntityResolver` (through the
 `CapabilityCaller` port, as the caller).
@@ -2343,6 +2435,13 @@ succeeded (`undo_<task_id>`, 05 §6.6): an undo is authorised by the action it r
 obligation.
 
 Every key shown is always present (`null` when not applicable) so a rule never has to distinguish "absent" from "null".
+Two keys of the resource are not `null` when they do not apply, because `null` would mean something to a rule:
+`resource.residency` is `"any"` for a resource that is neither a capability nor a tool — `residency.violation`
+compares it with `context.data_residency`, and a `null` would differ from every residency and deny everything
+in a tenant pinned to one — and `approval_mode` / `confirmation_mode` are `"policy"` / `"auto"`, as said above.
+`resource.tenant_id` is `null` for a capability or a tool (a global definition, enabled per tenant through
+`enabled_for_tenant`) and a release, and the tenant of the thing otherwise — for an administrative action, the
+tenant acted on (05 §2.1), never the caller's by default.
 
 All dynamic facts are **in the input**. The policy engine holds rules only, no data about tenants or users — so
 a decision is reproducible from its input and there is no data-synchronisation path to go stale (ADR-006).
@@ -2371,8 +2470,9 @@ every binding change makes. A permission ending `.*` matches any permission with
 | `knowledge.review` | `knowledge_source` | The screening decision of §14.6 |
 | `guards.review` | `tenant` | The findings list and verdicts of §20.6 |
 | `model.use` | `model_profile` | Model gateway before a call that carries classified data |
-| `request.read` · `conversation.read` · `conversation.delete` | `request` · `conversation` | Runtime API |
-| `workflow.read` · `workflow.cancel` | `workflow` | Runtime API |
+| `request.read` · `conversation.read` · `conversation.delete` | `request` · `conversation`, with `owner_id` = whose it is | Runtime API. The owner's and nobody else's; another person's request is read as the inspector's record (§5.11) |
+| `trace.read` | `request`, with `owner_id` = whose it is | `GET /v1/traces/{trace_id}` (§6): the owner or a holder of `platform.audit.read` |
+| `workflow.read` · `workflow.cancel` | `workflow`, with `owner_id` = whose it is | Runtime API. `workflow.read`: the owner, `platform.audit.read` or `platform.tenant.admin`; `workflow.cancel`: the owner or `platform.tenant.admin` |
 | `approval.read` · `approval.decide` | `approval` | Approvals API |
 | `registry.read` · `registry.submit` · `registry.review` · `registry.activate` | `release` | Control-plane API — operator plane. The transition `security_review → approved` is also refused with `baseline.self_approval` for a reviewer who approved a baseline the release must name (§6, 08 §9) |
 | `killswitch.use` | `registry_item` | Control-plane API — operator plane |
@@ -2382,6 +2482,7 @@ every binding change makes. A permission ending `.*` matches any permission with
 | `access.admin` · `access.read` · `subjects.read` | `tenant` | Bindings; the access report, its explanation and its review (`access.read`); the list of subjects (`subjects.read`). Both reads are open to `platform.access.admin` or `platform.audit.read`. An operator may read another tenant's subjects — needed to lock one — and not its access report |
 | `subjects.lock` · `subjects.unlock` | `subject`, with `id` = the subject and, for an unlock, `owner_id` = who set the lock | The lock (§21.4). Refused with `lock.self` when the caller is the subject, or unlocks a lock they set |
 | `admin_change.decide` · `admin_change.cancel` | `admin_change`, with `owner_id` = its requester and `permission` = what the change needed | The decision on a held change, by someone else (`change.self`); its withdrawal, by its requester only (`change.not_requester`) (§21.3) |
+| `admin_change.read` | `tenant` (the caller's) | The list of held changes and one held change (§21.3). Open to any signed-in person of the tenant — the service returns only the changes the caller asked for or may decide — and refused to a machine (`service.not_permitted`); it is the action the machine check of those two reads asks. An operator's read of another tenant's held changes is `tenants.manage` |
 | `understanding.review` | `tenant` | Review-queue API (§6) |
 | `quality.review` · `quality.read` | `tenant` | The answer-review queue (§5.11) · its summary, which holds counts only and is open to `platform.quality.review`, `platform.audit.read` or `platform.insights.read` |
 | `quality.export` | `tenant` | The reviewer's own export of items they judged (§5.11): `platform.quality.review` |
@@ -2424,7 +2525,7 @@ chose are always confirmed, whatever the mode); the capability's `confirmation_m
 and `context.origin` is `text`; it is not `never` and `context.confirm_requested` is true. Both obligations
 may be raised by one decision; one authorization record then carries both stages.
 
-Reason codes (stable strings, used in metrics and audit): `ok`, `tenant.mismatch`,
+Reason codes (stable strings, used in metrics and audit): `ok`, `input.invalid`, `action.unknown`, `tenant.mismatch`,
 `permission.missing`, `scope.operator_only`, `service.not_permitted`, `change.self`, `change.not_requester`,
 `lock.self`, `baseline.self_approval`, `capability.disabled`,
 `capability.not_active`, `agent.not_allowlisted`,
@@ -2432,10 +2533,25 @@ Reason codes (stable strings, used in metrics and audit): `ok`, `tenant.mismatch
 `classification.exceeds_clearance`, `residency.violation`, `taint.requires_approval`,
 `owner.mismatch`, and pack rules as `pack.<pack_id>.<rule_name>`.
 
+`input.invalid` and `action.unknown` are the baseline's "deny by default" (04 §4.3): an input that is not the
+whole document of §12.1, and an action the baseline has no entry for. A correct build produces neither; one
+decision carrying either raises an alert (06 §8), and its caller is told `permission` like any other refusal.
+
 `risk.approval_required` and `taint.requires_approval` are also the two values of an approval obligation's
 `rule` — an approval the action needs anyway, or one needed only because of what the run had read — and the
 approval record keeps the value as `policy_rule` (03 §8). A channel a capability is not offered on is not a
 denial: the capability is simply not discovered there (05 §4.1).
+
+**What a caller is told.** The reasons are the server's: they are stored with the decision and counted, and
+never sent. A refusal is `403 policy.denied` (or, for a resource the caller may not know exists, the `404` it
+would get for an unknown id — the repository's filters run first, and no decision turns a `404` into a
+`403`). Its one public part is `reason` (§4.1), from a fixed list: `service.not_permitted` when that is among
+the reasons; else `scope.operator_only`; else `permission` when `permission.missing` is; else `change.self`,
+`change.not_requester`, `lock.self`, `baseline.self_approval`, the first present; else `permission`. A route
+whose check before the engine was one question — "is this an operator?" (enabling a pack, a machine caller, a
+setting of the operator plane, a held change of the operator plane, the operator queue) — answers
+`scope.operator_only` for every refusal but a machine's, as it did. `decision_id` is kept with the error on
+the server, in the log line, never in the body.
 
 Three further reason codes are produced by the platform itself, before the policy engine is asked:
 `tenant.suspended` (the tenant is not `active`), `subject.locked` (the subject is locked, or its service
@@ -2456,8 +2572,55 @@ class PolicyDecisionPoint(Protocol):
 Implementations: `OpaPolicyDecisionPoint` (HTTP), and `StaticPolicyDecisionPoint` for unit tests only — the
 application refuses to start with the static implementation unless `AEP_ENV=test`.
 
+**Decisions and checks.** `PolicyService` asks the engine in two ways, with the same input and the same rules:
+
+| | `authorize` / `require` — a decision | `check` — a question |
+|---|---|---|
+| Used when | the answer settles whether something the caller asked for happens: an invocation, a tool call, an administrative call, a read or deletion of a named thing, the refusal of a request | the platform is filtering a list the caller did not name the items of: `GET /v1/capabilities`, `GET /v1/agents`, the router's look at an intent's candidates (05 §4.1), the access explanation (§21.8) |
+| Stored | a row of `runtime.policy_decisions` — every allow; a denial unless it repeats one just stored (below) | nothing |
+| Audited | `policy.evaluated` for a denial or an obligation; repeats of a denial folded (below) | nothing |
+| Counted | `aep_policy_decisions_total` | `aep_policy_checks_total` |
+
+A check never authorises anything: whatever it lets into a list is decided again, and recorded, when the caller
+acts on it. A list of two hundred capabilities is two hundred questions and no rows — recording each would
+write a denial into the audit trail for every capability a person was never going to use, and hand any caller a
+way to fill it. `check` is called from the modules a test names (`tests/unit/test_policy_check_guard.py`) and
+from nowhere else.
+
+**A repeated denial is folded.** A caller who is refused can ask again as often as they like, and every
+refusal recorded in full would let any signed-in person fill their tenant's decisions table and its audit
+trail at will. So a denial is recorded as `auth.denied` is (§16.2): the first denial of a key — tenant,
+subject, action, resource type and id, the reasons — is stored and audited in the request, as an allow is.
+A denial with the same key within the next 60 seconds writes nothing in the request: it is counted
+(`aep_policy_decisions_total`), logged with its request id, and answered exactly as the first — the
+`decision_id` kept with the error is the first one's. When the window closes, if there were repeats, one
+more `policy.evaluated` event is written to the tenant's trail with `details.decision_id` the first
+decision's and `details.repeats` their number; then the key is free again. At most about 1,000 keys are open
+in a process at once; beyond that a denial folds into the key of its tenant, action and reasons alone. An
+allow is never folded: every allow has its own row.
+
+**Nothing to decide, nothing recorded.** The engine is asked about a thing that exists. A request for an id
+that names nothing in the caller's tenant — a conversation, a request, a capability that is not in the
+tenant's snapshot — is `404 resource.not_found` with no decision: there is no resource to describe and no
+owner to compare. A thing that exists and is not the caller's is a decision (`owner.mismatch`), recorded,
+and the same `404` to the caller.
+
+**Every `policy.denied` leaves a record.** A refusal with that code has a stored decision behind it, with
+one exception that leaves a record of its own: the registry lifecycle's checks on a move (the submitter,
+separation of duties — 08 §9), which need facts the engine is not given and write an audit event for the
+refused move. The command line is outside this rule: an `aep` command is run by someone holding the
+database's credentials, with no token and so no subject for the engine to decide about; a command that is
+refused (`aep subjects lock` on the very subject named as its actor, say) prints why and changes nothing,
+and a command that changes something writes its audit event as every change does (04 §5.3). A service that knows a refusal before asking — the requester deciding their own held change,
+someone else withdrawing it, a change of an operator permission asked for outside the operator tenant —
+still asks the engine first, whose rules say the same (`change.self`, `change.not_requester`,
+`scope.operator_only`), so that the attempt is on record; the service's own check stays as the second line.
+
 Failure behaviour: timeout or connection error → `PlatformError("policy.unavailable")`. There is no
-"allow on error" path anywhere in the codebase; `test_policy_fail_closed` proves it.
+"allow on error" path anywhere in the codebase; `test_policy_fail_closed` proves it. The same holds for a
+non-200 answer, a body that is not JSON, one without `result` (OPA's answer for an undefined rule — a bundle
+not loaded, or a pack rule in error), a `result` that is not a `PolicyDecision` (including an `allow` whose
+`reasons` are not exactly `["ok"]`), and a decision that cannot be recorded.
 
 ---
 
@@ -3160,51 +3323,104 @@ ingestion, so the mock stack is gated with thresholds that fit its hashing embed
 Module `aep.models`. Every model call in the platform goes through this port; nothing else imports an LLM SDK.
 
 ```python
+class FunctionSpec(BaseModel):            # a function a model may call (the OpenAI `tools[].function` shape)
+    name: str
+    description: str = ""
+    parameters: dict[str, JsonValue] = {}
+
+class ModelToolCall(BaseModel):           # a call the *model* asks for; not §11.4's `ToolCall`, a platform request
+    id: str
+    name: str
+    arguments: dict[str, JsonValue] = {}
+
 class ChatMessage(BaseModel):
     role: Literal["system", "user", "assistant", "tool"]
     content: str | None = None
-    tool_calls: list[ToolCall] | None = None
+    tool_calls: list[ModelToolCall] | None = None
     tool_call_id: str | None = None
 
 class ChatRequest(BaseModel):
     profile: str                          # model profile name, never a provider model id
     messages: list[ChatMessage]
     tools: list[FunctionSpec] = []
-    tool_choice: Literal["auto", "required", "none"] | str = "auto"
+    tool_choice: Literal["auto", "required", "none"] | str = "auto"   # any other string names a function
     temperature: float = 0.0
     max_tokens: int | None = None
-    response_schema: dict | None = None   # JSON Schema for structured output
+    response_schema: dict[str, JsonValue] | None = None   # JSON Schema for structured output
     timeout_seconds: float | None = None
     data_classification: Literal["public", "internal", "confidential", "restricted"] = "internal"
 
 class ModelCallContext(BaseModel):
-    tenant_id: str
+    tenant_id: str                        # `_platform` for a call the platform makes on its own account
     request_id: str | None
     subject_ref: str                      # pseudonymous: sha256(tenant_id + ":" + subject_id)[:16], hex — a tenant
                                           # id holds no colon, so two different pairs never hash the same input
     purpose: Literal["intent", "plan", "agent", "respond", "summarize", "embed", "rerank", "guard", "eval", "query"]
     capability_id: str | None = None
     agent_id: str | None = None
+    agent_run_id: str | None = None       # the `model_calls.agent_run_id` column
     prompt_id: str | None = None
     prompt_version: str | None = None
     workflow_id: str | None = None
     task_id: str | None = None
 
+class TokenUsage(BaseModel):
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cached_tokens: int = 0
+    cost_usd: Decimal | None = None       # null when the gateway reported none
+
 class ChatResult(BaseModel):
     content: str | None
-    tool_calls: list[ToolCall]
+    tool_calls: list[ModelToolCall]
     finish_reason: str
-    provider_model: str
-    usage: TokenUsage                     # input_tokens, output_tokens, cached_tokens, cost_usd (Decimal | None)
+    provider_model: str                   # the model that served the call; see "Which model answered" below
+    usage: TokenUsage
     latency_ms: int
 
 class ModelGateway(Protocol):
     async def chat(self, request: ChatRequest, ctx: ModelCallContext) -> ChatResult: ...
     async def structured(self, request: ChatRequest, schema: type[T], ctx: ModelCallContext) -> T: ...
     async def embed(self, texts: list[str], profile: str, ctx: ModelCallContext, *,
-                    input_type: Literal["query", "document"] = "document") -> list[list[float]]: ...
-    async def rerank(self, query: str, documents: list[str], profile: str, ctx: ModelCallContext) -> list[float]: ...
+                    input_type: Literal["query", "document"] = "document",
+                    data_classification: Literal["public", "internal", "confidential", "restricted"]
+                    ) -> list[list[float]]: ...
+    async def rerank(self, query: str, documents: list[str], profile: str, ctx: ModelCallContext, *,
+                     data_classification: Literal["public", "internal", "confidential", "restricted"]
+                     ) -> list[float]: ...
 ```
+
+`embed` and `rerank` take `data_classification` as a **required** keyword: the highest classification among the
+texts they send. The check of 04 §9.3 applies to them as to a chat call, and a default would let a caller that
+forgot it send a confidential document to a profile cleared only for internal data. Each call, whatever it is for,
+checks the profile and the tenant first (04 §9.3), then the request's remaining budget, is made once, and is
+recorded in `model_calls` whether it succeeded or not; a call refused by either check sends nothing and
+writes no row.
+
+The data-policy check is: the classification is in the profile's `allowed_classifications`; it is not above
+the tenant's `max_classification_external`; and the residency part passes when the tenant's `data_residency` is
+`any` (no requirement, as everywhere in the design, 04 §5.1), or the profile's `allowed_residencies` holds `any`,
+or it holds the tenant's region. A call on the platform's own account (`_platform`) has no tenant and so no
+ceiling or residency; the profile alone decides. An unknown or disabled profile is `model.policy_violation`
+as well. Profiles are cached for 60 seconds.
+
+**Which model answered.** `provider_model` on a call is **the gateway's own account of the deployment it used**,
+not the provider's echo. LiteLLM 1.112.2 puts the *model group* — the profile's name — in the `model` of a chat or
+embeddings body and omits it from a rerank body; the gateway client reads the header `x-litellm-model-name`
+(`openai/mock-fast`), the deployment LiteLLM is configured with, and drops the provider prefix (`mock-fast`).
+That notices a changed route or a fallback inside the gateway. It does not notice a provider that serves a
+different model under the same identifier: that is not visible to the platform, which is why a profile is pinned
+to an identifier the provider does not move — a dated or versioned model id, never a floating alias — and why the
+live gateway configuration names the same identifier (07 §3.3). A rerank carries no model header either: its
+`model_calls.provider_model` is null, which the served-model check reads as "not reported", never as a mismatch.
+
+`LiteLLMGateway.configured_models() -> dict[str, str]` asks the proxy what each group is configured with
+(`GET /v1/model/info`, the gateway key) and returns group → model, provider prefix dropped. A group listed more
+than once (load balancing or failover inside a profile) maps to its distinct models, sorted and joined with
+`,`, so the answer does not depend on the order the proxy lists them in and never hides a second model. An
+unreachable, refused or malformed answer is `model.unavailable`. It is not a model call: no budget, no row. The
+daily lifecycle check uses it to find a pinned profile whose group is configured with another model, which
+covers the reranker and profiles with no traffic (`aep_model_gateway_config_mismatch`, §17.3).
 
 `structured` sets `response_schema` from the Pydantic model, validates the reply, and on a validation failure
 makes exactly **one** repair call that includes the validation errors. A second failure raises
@@ -3286,7 +3502,7 @@ Every row of `audit.audit_events` has one of these `event_type` values. Adding a
 | `request.received` | A request is accepted | success |
 | `request.completed` | A request reaches a terminal status | success, failure, denied |
 | `routing.decided` | The execution mode is selected | success |
-| `policy.evaluated` | A decision with `allow = false` **or** carrying an approval or confirmation obligation (allows are in `policy_decisions`, not audit) | denied, success |
+| `policy.evaluated` | A decision with `allow = false` **or** carrying an approval or confirmation obligation (allows are in `policy_decisions`, not audit). A denial that repeats one of the last 60 seconds — same subject, action, resource and reasons — is not written again: when the window closes one event carries `details.repeats` and the first decision's id (§12.5) | denied, success |
 | `plan.validated` | A plan passes or fails validation | success, failure |
 | `workflow.started` · `workflow.completed` · `workflow.cancelled` | Workflow lifecycle | success, failure |
 | `tool.executed` | Any tool execution finishes, including denials | success, failure, denied |
@@ -3423,6 +3639,7 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_model_tokens_total` | counter | `profile`, `direction` (`input`,`output`,`cached`), `tenant` |
 | `aep_model_cost_usd_total` | counter | `profile`, `tenant` |
 | `aep_policy_decisions_total` | counter | `action`, `allow`, `reason` |
+| `aep_policy_checks_total` | counter | `action`, `allow` |
 | `aep_policy_duration_seconds` | histogram | — |
 | `aep_approvals_total` | counter | `capability`, `decision` (`approved`,`rejected`,`expired`) |
 | `aep_approval_wait_seconds` | histogram | `capability` — from `pending` to decided |
@@ -3455,6 +3672,8 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_auth_denied_total` | counter | `reason` (`invalid_token`,`client_not_allowed`,`tenant_unresolved`,`tenant_suspended`,`subject_locked`,`step_up_required`) |
 | `aep_auth_unavailable_total` | counter | `dependency` (`keys`,`clients`,`tenant`,`locks`): a request answered `503 auth.unavailable` because authentication could not reach what it needs (§4.2) |
 | `aep_auth_denied_audit_dropped_total`, `aep_auth_denied_audit_failed_total` | counter | — : a folded `auth.denied` event that was not written to the audit trail, because the writer's queue was full or the write failed (§16.2). The denial itself was still refused, counted and logged |
+| `aep_policy_denied_repeats_total` | counter | `action` — denials folded into an earlier one (§12.5) |
+| `aep_policy_denied_audit_dropped_total`, `aep_policy_denied_audit_failed_total` | counter | — : the event that closes a window of folded denials was not written, because the writer's queue was full or the write failed. Each denial was still refused, counted and logged, and the first of the window is in the trail |
 | `aep_auth_jwks_refetch_total`, `aep_auth_jwks_fetch_failed_total`, `aep_auth_lock_refresh_failed_total`, `aep_subject_seen_failed_total` | counter | — : the identity provider's key set was fetched again for an unknown key id; a fetch of it failed; a refresh of a tenant's lock set failed (the previous set is kept, for a bounded time — 04 §3.7); the record of a subject's last sighting could not be written (the request is unaffected) |
 | `aep_isolation_check_ok` | gauge | `check` — 1 when the last run of that check of §21.7 passed |
 | `aep_isolation_tables_not_exercised` | gauge | — tables the last row check could not try because no other tenant had a row in them (§21.7) |
@@ -3474,8 +3693,12 @@ request id, subject, or free text. `tenant` is a label only while the tenant cou
 | `aep_implicit_signals_total` | counter | `tenant`, `capability`, `signal` (`clarification_unanswered`,`reasked`,`write_declined`,`write_rejected`,`write_modified`) |
 | `aep_model_profile_retires_in_days` | gauge | `profile` — absent when no date is known |
 | `aep_model_served_mismatch_total` | counter | `profile` |
+| `aep_model_gateway_config_mismatch` | gauge | `profile` — 1 for a pinned profile whose model group the gateway is configured with a model other than the pin, or has no group for; else 0 (set by the daily `model_lifecycle_check` from `configured_models()`, WP-7.4) |
+| `aep_model_call_record_failed_total` | counter | `profile` — a `model_calls` row that could not be written; the call itself was unaffected (WP-2.2) |
+| `aep_registry_reload_failed_total`, `aep_registry_tenant_sync_failed_total` | counter | — : the registry snapshot could not be reloaded (the last one keeps serving); one tenant's pack sync failed during an activation (the others were done) |
 | `aep_content_capture_errors_total` | counter | — a captured exchange that could not be written |
 | `aep_audit_chain_ok` | gauge | `tenant` — 1 when the last verification of the tenant's audit chain found no break, else 0 |
+| `aep_audit_platform_copy_failed_total` | counter | — a tenant's event that is also written under `_platform` (a lock that leaves no administrator, a held operator change) whose `_platform` copy could not be written; the tenant's own event is unaffected |
 | `aep_tenant_budget_used_ratio` | gauge | `tenant` — today's spend over `budget.daily_cost_usd` |
 | `aep_cost_reconciliation_drift_ratio` | gauge | `tenant` — the gateway's spend against the platform's own records for the last closed day |
 | `aep_mcp_descriptor_mismatch_total` | counter | `server`, `tool` — a pinned tool's description no longer matches what was reviewed |
@@ -4588,8 +4811,8 @@ roles, groups and attributes are those of the subject record (§21.4). The answe
   "would_be_granted_by": [ { "principal": "role:collections_analyst", "source": "pack", "status": "active" } ] }
 ```
 
-`PolicyService.authorize(..., dry_run=True)` builds the same input and asks the same engine; it stores no
-decision and emits no `policy.evaluated`. The explanation endpoint itself audits `access.explained` with the
+`PolicyService.check(...)` (§12.5) builds the same input and asks the same engine; it stores no decision and
+emits no `policy.evaluated`. The explanation endpoint itself audits `access.explained` with the
 subject or roles asked about and the capability — a question about someone's access is worth a record.
 
 The report's first section is what nobody has decided: sensitive bindings with no second person on record

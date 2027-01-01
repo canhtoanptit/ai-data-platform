@@ -410,7 +410,21 @@ def test_opa_answers() -> None:
         f"http://localhost:{OPA_PORT}/v1/data/aep/authz/decision", json={"input": {}}, timeout=5
     )
     assert response.status_code == 200
-    assert response.json()["result"]["allow"] is False
+    # An empty input is not the whole document of 02 §12.1: denied, and said so (04 §4.3).
+    result = response.json()["result"]
+    assert result["allow"] is False
+    assert "input.invalid" in result["reasons"]
+
+
+def test_the_engine_refuses_writes() -> None:
+    """The engine's interface is closed (04 §4.5): nobody who reaches the port writes a policy or data, lists
+    or reads anything but the decision and the bundle's description, or runs a query."""
+    from tests.support.engine_interface import REFUSED, SERVED, answers
+
+    require("opa", OPA_PORT)
+    refused, served = answers(f"http://localhost:{OPA_PORT}")
+    assert refused == {str(call): 401 for call in REFUSED}
+    assert served == {str(call): 200 for call in SERVED}
 
 
 def test_litellm_live() -> None:

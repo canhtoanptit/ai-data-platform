@@ -8,6 +8,7 @@
   is never a boolean or a number, nor a number a boolean (`{"enabled": "yes"}` is `422`, not `true`). A
   structural test walks the routes and fails for a body model with a lax `bool`, `int` or `float`.
 
+`StrictBody` lives in `aep.common.types` (the pipeline needs it below the API) and is re-exported here.
 Every router is an `APIRouter(route_class=StrictJsonRoute)`; the structural test checks that too.
 """
 
@@ -17,9 +18,8 @@ from typing import Any, Final
 
 from fastapi import Request, Response
 from fastapi.routing import APIRoute
-from pydantic import ConfigDict
 
-from aep.common.types import ContractModel
+from aep.common.types import StrictBody
 
 INT64_MIN: Final = -(2**63)
 INT64_MAX: Final = 2**63 - 1
@@ -74,7 +74,4 @@ class StrictJsonRoute(APIRoute):
         return strict
 
 
-class StrictBody(ContractModel):
-    """The base of every request body model: unknown fields refused, nothing coerced."""
-
-    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
+__all__ = ["INT64_MAX", "INT64_MIN", "StrictBody", "StrictJsonRequest", "StrictJsonRoute", "strict_loads"]

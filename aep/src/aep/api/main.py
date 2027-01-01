@@ -7,7 +7,8 @@ from fastapi import FastAPI
 from aep import __version__
 from aep.api.errors import install_error_handlers
 from aep.api.middleware import BodyLimitMiddleware, CorrelationMiddleware
-from aep.api.routers import admin, capabilities, health, me, registry
+from aep.api.ratelimit import RateLimiter
+from aep.api.routers import admin, capabilities, conversations, health, me, registry, requests
 from aep.common.settings import Settings, load_settings
 from aep.observability.logging import configure_logging
 from aep.runtime.container import Container, build_container
@@ -35,10 +36,16 @@ def create_app(container: Container | None = None, *, settings: Settings | None 
         try:
             async with asyncio.TaskGroup() as group:
                 container.denials.start(group)
+                # Repeated policy denials folded (02 §12.5): the event closing each window is written here.
+                container.policy_denials.start(group)
+                # The running policy bundle, read now and every 30 s, each new revision recorded (04 §4.5).
+                container.policy_revision.start(group)
                 try:
                     yield
                 finally:
+                    container.policy_revision.close()
                     await container.denials.close()  # folds and writes what is pending, then stops
+                    await container.policy_denials.close()  # the same for folded policy denials
         finally:
             await container.aclose()
 
@@ -53,6 +60,9 @@ def create_app(container: Container | None = None, *, settings: Settings | None 
     )
     app.state.container = container
     app.state.settings = settings
+    # Built here, not in the container: the limiter is the API's (05 §2.1 step 4) and the container, in the
+    # layer below, may not import it. It uses the container's Valkey client and clock.
+    app.state.rate_limiter = RateLimiter(container.valkey, container.clock)
     # Outermost last (05 §2.1): correlation, then the body limit. Authentication is a route dependency.
     app.add_middleware(BodyLimitMiddleware)
     app.add_middleware(CorrelationMiddleware)
@@ -62,6 +72,8 @@ def create_app(container: Container | None = None, *, settings: Settings | None 
     app.include_router(capabilities.router)
     app.include_router(registry.router)
     app.include_router(admin.router)
+    app.include_router(requests.router)
+    app.include_router(conversations.router)
     return app
 
 

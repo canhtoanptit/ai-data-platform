@@ -86,12 +86,16 @@ services:
   opa:
     image: openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d
     profiles: ["aep"]
-    command: ["run", "--server", "--addr", ":8181", "--watch", "/policies"]
+    # `--authorization=basic`: every call to the engine's interface is decided by the bundle's `system.authz`
+    # (aep/policies/platform/system_authz.rego, 04 §4.5) — a decision, the bundle's description, health and
+    # metrics; every write, list, other read and ad-hoc query is 401.
+    command: ["run", "--server", "--addr", ":8181", "--authorization=basic", "--watch", "/policies"]
     volumes:
       # Built by `make aep-policies`; git-ignored.
       - ./aep/policies/build:/policies:ro
     ports:
-      - "${OPA_PORT:-8181}:8181"
+      # The host's loopback address only: the network is the second line behind the interface policy.
+      - "127.0.0.1:${OPA_PORT:-8181}:8181"
     # No health check: the static image has no shell. aep-api's readiness probes GET /health.
 
   valkey:

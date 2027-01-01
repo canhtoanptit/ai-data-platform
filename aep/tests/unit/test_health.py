@@ -71,7 +71,8 @@ def test_the_default_check_is_the_runtime_database(settings: Settings) -> None:
     # Built once, on the container's pools — the ones requests use; making the pools opens no connection.
     application = create_app(settings=settings)
     checks = health._checks(application)
-    assert list(checks) == ["database"]
+    # WP-3.1: and the policy decision point, which must name the bundle it has loaded.
+    assert list(checks) == ["database", "policy"]
     assert health._checks(application) is checks
     engines = application.state.container.engines
     assert isinstance(engines, Engines)

@@ -38,6 +38,8 @@ from aep.common.settings import Settings
 from aep.common.types import Actor, JsonValue, TenantSettings
 from aep.observability import counters
 from aep.observability.audit import AuditEmitter, AuditEvent
+from aep.policies.bundle import POLICY_FILE
+from aep.policies.ports import BundleMeta
 from aep.policies.scopes import ActiveBinding, newly_sensitive
 from aep.registry.contract_hash import contract_hash
 from aep.registry.issues import ValidationReport
@@ -48,7 +50,7 @@ from aep.registry.lifecycle import (
     PinnedVersions,
     TransitionActor,
 )
-from aep.registry.loader import PackBundle, load_pack, normalise, unsafe_reason
+from aep.registry.loader import PackBundle, load_pack, normalise, stored_files, unsafe_reason
 from aep.registry.manifests import DomainPackManifest
 from aep.registry.repository import (
     ITEM_KINDS,
@@ -126,6 +128,29 @@ def _evaluator_spec(spec: Mapping[str, Any]) -> dict[str, Any]:
     return {key: spec.get(key) for key in ("target", "failureMode", "shows", "validation")}
 
 
+def _gazetteer_values(bundle: PackBundle, spec: Mapping[str, Any]) -> dict[str, list[str]] | None:
+    """The content of an entity type's gazetteer file — canonical value to aliases — or None.
+
+    A request is classified from the registry, never from files on disk (a pack may have come in as an upload,
+    and the files may have changed since), so the stored item carries the data it needs: the entries go into
+    the item's manifest as `spec.values`, the field an enum already uses. The contract hash is computed from
+    the spec as written, so it does not move."""
+    rel = spec.get("gazetteer")
+    if not isinstance(rel, str) or unsafe_reason(rel) is not None:
+        return None
+    text = bundle.texts.get(normalise(rel))
+    if text is None:
+        return None
+    try:
+        document = yaml.safe_load(text)
+    except yaml.YAMLError:
+        return None
+    if not isinstance(document, dict):
+        return None
+    values = {str(k): [str(a) for a in v] for k, v in document.items() if isinstance(v, list)}
+    return values if len(values) == len(document) else None
+
+
 def build_items(bundle: PackBundle, ix: Index) -> list[NewItem]:
     """One `NewItem` per manifest of the bundle but the pack's own: manifest as validated, resolved schemas
     and contract hash (ADR-004: sha256 of the canonical spec plus the resolved schemas)."""
@@ -144,6 +169,10 @@ def build_items(bundle: PackBundle, ix: Index) -> list[NewItem]:
             output_schema = ix.schema(entry.spec.output_schema)
         manifest = to_json(entry.manifest.raw)
         spec = to_json(entry.manifest.raw.get("spec", {}))
+        if kind == "EntityType" and "values" not in spec:
+            gazetteer = _gazetteer_values(bundle, spec)
+            if gazetteer is not None:
+                manifest = {**manifest, "spec": {**spec, "values": gazetteer}}
         hashed_spec = _evaluator_spec(spec) if kind == "Evaluator" else spec
         items.append(
             NewItem(
@@ -154,12 +183,22 @@ def build_items(bundle: PackBundle, ix: Index) -> list[NewItem]:
                 input_schema=to_json(input_schema),
                 output_schema=to_json(output_schema),
                 contract_hash=contract_hash(hashed_spec, input_schema, output_schema),
+                # Not in the contract hash (ADR-004: spec and schemas); the release's `content_hash` covers
+                # every file.
+                files=stored_files(bundle, entry.manifest),
             )
         )
     return items
 
 
 MAX_UPLOADED_FILES = 2000
+
+
+def policy_hash(bundle: PackBundle) -> str | None:
+    """`sha256:<hex>` of the release's policy file — what activation compares with the running bundle's
+    `pack_policies` (04 §4.2) — or None for a pack that ships none. `bundle.files` holds each file's hash."""
+    digest = bundle.files.get(POLICY_FILE)
+    return None if digest is None else f"sha256:{digest}"
 
 
 def load_pack_from_files(files: Mapping[str, str]) -> PackBundle:
@@ -504,6 +543,7 @@ class Installer:
                 reviewed_at=None,
                 activated_at=None,
                 notes="",
+                policy_hash=policy_hash(bundle),
             )
             await self._repo.insert_release(conn, release)
             await self._repo.insert_items(
@@ -769,6 +809,7 @@ def build_registry(
     on_change: Callable[[], None] | None = None,
     checks: ActivationChecks | None = None,
     pins: PinnedVersions | None = None,
+    bundle: BundleMeta | None = None,
     id_factory: Callable[[str], str] = new_id,
 ) -> RegistryServices:
     repository = RegistryRepository()
@@ -787,6 +828,7 @@ def build_registry(
         repository,
         checks=checks,
         pins=pins,
+        bundle=bundle,
         follow_up=TenantReleaseSync(engines, clock, audit, repository, cache),
         on_change=changed,
         id_factory=id_factory,

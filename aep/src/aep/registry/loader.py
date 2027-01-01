@@ -9,7 +9,7 @@ import json
 import os
 import posixpath
 import re
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import date, datetime
 from fnmatch import fnmatch
@@ -197,6 +197,64 @@ def referenced_files(manifests: list[LoadedManifest]) -> list[FileRef]:
                 refs.append(FileRef(m.file, "/spec/prompt", spec.prompt, "file"))
             refs.append(FileRef(m.file, "/spec/validation/dataset", spec.validation.dataset, "file"))
     return refs
+
+
+# ----------------------------------------------------------------------------- stored files
+
+# What a request needs from the files a manifest names, besides the schemas (which become the item's
+# `input_schema` and `output_schema`) and a gazetteer (which becomes `spec.values`): the text of a template or
+# a prompt. A request never opens a pack's files (08 §2), so the installer copies these into the item.
+STORED_PREFIXES: tuple[str, ...] = ("templates/", "prompts/")
+_LOCALE = re.compile(r"[a-z]{2,3}(?:-[A-Za-z0-9]{2,8})*")
+
+
+def locale_siblings(rel: str, texts: Mapping[str, str]) -> list[str]:
+    """For `templates/name.md.j2`, the files `templates/name.<lang>.md.j2` the pack holds: one per locale."""
+    directory, _, name = rel.rpartition("/")
+    base, dot, rest = name.partition(".")
+    if not dot:
+        return []
+    found = []
+    for other in sorted(texts):
+        other_dir, _, other_name = other.rpartition("/")
+        if (
+            other_dir != directory
+            or not other_name.startswith(base + ".")
+            or not other_name.endswith("." + rest)
+        ):
+            continue
+        tag = other_name[len(base) + 1 : -len(rest) - 1]
+        if tag and _LOCALE.fullmatch(tag):
+            found.append(other)
+    return found
+
+
+def stored_file_refs(manifest: LoadedManifest) -> list[FileRef]:
+    """The references of one manifest that are stored with its item: the ones `referenced_files` finds —
+    the same list rule V3 checks — that name a file under `templates/` or `prompts/`."""
+    return [
+        ref
+        for ref in referenced_files([manifest])
+        if ref.expects == "file"
+        and unsafe_reason(ref.rel) is None
+        and normalise(ref.rel).startswith(STORED_PREFIXES)
+    ]
+
+
+def stored_files(bundle: PackBundle, manifest: LoadedManifest) -> dict[str, str]:
+    """`{path as the manifest writes it: text}` for the templates and prompts one manifest names, and for a
+    template each locale sibling the pack holds, under its own path. A file that is missing or was not read
+    (rules V3 and V1 say so) is left out."""
+    out: dict[str, str] = {}
+    for ref in stored_file_refs(manifest):
+        rel = normalise(ref.rel)
+        if rel not in bundle.texts:
+            continue
+        out[ref.rel] = bundle.texts[rel]
+        if rel.startswith("templates/"):
+            for sibling in locale_siblings(rel, bundle.texts):
+                out.setdefault(sibling, bundle.texts[sibling])
+    return out
 
 
 # ----------------------------------------------------------------------------- inventory

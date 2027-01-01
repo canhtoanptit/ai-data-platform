@@ -335,7 +335,7 @@ Kubernetes.
   change it describes. A second `app.tenant_id` in one transaction would trip the policy's `with check`, so an
   event written to a tenant's trail *and* under `_platform` is two transactions: the tenant's with the change,
   then `emit_platform(event)` once that has committed. If the second fails it is logged and counted
-  (`counters.inc("platform_audit_copy_failed")`) and the tenant's
+  (`counters.inc("aep_audit_platform_copy_failed_total")`) and the tenant's
   trail is complete without it (03 §2.1). Model calls of a system context (tenant `_platform`) are stored
   through `platform_session()`.
 - `verify_chain` streams rows in `seq` order, recomputes each hash and returns the first mismatching `seq` or `None`.

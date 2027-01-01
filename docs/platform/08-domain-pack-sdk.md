@@ -84,6 +84,31 @@ pack). It bounds what it reads, and a file over a bound is not read: 1 MiB for a
 text file and 8 MiB for a `.jsonl` dataset (rule V1, naming the file); 5000 files and 64 MiB in all (rule V1). The bounds are the loader's, not
 the pack's to raise.
 
+### 2.1 A stored release is self-contained for serving
+
+**A request never opens a pack's files.** When a pack is installed the registry resolves into each stored item
+everything the request path will need from the files its manifest names:
+
+| What the manifest names | Where it is stored |
+|---|---|
+| JSON Schemas (`schemas/…`) | `input_schema`, `output_schema` of the item, resolved |
+| A gazetteer file | the entity type's `manifest.spec.values` (canonical value → aliases), beside the path |
+| A template (`templates/…`, with its locale siblings `<name>.<lang>.md.j2`) or a prompt (`prompts/…`) | the item's `files` column: `{ "<path as written in the manifest>": "<text>" }`; a sibling under its own path |
+
+`files` holds what the validator's own list of referenced paths finds under `templates/` or `prompts/` (the check
+of rule V3 and the installer share it), so a path the validator checks is a path the installer stores. The
+platform reads it from the registry snapshot (`CapabilityView.files`, `AgentView.files`, `EvaluatorView.files`),
+never from the pack directory; a test fails any module outside a short list of commands and jobs that reads the
+packs directory. A file a request needs that the installer does not yet store is added to `build_items` in the
+same change as the code that needs it. What is stored is bounded (rule V6).
+
+Not stored, because the request path does not need them: knowledge documents a source loads from the pack,
+evaluation datasets and fixtures, the pack's tests, the policy file (it is built into the policy bundle), and
+Python code (the image is its only source, §10.1). An operator's command or a job reads those, given the pack
+directory or the bundle. The contract hash (ADR-004: the spec and the schemas) does not change when a template,
+a prompt or a gazetteer changes; the release's `content_hash` covers every file. So a release that changes
+only manifests, templates, prompts or gazetteers needs no new image.
+
 ---
 
 ## 3. `pack.yaml`
@@ -825,6 +850,8 @@ danang:  ["Da Nang", "Danang"]
 hcmc:    ["Ho Chi Minh City", "Saigon", "HCMC"]
 ```
 
+The registry stores the gazetteer's entries with the entity type (§2.1); the classifier reads them there.
+
 Built-in types need no manifest: `platform.date_expression`, `platform.number`, `platform.quantity`,
 `platform.email`.
 
@@ -1284,8 +1311,8 @@ and its release, which is in the registry. Nothing else states how they change t
   in-process pack enabled in this deployment matches its active release. (c) Once the new processes are up
   the pipeline activates the release. The registry revision changes; the new processes become ready; the old
   ones no longer match, become not ready and are drained. No request is served by code that does not match
-  the registry, and there is never a moment with no ready process. A release that changes only manifests
-  needs no new image and is activated as usual.
+  the registry, and there is never a moment with no ready process. A release that changes only manifests,
+  templates, prompts or gazetteers (§2.1) needs no new image and is activated as usual.
 - **Going back.** Activating a release deprecates the one before it, and the lifecycle (§9) has one way
   back to it, **reinstate** (`deprecated → active`). The procedure: (1) **suspend** the bad release with the
   kill switch (`platform.killswitch`) — the pack now has no active release, which is what reinstating
@@ -1449,6 +1476,7 @@ failure, each with a rule id, a file and a JSON path.
 | V3 | Every referenced file exists inside the pack; no absolute path, no `..` |
 | V4 | Every referenced JSON Schema is valid draft 2020-12 and sets `additionalProperties` explicitly on objects; `pattern` and every `patternProperties` key are RE2 syntax, for the same reason as SF11, and `unevaluatedProperties` is not used |
 | V5 | `platformCompat` includes the running platform version |
+| V6 | What is stored with an item stays small (§2.1): a template or prompt at most 256 KiB, the files of one item at most 1 MiB together, a gazetteer at most 5,000 canonical values and 20,000 aliases. The error names the file |
 
 **References**
 
@@ -1493,7 +1521,7 @@ failure, each with a rule id, a file and a JSON path.
 | SF6 | No tool input schema has a property whose name or description indicates free-form `sql`, `query_string`, `command`, `script`, `code`, or an unconstrained `url` (a `format: uri` property must carry an `enum` or a `pattern` anchored to a host) |
 | SF7 | HTTP tools: the URL host is literal; no argument placeholder appears in the scheme, host or port |
 | SF8 | `egress.allowedHosts` contains no wildcard-only entry and no IP literal in a private range unless the pack is `trusted_in_process`; a tool using `auth.mode: transaction_token` lists only first-party hosts (`AEP_FIRST_PARTY_HOSTS`) |
-| SF9 | Policy file: package is `aep.packs.<pack id>`; defines only `deny` and `require_approval`; uses no network, runtime or crypto built-ins; `opa test` passes |
+| SF9 | Policy file (04 §4.4): package is `aep.packs.<pack id>`; defines only `deny` — as `deny contains "<name>" if …`, the name a literal matching `^[a-z][a-z0-9_]{0,62}$` — and `require_approval` — as `require_approval if …` with `default require_approval := false`, never another value; no function and no ref head; no import of or reference to `data.aep.authz`, nor to `data` or `data.aep` whole or by a computed key; only built-in functions on the allow-list of 04 §4.4, which the engine enforces through a capabilities file (`opa check --capabilities`, `opa test --capabilities`) for the policy file and its tests alike — no network, no runtime, no clock, no randomness, no output; `opa test` passes within 30 seconds. The structural checks walk `opa parse`'s AST. Only the Rego files directly under `policies/` are read, and only `policy.rego` reaches the served bundle. A pack's rules are read only for decisions about the pack's own capabilities, tools and knowledge sources (04 §4.3). A host with no OPA command line cannot check the file, so the pack does not validate there |
 | SF10 | Knowledge source with `loader.type: local_files`: `defaultAcl` non-empty; `classification` set; no `aclSync`; `parser` is `markdown` |
 | SF11 | Every regular expression a pack supplies — an intent's `patterns` and `excludePatterns`, an entity type's `mentionPatterns` and the `pattern` of a `regex` extractor — compiles with `aep.common.patterns.compile_pattern`, the engine that also runs it: **RE2**, whose matching time is linear in the text however the pattern is written (so a nested quantifier such as `(a+)+$` is harmless, and no heuristic is needed). RE2 syntax has no lookahead, lookbehind, backreferences, possessive quantifiers or atomic groups; a pattern with one is refused, the message naming what the engine found. A pattern is at most 500 characters; at most 20 patterns per intent and 5 per entity type; every `mentionPatterns` entry has a named group `value`; an intent has at least one pattern or one example |
 | SF12 | No manifest, prompt, template or fixture contains a string matching a secret pattern |

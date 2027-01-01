@@ -33,6 +33,7 @@ from aep.storage.repositories.admin import ChangeRecord, LockRecord
 from tests.support.admin_store import CheckViolation, MemoryAdminStore, RecordingAudit
 from tests.support.context import make_ctx
 from tests.support.determinism import FixedClock, SequentialIds
+from tests.support.policy import GrantedPermissions, static_policy
 from tests.support.registry import registry_with
 from tests.support.tokens import TokenFactory
 
@@ -89,11 +90,16 @@ class World:
         async def catalogue() -> Any:
             return CATALOGUE
 
+        # The engine decides who may decide a change (WP-3.1): the static baseline, on the permissions each
+        # context below is given — granted to its subject in its tenant.
+        self.permissions = GrantedPermissions()
+        self.policy, _, self.decisions = static_policy(self.settings, self.clock, self.permissions)
         self.changes = ChangeService(
             self.store,
             self.settings,
             self.clock,
             self.audit,
+            policy=self.policy,
             catalogue=catalogue,
             on_bindings_changed=self.dropped.append,
             on_settings_changed=self.dropped.append,
@@ -144,6 +150,7 @@ class World:
         """A person signed in just now on this world's clock, holding `permissions` in their tenant."""
         context = make_ctx(user, factory=self.tokens, **overrides)
         principal = context.principal.model_copy(update={"permissions": frozenset(permissions)})
+        self.permissions.grant(principal.tenant_id, principal.principals()[0], principal.permissions)
         return context.model_copy(update={"principal": principal})
 
     def machine(self, user: str = "dave") -> RequestContext:

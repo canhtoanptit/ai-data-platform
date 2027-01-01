@@ -150,6 +150,32 @@ CASES: list[Case] = [
             lambda d: d["properties"].update(place={"$ref": "https://example.com/x.json"}),
         ),
     ),
+    # V6 ------------------------------------------------------------------------------------------
+    case("template-over-256-kib", "V6", "valid_minimal", _with_template("x" * (256 * 1024 + 1))),
+    case(
+        "files-of-one-item-over-1-mib",
+        "V6",
+        "valid_minimal",
+        *(
+            write(f"templates/weather-current.{lang}.md.j2", "x" * (250 * 1024))
+            for lang in ("aa", "bb", "cc", "dd")
+        ),
+        _with_template("x" * (250 * 1024)),
+    ),
+    case(
+        "gazetteer-over-5000-values",
+        "V6",
+        "valid_minimal",
+        write_yaml("entities/locations.yaml", {f"v{n}": [f"alias {n}"] for n in range(5001)}),
+    ),
+    case(
+        "gazetteer-over-20000-aliases",
+        "V6",
+        "valid_minimal",
+        write_yaml(
+            "entities/locations.yaml", {f"v{n}": [f"alias {n} {k}" for k in range(4001)] for n in range(5)}
+        ),
+    ),
     # V5 ------------------------------------------------------------------------------------------
     case(
         "compat-excludes-platform",

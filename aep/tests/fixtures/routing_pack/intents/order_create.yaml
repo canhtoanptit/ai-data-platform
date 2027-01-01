@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.order_create
+  version: 1.0.0
+  owner: platform-samples
+  title: Place an order
+  description: The user orders a catalogue item.
+spec:
+  strategy: single
+  capabilities:
+  - rt.order.create
+  examples:
+  - Place an order for SKU-1042
+  - I want to order SKU-2001
+  - Create a purchase order for SKU-3005
+  - Order SKU-1500 please
+  - Purchase SKU-777 for the warehouse
+  - Raise an order for SKU-1200
+  - Can you order SKU-4100 for me
+  - New purchase order for SKU-9000
+  negativeExamples: []
+  patterns:
+  - \b(order|purchase)\b
+  excludePatterns: []
+  entities:
+  - name: sku
+    type: rt.sku
+    required: true
+    mapsTo: sku
+    prompt:
+      en: Which SKU do you want to order?

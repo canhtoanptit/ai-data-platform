@@ -29,7 +29,7 @@ from alembic.config import Config
 from psycopg.conninfo import make_conninfo
 
 from aep.common.settings import Settings
-from aep.devtools.seed import DEV_TENANTS, SERVICE_CLIENT, SeedReport, seed
+from aep.devtools.seed import DEV_TENANTS, MODEL_PROFILES, SERVICE_CLIENT, SeedReport, seed
 from aep.storage.engine import Engines
 from aep.storage.session import PLATFORM_TENANT
 
@@ -42,8 +42,15 @@ UP = "run `make aep-up`, then `make aep-test-int`"
 # Rows the cleanup keeps; `reseed()` puts them back when a test changed one.
 SEED_TENANTS: tuple[str, ...] = (PLATFORM_TENANT, *(tenant for tenant, _ in DEV_TENANTS))
 SEED_SERVICE_CLIENT = SERVICE_CLIENT[0]
+SEED_MODEL_PROFILES: tuple[str, ...] = tuple(name for name, _purpose, _pin in MODEL_PROFILES)
 _KEPT_TABLES = frozenset(
-    {"control.tenants", "control.role_bindings", "control.service_clients", "control.registry_revision"}
+    {
+        "control.tenants",
+        "control.role_bindings",
+        "control.service_clients",
+        "control.registry_revision",
+        "control.model_profiles",
+    }
 )
 
 
@@ -114,6 +121,9 @@ def admin_conn_sync() -> Iterator[psycopg.Connection[tuple[object, ...]]]:
         yield conn
 
 
+NO_MODEL_GATEWAY = "http://127.0.0.1:9/v1"  # the discard port: nothing answers there
+
+
 def database_settings() -> Settings:
     """`Settings` whose pools reach `aep_test` as the platform's own roles (development passwords)."""
     server = admin_server()
@@ -128,6 +138,11 @@ def database_settings() -> Settings:
         db_ops_url=url("asyncpg", "aep_ops"),
         db_migrations_url=url("psycopg", "aep_migrator"),
         db_purge_url=url("asyncpg", "aep_purge"),
+        # No integration or security test reaches a model gateway (plan rule 22): the container built from
+        # these settings has the scripted `FakeModelGateway`, and the address is one where nothing listens, so
+        # a test that builds the real client by mistake fails instead of quietly using the local stack's mock.
+        model_gateway="fake",
+        model_gateway_url=NO_MODEL_GATEWAY,
     )
 
 
@@ -201,6 +216,10 @@ def clean() -> None:
             )
             # The operator tenant of the test settings is `acme`, one of the development tenants.
             conn.execute("delete from control.tenants where tenant_id <> all(%s)", seed_tenants)
+            # The seven profiles of the seed stay; one a test added goes (WP-2.2).
+            conn.execute(
+                "delete from control.model_profiles where name <> all(%s)", [list(SEED_MODEL_PROFILES)]
+            )
 
 
 def sqlstate(exc: BaseException) -> str | None:

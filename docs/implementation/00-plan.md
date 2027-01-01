@@ -253,7 +253,7 @@ aep/
   src/aep/                     # module map: 05 §1
     schemas/{manifests,semantic}/   # package data: generated manifest schemas (committed) and the six fixed semantic ones
   migrations/versions/         # 0001 … 0014
-  policies/platform/           # authz.rego, authz_test.rego
+  policies/platform/           # authz.rego, system_authz.rego (the engine's own interface) and their tests
   tests/{unit,integration,security,e2e}/   tests/support/   tests/fixtures/
 console/
   server/                      # package aep_console; its own pyproject.toml; imports nothing from aep
@@ -295,6 +295,13 @@ for this repository.
    exist, a requirement is contradictory — do the part that is unambiguous, then stop and report. Do not invent
    a workaround for a security or correctness requirement.
 7. Do not implement anything listed under **Out of scope**, even if it looks easy.
+7a. **A change takes effect by a new version, never by a reset.** A pack whose content changes gets a higher
+    `metadata.version`, and so does every item in it (an item version belongs to one release, 08 §9): the
+    registry refuses changed content at a version it already holds, and that refusal is the platform working.
+    The schema changes by a new migration; from WP-3.1 on, an earlier migration is not edited. Do not drop,
+    recreate or truncate a database, a volume or a table of the shared stack to get past either — the
+    development database included. If you believe a reset is needed, stop and report. The documents' examples
+    keep `1.0.0`; the sample pack in the repository may be ahead of them.
 
 ### 3.3 Code
 
@@ -322,6 +329,10 @@ for this repository.
 16. Every tenant-scoped query takes `tenant_id` explicitly **and** runs inside a tenant session. Both.
 17. No security check may be stubbed, skipped, feature-flagged off or deferred with a `TODO`. If a dependency is
     not built yet, the work package says which port and which fail-closed placeholder to use.
+    **Serving a request never opens a pack's files.** Read what the registry stored (08 §2.1): the resolved
+    schemas, a gazetteer's `spec.values`, a template's or prompt's text in the item's `files`. A manifest file the
+    request path needs that the installer does not yet store is added to `build_items` in the same change, never
+    read from disk. `tests/unit/test_packs_directory_guard.py` fails a module that does.
 18. Comments explain *why*, not *what*, in the existing style of this repository.
 
 ### 3.4 Tests
@@ -330,9 +341,10 @@ for this repository.
 20. Markers: `unit` (no I/O, no network, no database), `integration` (needs Postgres, OPA or Valkey from
     Compose), `security` (the S- and T-scenarios; may need services), `e2e` (needs the full stack).
     Integration tests use the database `aep_test`, never `aep`.
-21. A test that needs a service **skips with a clear reason** when the service is unreachable, in the existing
-    style of `api/tests`. It never fails for that reason and is never silently omitted in CI — CI starts the
-    services.
+21. A test marked `integration` or `security` **fails** with a clear reason when a service it needs —
+    Postgres, OPA, Valkey — is unreachable. It never skips: a skipped test reads as green. CI starts all three.
+    An `e2e` test needs the whole stack and may skip with a clear reason on a machine where the stack is not
+    up; a milestone's exit check runs the e2e folder with the stack up and accepts no skip.
 22. No test may depend on a real model provider. Use `FakeModelGateway` (unit, integration) or the mock model
     behind LiteLLM (e2e).
 23. Coverage of `aep/src/aep` (excluding `devtools`) stays at or above 85 %.
@@ -356,7 +368,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 |---|---|---|---|
 | `FixedClock`, `SequentialIds` | `aep/tests/support/determinism.py` | WP-0.1 | Deterministic time and ids |
 | `settings` fixture | `aep/tests/conftest.py` | WP-0.1 | `Settings` for `AEP_ENV=test` |
-| `db`, `tenant_session`, `reseed` fixtures | `aep/tests/conftest.py`, `aep/tests/support/db.py` | WP-0.3 | Migrated `aep_test`, visible to the unit, integration, security and end-to-end tests alike. Tables are emptied between tests **except the seed rows** — `_platform`, the development tenants, their `platform` bindings, the registered service client — which `reseed` restores if a test removed them |
+| `db`, `tenant_session`, `reseed` fixtures | `aep/tests/conftest.py`, `aep/tests/support/db.py` | WP-0.3 | Migrated `aep_test`, visible to the unit, integration, security and end-to-end tests alike. Tables are emptied between tests **except the seed rows** — `_platform`, the development tenants, their `platform` bindings, the registered service client — which `reseed` restores if a test removed them. The settings these fixtures give a container name the fake model gateway and a gateway address where nothing listens (rule 22): an integration or security test never reaches the local stack's mock model server, which only the `e2e` tests use |
 | `counters` | `aep/src/aep/observability/counters.py` | WP-0.3 | `inc`, `value`, `reset`: in-process counters a test can read before the metrics module exists. WP-7.1 exports them as the metrics of the same name |
 | `rls()`, `apply_grants()` | `aep/migrations/_helpers.py` | WP-0.3 | The two row policies of a tenant table, and the grant block that is safe at any revision (03 §2.1, §12). Every migration that creates a tenant table uses both |
 | `CapabilityCall`, `CapabilityResult`, the preflight results | `aep/src/aep/common/capabilities.py` | WP-3.3 | The types every caller of the invoker speaks in, below the layer the invoker is in (05 §7) |
@@ -375,6 +387,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `FakeToolContext`, `assert_tool_contract`, `load_manifest` | `aep/src/aep/sdk/testing.py` | WP-1.4 | What a pack's own tests use (08 §11.2). Also the context every platform test of a tool uses until the gateway builds a real one |
 | `FakeModelGateway` | `aep/src/aep/models/fake.py` | WP-2.2 | Scripted model responses |
 | `FakeEntityResolver` | `aep/tests/support/entities.py` | WP-2.4 | An `EntityResolver` scripted per (entity type, mention) — routing tests need no backing system |
+| `RoutingHarness`, `routing_pack` | `aep/tests/support/routing.py`; `aep/tests/fixtures/routing_pack/` | WP-2.4 | The request pipeline with the real router over an in-memory registry (`registry_with`), the static policy engine recording on `aep_test`, a scripted model and a scripted entity resolver — `await h.ask("…", user="alice")`; and the manifest-only pack it routes over: one capability per execution type, a plan intent, a workflow whose step is tier R3, a lookup entity, two intents with no patterns |
 | `StaticPolicyDecisionPoint` | `aep/src/aep/policies/static.py` | WP-3.1 | Role-based decisions in Python for unit tests; refused outside `AEP_ENV=test` |
 | `testing_pack` | `aep/tests/fixtures/testing_pack/` | WP-3.2 | Test-only tools: `testing.echo`, `testing.flaky`, `testing.malformed`, `testing.slow`, `testing.write`; WP-3.3 adds `testing.search` and the `lookup` entity type `testing.person`; WP-6.5 adds the semantic model `testing.metrics`, its three tools and `testing.analyst_agent` |
 | `FakeCube` | `aep/tests/support/fake_cube.py` | WP-6.5 | A semantic layer in memory behind `httpx.MockTransport`: verifies the caller's transaction token and applies row- and column-level rules a test supplies, so access tests need no running Cube |
@@ -393,6 +406,7 @@ Built up by the early work packages and used by all later ones. Do not create pa
 | `valid_action` pack | `aep/tests/fixtures/packs/valid_action/` | WP-1.2 | A clean pack with a governed action declared in full — routes, acknowledgements, escalation, evidence, `reconcile`, a compensation, an agent with `mayPropose` — that meets rules SF1, SF20–SF26, C6, C12 and K12 |
 | Write-outcome test tools | `aep/tests/fixtures/testing_pack/` | WP-3.2, WP-5.6, WP-5.8 | `testing.write_slow` (a write that happens and is not answered, WP-3.2); `testing.write_then_timeout` with its idempotent, reconcilable and bare capabilities and the look-up `testing.unknown.find` (WP-5.6); `testing.proposing_agent` and `testing.untrusted_read` (WP-5.8) |
 | `ConfirmationReplies`, `ProposalStore`, `ProposalSink`, `Notifier`, `EngineSignals` | `aep/src/aep/common/ports.py` | WP-2.1 (the first two), WP-5.1 (`EngineSignals`), WP-5.7, WP-5.8 | Ports with fail-closed placeholders until milestone 5 supplies the real ones: no reply is ever a confirmation, no proposal can be started, no proposal is kept, nothing is sent |
+| `valkey_test_url`, `flush_test_valkey` | `aep/tests/support/valkey.py` (used by the `container` fixture in `aep/tests/conftest.py`) | WP-2.1 | Tests that touch Valkey use database 15, emptied before each test, never the database 0 of the running platform: a test's clock is fixed in the past, and the platform's own rate-limit buckets carry the same key names |
 | `valid_plan` pack | `aep/tests/fixtures/packs/valid_plan/` | WP-1.2 | A clean pack with a plan intent, a plan example, and routing and planner suites that meet rules K10 and K11 |
 | `TextGuard` / `NullTextGuard` | `aep/src/aep/common/ports.py` | WP-2.3 | The guard applied to model-written request text (a stand-alone wording, the parts of a compound request); the real one arrives in WP-6.4 |
 | `mcp_stub` | `aep/tests/support/mcp_stub.py` | WP-8.3 | A small MCP server whose tool description can be changed mid-test |

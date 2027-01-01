@@ -1,7 +1,7 @@
 """In-process counters, until the metrics module exists (WP-7.1 exports these under the same names).
 
-A counter is a name and a set of labels: `inc("platform_audit_copy_failed", event_type="auth.denied")`. Tests
-read them with `value` and start clean with `reset`. Labels carry identifiers and codes, never content.
+A counter is a name and a set of labels: `inc("aep_auth_unavailable_total", dependency="keys")`. Tests read
+them with `value` and start clean with `reset`. Labels carry identifiers and codes, never content.
 """
 
 import threading

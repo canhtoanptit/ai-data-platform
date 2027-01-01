@@ -432,5 +432,5 @@ class AuditEmitter:
                 tenant_id=event.tenant_id,
                 error=type(exc).__name__,
             )
-            counters.inc("platform_audit_copy_failed")
+            counters.inc("aep_audit_platform_copy_failed_total")
             return None

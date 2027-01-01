@@ -4,13 +4,14 @@ valid, and it was written for this platform."""
 import re
 from typing import Any
 
+import yaml
 from packaging.specifiers import InvalidSpecifier, SpecifierSet
 from packaging.version import InvalidVersion, Version
 
 from aep.common.schemas import check_pack_schema
 from aep.registry.contract_hash import Contract, breaking_changes
 from aep.registry.issues import Issue, error
-from aep.registry.loader import PackBundle, normalise, referenced_files, unsafe_reason
+from aep.registry.loader import PackBundle, normalise, referenced_files, stored_files, unsafe_reason
 from aep.registry.rules.context import (
     ID_RE,
     PACK_ID_RE,
@@ -152,6 +153,69 @@ def rule_V3(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
+# What a stored file may weigh (08 §2). The loader's own bound for any text file, 1 MiB (V1), is looser and
+# stays: a knowledge document or a dataset is not stored with an item, a template or a prompt is.
+MAX_STORED_FILE_BYTES = 256 * 1024
+MAX_ITEM_FILES_BYTES = 1024 * 1024
+MAX_GAZETTEER_VALUES = 5_000
+MAX_GAZETTEER_ALIASES = 20_000
+
+
+def rule_V6(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """What is stored with an item stays small: a template or prompt at most 256 KiB, the files of one item
+    at most 1 MiB together, a gazetteer at most 5,000 values and 20,000 aliases."""
+    out: list[Issue] = []
+    for manifest in bundle.manifests:
+        if manifest.model is None:
+            continue
+        sizes = {path: len(text.encode("utf-8")) for path, text in stored_files(bundle, manifest).items()}
+        for path, size in sizes.items():
+            if size > MAX_STORED_FILE_BYTES:
+                out.append(
+                    error(
+                        "V6",
+                        path,
+                        "",
+                        f"{size} bytes; a file stored with its item is at most {MAX_STORED_FILE_BYTES}",
+                    )
+                )
+        if sum(sizes.values()) > MAX_ITEM_FILES_BYTES:
+            biggest = max(sizes, key=lambda path: sizes[path])
+            out.append(
+                error(
+                    "V6",
+                    biggest,
+                    "",
+                    f"{manifest.file} names {len(sizes)} files of {sum(sizes.values())} bytes together; "
+                    f"the files of one item are at most {MAX_ITEM_FILES_BYTES} (this is the largest)",
+                )
+            )
+        if manifest.kind == "EntityType" and manifest.model.spec.gazetteer:
+            out.extend(_gazetteer_size(bundle, manifest.model.spec.gazetteer))
+    return out
+
+
+def _gazetteer_size(bundle: PackBundle, rel: str) -> list[Issue]:
+    text = bundle.texts.get(normalise(rel)) if unsafe_reason(rel) is None else None
+    try:
+        document = yaml.safe_load(text) if text is not None else None
+    except yaml.YAMLError:
+        return []  # V1 reports a file that does not parse
+    if not isinstance(document, dict):
+        return []
+    aliases = sum(len(v) for v in document.values() if isinstance(v, list))
+    out: list[Issue] = []
+    if len(document) > MAX_GAZETTEER_VALUES:
+        out.append(
+            error("V6", rel, "", f"{len(document)} values; a gazetteer has at most {MAX_GAZETTEER_VALUES}")
+        )
+    if aliases > MAX_GAZETTEER_ALIASES:
+        out.append(
+            error("V6", rel, "", f"{aliases} aliases; a gazetteer has at most {MAX_GAZETTEER_ALIASES}")
+        )
+    return out
+
+
 def _unclosed_objects(schema: Any) -> list[str]:
     bad: list[str] = []
     for path, node in walk(schema):
@@ -199,4 +263,11 @@ def rule_V5(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return []
 
 
-RULES: list[Rule] = [("V1", rule_V1), ("V2", rule_V2), ("V3", rule_V3), ("V4", rule_V4), ("V5", rule_V5)]
+RULES: list[Rule] = [
+    ("V1", rule_V1),
+    ("V2", rule_V2),
+    ("V3", rule_V3),
+    ("V4", rule_V4),
+    ("V5", rule_V5),
+    ("V6", rule_V6),
+]

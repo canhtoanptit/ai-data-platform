@@ -46,6 +46,14 @@ TENANT_DATA_MAP: tuple[Store, ...] = (
     Store(table="control.subject_locks", on_purge="delete"),
     Store(table="control.admin_changes", on_purge="delete"),
     Store(table="runtime.subjects", on_purge="delete"),
+    # Conversations before what references them: `messages` and `requests` point at `conversations`.
+    Store(table="runtime.conversations", on_purge="delete"),
+    Store(table="runtime.messages", on_purge="delete"),
+    Store(table="runtime.requests", on_purge="delete"),
+    Store(table="runtime.model_calls", on_purge="delete"),
+    # Exported with the audit trail at offboarding (04 §5.2: "approval and decision records"); referenced by
+    # `runtime.tool_executions` (0005), which therefore comes after it.
+    Store(table="runtime.policy_decisions", on_purge="export_then_delete"),
     Store(table="audit.audit_events", on_purge="export_then_delete"),
 )
 

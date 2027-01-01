@@ -456,6 +456,8 @@ async def test_policy_exceptions_are_the_listed_ones(db: object) -> None:
         ("control.tenants", "tenant_control_read"),
         ("control.service_clients", "service_client_lookup"),
         ("audit.audit_events", "auditor_read"),
+        # WP-3.1: 03 §12 grants the export role the policy decisions (migration 0004).
+        ("runtime.policy_decisions", "auditor_read"),
     }
 
 

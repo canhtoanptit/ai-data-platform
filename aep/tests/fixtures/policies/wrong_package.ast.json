@@ -1,0 +1,72 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "authz"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "string",
+          "value": "x"
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "input"
+                },
+                {
+                  "type": "string",
+                  "value": "context"
+                },
+                {
+                  "type": "string",
+                  "value": "channel"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "value": "teams"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

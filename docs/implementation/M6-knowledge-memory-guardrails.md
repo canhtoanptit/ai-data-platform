@@ -1201,7 +1201,8 @@ it did not read — whoever wrote the text. Scenario T12 in full; security scena
   it is every string in the validated output **data** the template was rendered from, plus the template's
   source — not the rendered text, which would make every check pass. For a retrieval answer it holds the
   user's message, not the query planner's stand-alone question.
-- **Templates** (05 §13). `template_environment(kind)` builds the sandboxed environment
+- **Templates** (05 §13). A template's text always comes from the capability's stored `files` (08 §2.1); no
+  renderer, approval or proposal code opens a file of the pack. `template_environment(kind)` builds the sandboxed environment
   (`StrictUndefined`, no globals) with a `finalize`. It leaves `int`, `float`, `Decimal`, `bool` and
   `None` alone and converts anything else with `str()` first — a list or an object interpolated whole is
   escaped like a string, not printed raw. `markdown`: `sanitize_text`, replace

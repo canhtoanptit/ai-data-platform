@@ -1,0 +1,31 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.customers.search
+  version: 1.0.0
+  owner: platform-samples
+  title: Customer search
+  description: Search customers by name.
+spec:
+  domain: rt
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: rt_api.customers_search@1
+  inputSchema: schemas/customers-in.json
+  outputSchema: schemas/customers-out.json
+  authorization:
+    permission: rt.customers.search
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough

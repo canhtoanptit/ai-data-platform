@@ -172,7 +172,7 @@ async def test_emit_platform_failure_is_logged_counted_and_swallowed(monkeypatch
     monkeypatch.setattr(audit, "platform_session", broken_session)
     emitter = AuditEmitter(object(), clock=FixedClock(), id_factory=SequentialIds())  # type: ignore[arg-type]
     assert await emitter.emit_platform(_event()) is None
-    assert counters.value("platform_audit_copy_failed") == 1
+    assert counters.value("aep_audit_platform_copy_failed_total") == 1
     counters.reset()
 
 

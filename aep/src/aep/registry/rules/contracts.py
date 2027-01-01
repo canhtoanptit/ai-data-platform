@@ -416,6 +416,9 @@ def rule_C7(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
         covered = set(cap.spec.input_defaults) | {
             k for k, v in c_props.items() if isinstance(v, dict) and "default" in v
         }
+        if cap.spec.execution_type == "retrieval":
+            # 08 §4.1: `question` is filled from the user's message without the manifest saying so.
+            covered.add("question")
         for n, e in enumerate(spec.entities):
             target = e.maps_to or e.name
             covered.add(target)

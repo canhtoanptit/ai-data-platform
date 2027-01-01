@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: Agent
+metadata:
+  id: rt.briefer
+  version: 1.0.0
+  owner: platform-samples
+  title: Briefer
+  description: Writes a short briefing from revenue figures.
+spec:
+  purpose: Write a briefing
+  modelProfile: general-reasoning
+  prompt: prompts/briefer.md
+  allowedCapabilities:
+  - rt.sales.read
+  context: []
+  mayPropose: []
+  inputSchema: schemas/brief-in.json
+  outputSchema: schemas/brief-out.json
+  limits:
+    maxSteps: 8
+    maxToolCalls: 10
+    maxRuntimeSeconds: 90
+  memory:
+    sessionMemory: false
+    longTermMemory: false

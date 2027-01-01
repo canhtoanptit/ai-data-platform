@@ -255,6 +255,46 @@ async def test_requester_cannot_confirm(client: httpx.AsyncClient) -> None:
     assert await binding_row("globex", *SENSITIVE) is None
 
 
+async def denials_on_record(tenant: str, subject: str, action: str) -> list[tuple[list[str], int]]:
+    """The stored denials of `action` by `subject`, each with how many `policy.evaluated` events name it."""
+    async with admin_conn() as conn:
+        cursor = await conn.execute(
+            "select d.reasons, (select count(*) from audit.audit_events e"
+            " where e.event_type = 'policy.evaluated' and e.policy_decision_id = d.decision_id)"
+            " from runtime.policy_decisions d"
+            " where d.tenant_id = %s and d.subject_id = %s and d.action = %s and not d.allow",
+            [tenant, subject, action],
+        )
+        return [(list(row[0]), int(row[1])) for row in await cursor.fetchall()]
+
+
+async def test_a_self_approval_is_on_record(client: httpx.AsyncClient) -> None:
+    """Every `policy.denied` leaves a record (02 §12.5): the requester deciding their own change is refused
+    by the engine first, stored and audited, and told `change.self` as before."""
+    change_id = held(await post_bindings(client, "grace", "globex", add=[SENSITIVE]))
+    assert is_denied(await decide(client, change_id, "grace"), "change.self")
+    [(reasons, events)] = await denials_on_record("globex", GRACE, "admin_change.decide")
+    assert "change.self" in reasons and events == 1
+
+
+async def test_a_non_requesters_cancel_is_on_record(client: httpx.AsyncClient) -> None:
+    change_id = held(await post_bindings(client, "carol", "acme", add=[SENSITIVE]))
+    assert is_denied(await decide(client, change_id, "frank", "cancel"), "change.not_requester")
+    assert await denials_on_record("acme", FRANK, "admin_change.cancel") == [(["change.not_requester"], 1)]
+
+
+async def test_an_operator_permission_asked_for_from_outside_is_on_record(client: httpx.AsyncClient) -> None:
+    """A binding change naming an operator permission, asked for in globex — the suppression of the seeded
+    `role:platform_admin` binding of `platform.killswitch`, which has no effect there: the engine's
+    `tenants.manage` on the tenant acted on refuses it (`scope.operator_only`), stored and audited."""
+    refused = await post_bindings(
+        client, "grace", "globex", suppress=[("role:platform_admin", "platform.killswitch")]
+    )
+    assert is_denied(refused, "scope.operator_only"), refused.text
+    [(reasons, events)] = await denials_on_record("globex", GRACE, "tenants.manage")
+    assert "scope.operator_only" in reasons and events == 1
+
+
 async def test_second_admin_confirms(client: httpx.AsyncClient) -> None:
     assert "platform.audit.read" not in await permissions_of(client, "erin")
     change_id = held(await post_bindings(client, "carol", "acme", add=[SENSITIVE]))
@@ -1378,6 +1418,25 @@ async def test_numbers_a_request_may_carry(client: httpx.AsyncClient) -> None:
         assert response.status_code == status, (value, response.text)
         if status == 422:
             assert response.json()["reason"] == "if_match"
+
+
+async def test_switching_a_pack_of_a_tenant_that_does_not_exist_is_404(
+    client: httpx.AsyncClient, container: Container, tmp_path: Path
+) -> None:
+    """An operator enabling or disabling a pack for a tenant that does not exist: `404` both ways (disabling
+    answered 200 before), and no decision about a tenant that is not there."""
+    await install_packs(container.registry, tmp_path, "valid_minimal")
+    carol = as_admin(client, "carol")
+    for enabled in (True, False):
+        response = await client.put(
+            "/v1/admin/tenants/initech/packs/valid_minimal", headers=carol, json={"enabled": enabled}
+        )
+        assert (response.status_code, response.json()["code"]) == (404, "resource.not_found"), enabled
+    async with admin_conn() as conn:
+        cursor = await conn.execute(
+            "select count(*) from runtime.policy_decisions where resource_id = 'initech'"
+        )
+        assert (await cursor.fetchone()) == (0,)
 
 
 async def test_no_coercion_in_request_bodies(

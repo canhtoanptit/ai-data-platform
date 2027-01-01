@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.account_summary
+  version: 1.0.0
+  owner: platform-samples
+  title: Account summary
+  description: The user asks about a customer's account.
+spec:
+  strategy: single
+  capabilities:
+  - rt.account.read
+  examples:
+  - account summary for Acme
+  - Show me the account for Globex
+  - What is the account balance for Initech
+  - Account overview for Umbrella
+  - Give me the account summary of Hooli
+  - I need the account details for Stark Industries
+  - Open the account for Wayne Enterprises
+  - Account status for Wonka
+  negativeExamples: []
+  patterns:
+  - \baccount\b
+  excludePatterns: []
+  entities:
+  - name: customer
+    type: rt.customer
+    required: true
+    mapsTo: customer_id
+    prompt:
+      en: Which customer?

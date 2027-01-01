@@ -82,7 +82,8 @@ the API, and verification at the tool gateway.
 - **Evidence.** `render_evidence` loads each bound output, takes the value at the path, and renders a scalar
   as text cut at 200 characters or an array of scalars joined with `", "` cut at 500; `untrusted` is the
   producing output's `tainted` flag. Never rendered through a template engine: evidence values are data.
-- **Rendering** uses the capability's `approval.summaryTemplate` (a file) and `approval.consequences`
+- **Rendering** uses the capability's `approval.summaryTemplate` (a file: its text is in the capability's stored
+  `files`, `CapabilityView.files`, 08 §2.1 — never read from the pack directory) and `approval.consequences`
   (template strings) in a `SandboxedEnvironment` with `StrictUndefined`, variables = the resolved arguments.
   No model is involved. `display_payload` applies the capability's `redactInputFields`; the **hash is over the
   unredacted arguments** and was computed by the invoker.
@@ -1130,7 +1131,8 @@ as their own request. Scenario T19.
   run of tokens. Mark `# metric: aep_proposals_total` for `offered` and for `dropped` with the reason.
 - **Storing.** One `proposed_actions` row per kept candidate: `subject_id` from `ctx`, `arguments`,
   `arguments_hash = sha256_hex(canonical_json(arguments))`, `summary` rendered from the capability's
-  `proposal.summaryTemplate` in the sandboxed environment with `StrictUndefined`, `tainted` and
+  `proposal.summaryTemplate` (when it names a file, the text is in the capability's stored `files`, 08 §2.1, not
+  read from the pack directory) in the sandboxed environment with `StrictUndefined`, `tainted` and
   `taint_sources` as passed to `offer`, `expires_at = now + AEP_PROPOSAL_TTL_S`. Audit `proposal.offered`
   (capability, argument hash, taint).
 - **Where proposals surface.** `CapabilityResult` carries them from the agent to the caller. The response
@@ -1138,7 +1140,7 @@ as their own request. Scenario T19.
   compound request. For an agent run as a task of a planner plan they are discarded and counted as `dropped`
   with reason `not_top_level`. `arguments` in the response are display-redacted with the capability's
   `redactInputFields`.
-- **`consume(proposal_id, ctx, request_id)`** — step 7 of the handler: `update … set status = 'used',
+- **`consume(conn, *, tenant_id, subject_id, proposal_id, request_id)`** — the `ProposalStore` port of WP-2.1, which already calls it inside the accepting transaction (on that transaction's connection, after the idempotency row is won; a repeat of the same key never calls it, and a refusal rolls the whole acceptance back). This work package supplies the implementation, which must therefore run on the `conn` it is given and open no session of its own. It is step 7 of the handler: `update … set status = 'used',
   used_request_id = … where proposal_id = … and tenant_id = … and subject_id = … and status = 'offered' and
   expires_at > now returning …`. No row: distinguish by a second read — not the caller's or absent →
   `resource.not_found`; otherwise `conflict.state`. Recompute the argument hash and compare

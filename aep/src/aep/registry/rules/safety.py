@@ -1,7 +1,11 @@
 """Safety rules SF1-SF31 (08 §12). Every one is an error: a pack that breaks one does not become routable.
 
-SF9 (the policy file) needs OPA, WP-3.1: it is registered as a no-op until then so that no rule of the range
-is unaccounted for. SF13 reads the pack's Python as source and never imports it.
+SF9 (the policy file, 04 §4.4) runs the OPA command line through `aep.policies.bundle.check_pack_files`: the
+structure of the policy file from `opa parse`, then `opa check --strict` and `opa test` of the policy and its
+tests with a capabilities file that holds only the allowed built-in functions. A pack whose policy cannot be
+checked — no OPA command line on this host, or a run that does not finish within 30 seconds — does not
+validate: an unchecked policy file is not a checked one. SF13 reads the pack's Python as source and never
+imports it.
 """
 
 import ipaddress
@@ -14,6 +18,7 @@ from aep.common.hosts import is_external
 from aep.common.patterns import CompiledPattern, PatternError, compile_pattern, min_width
 from aep.common.schemas import PackSchemaValidator
 from aep.common.text import fold
+from aep.policies.bundle import POLICY_FILE, OpaUnavailableError, check_pack_files
 from aep.registry.issues import Issue, error
 from aep.registry.loader import PackBundle
 from aep.registry.manifests import Dimension, Measure, Segment
@@ -35,11 +40,24 @@ _PRINCIPAL_PREFIXES = ("role:", "group:", "user:")
 _FIRST_PARTY_PRINCIPALS = ("role:", "group:")
 
 
-def _noop(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    return []
+def rule_SF9(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """The policy file (04 §4.4): package `aep.packs.<pack id>`; only `deny contains "<literal>" if …` and
+    `require_approval if …` with `default require_approval := false`; no reference to the baseline; only the
+    allowed built-in functions, in the policy and its tests alike; and `opa test` passes within 30 seconds.
 
-
-rule_SF9 = _noop
+    Only the Rego files directly under `policies/` are the pack's policy and its tests; the command line sees
+    those and nothing else of the pack."""
+    texts = {
+        rel: text
+        for rel, text in bundle.texts.items()
+        if rel.startswith("policies/") and rel.endswith(".rego") and rel.count("/") == 1
+    }
+    if not texts:
+        return []
+    try:
+        return check_pack_files(texts, env.ix.pack_id)
+    except OpaUnavailableError as exc:
+        return [error("SF9", POLICY_FILE, "", f"the policy file cannot be checked here: {exc}")]
 
 
 def rule_SF13(bundle: PackBundle, env: RuleEnv) -> list[Issue]:

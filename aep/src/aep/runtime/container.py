@@ -6,6 +6,11 @@ with, the writer of the folded `auth.denied` events — and `aclose()` disposes 
 runs the writer and calls `aclose()` on shutdown. Tests build a container
 with fakes, or pass `keys=StaticJwksProvider(...)` and a fixed clock.
 
+The policy decision point (WP-3.1) is built here once: OPA over the container's HTTP client, or — only when
+`AEP_ENV=test` — the static rendering of the same rules. `PolicyService` records every decision on the
+request-path role; the revision watcher reads the running bundle and records each revision; the lifecycle
+reads the same bundle to activate a release that ships a policy file.
+
 The administration of WP-1.5 is wired here because it crosses layers by ports: `ChangeService` (`policies`)
 owns the kinds `role_bindings` and `settings`, and this module registers `pack_enable`, whose `apply` is the
 installer's `enable` — `policies` never imports `registry`. `LockService` (`auth`) cancels the subject's held
@@ -16,6 +21,9 @@ changes and counts who remains through two callables, and stops running work thr
 from dataclasses import dataclass
 
 import httpx
+from redis.asyncio import Redis
+from redis.asyncio.retry import Retry
+from redis.backoff import NoBackoff
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aep.auth.denials import AuditDenialSink, DenialAuditor
@@ -33,19 +41,53 @@ from aep.auth.subjects import DatabaseSubjectWriter, SubjectRegistry
 from aep.auth.tenant import TenantResolver
 from aep.auth.tenant_settings import SessionTenantReader, TenantSettingsCache
 from aep.auth.verifier import TokenVerifier
+from aep.common.cache import TenantCache
 from aep.common.clock import Clock, SystemClock
-from aep.common.ports import NoDurableWorkflows, PermissionCatalogue, WorkflowCanceller
+from aep.common.errors import PlatformError
+from aep.common.ports import (
+    NoConfirmationReplies,
+    NoDurableWorkflows,
+    NoProposalStore,
+    NullTextGuard,
+    PermissionCatalogue,
+    WorkflowCanceller,
+)
 from aep.common.settings import Settings
 from aep.common.types import JsonValue
+from aep.intent.composite import CompositeClassifier
+from aep.intent.examples import ExampleIndexes
+from aep.intent.model_classifier import ModelClassifier
+from aep.memory.context_window import ContextWindow
+from aep.memory.conversations import ConversationService
+from aep.models.fake import NO_INTENT_REPLY, FakeModelGateway, is_intent_prompt
+from aep.models.litellm_gateway import LiteLLMGateway
+from aep.models.ports import ModelGateway
+from aep.models.profiles import DatabaseProfileLoader, ProfileRepository, TenantModelPolicy
+from aep.models.usage import UsageRecorder
+from aep.observability import counters
 from aep.observability.audit import AuditEmitter
 from aep.policies.bindings import IMPACT_WINDOW, ApplyActor, Problem, count_admin_holders, subject_principals
 from aep.policies.changes import ACCESS_ADMIN, TENANTS_MANAGE, ChangeKind, ChangeService, Check
+from aep.policies.denials import AuditDecisionEventSink, DenialFolder
+from aep.policies.opa import OpaPolicyDecisionPoint
 from aep.policies.permissions import DatabaseBindingReader, PermissionResolver
+from aep.policies.ports import PolicyDecisionPoint
+from aep.policies.revision import DatabaseBundleLedger, PolicyRevisionWatcher
 from aep.policies.scopes import sensitive_defaults
+from aep.policies.service import DatabaseDecisionRecorder, PolicyService
+from aep.policies.static import StaticPolicyDecisionPoint
 from aep.registry.installer import Confirmation, RegistryServices, build_registry
+from aep.registry.snapshot import RegistryCache
+from aep.routing.entity_resolution import NullEntityResolver
+from aep.routing.service import RoutingService
+from aep.routing.thresholds import T_HIGH, T_LOW
+from aep.runtime.ports import NullExecutor, TemplateResponder, Understanding
+from aep.runtime.service import RequestService
+from aep.runtime.understanding import ClassifierUnderstanding
 from aep.storage.engine import Engines
 from aep.storage.repositories.admin import AdminStore
 from aep.storage.repositories.tenants import TenantRepository
+from aep.storage.session import PLATFORM_TENANT
 
 
 @dataclass
@@ -65,14 +107,25 @@ class Container:
     denials: DenialAuditor
     permissions: PermissionResolver
     registry: RegistryServices
+    policy: PolicyService
+    policy_revision: PolicyRevisionWatcher
+    policy_denials: DenialFolder
     admin: AdminStore
     changes: ChangeService
     lock_service: LockService
     service_client_admin: ServiceClientAdmin
     canceller: WorkflowCanceller
+    valkey: Redis
+    cache: TenantCache
+    conversations: ConversationService
+    requests: RequestService
+    models: ModelGateway
 
     async def aclose(self) -> None:
+        if isinstance(self.models, LiteLLMGateway):
+            await self.models.aclose()
         await self.http.aclose()
+        await self.valkey.aclose()
         await self.engines.dispose()
 
 
@@ -110,7 +163,12 @@ def build_container(
     permissions = PermissionResolver(
         DatabaseBindingReader(engines), clock, settings, revision=lambda: registry.cache.revision
     )
-    registry = build_registry(engines, settings, clock, audit, on_change=permissions.invalidate)
+    pdp = build_policy_decision_point(settings, http)
+    registry = build_registry(engines, settings, clock, audit, on_change=permissions.invalidate, bundle=pdp)
+    policy_denials = DenialFolder(AuditDecisionEventSink(audit, engines), clock)
+    policy = build_policy_service(
+        pdp, engines, audit, permissions, tenants, settings, clock, folder=policy_denials
+    )
     locks = LockCheck(DatabaseLockLoader(engines), clock, cache_seconds=settings.subject_lock_cache_s)
     admin = AdminStore(engines)
     administration = build_administration(
@@ -119,10 +177,17 @@ def build_container(
         clock,
         audit,
         registry,
+        policy=policy,
         permissions=permissions,
         tenants=tenants,
         locks=locks,
         service_clients=service_clients,
+    )
+    valkey = valkey_client(settings.valkey_url)
+    models = build_model_gateway(settings, engines, clock, tenants)
+    understanding = build_understanding(models, registry, clock)
+    conversations, requests = build_request_stage(
+        engines, clock, audit, registry.cache, policy, understanding
     )
     return Container(
         settings=settings,
@@ -147,11 +212,156 @@ def build_container(
         denials=DenialAuditor(AuditDenialSink(audit, engines), clock),
         permissions=permissions,
         registry=registry,
+        policy=policy,
+        policy_revision=PolicyRevisionWatcher(pdp, DatabaseBundleLedger(engines, clock), clock),
+        policy_denials=policy_denials,
         admin=admin,
         changes=administration.changes,
         lock_service=administration.lock_service,
         service_client_admin=administration.service_client_admin,
         canceller=administration.canceller,
+        valkey=valkey,
+        cache=tenant_cache(valkey),
+        conversations=conversations,
+        requests=requests,
+        models=models,
+    )
+
+
+def build_policy_decision_point(
+    settings: Settings, http: httpx.AsyncClient
+) -> OpaPolicyDecisionPoint | StaticPolicyDecisionPoint:
+    """OPA, or the static rules — the latter only when `AEP_ENV=test` (the settings refuse it elsewhere, and
+    the static engine refuses again)."""
+    if settings.policy_engine == "static":
+        return StaticPolicyDecisionPoint(env=settings.env)
+    return OpaPolicyDecisionPoint(settings.opa_url, http, timeout_ms=settings.policy_timeout_ms)
+
+
+def build_policy_service(
+    pdp: PolicyDecisionPoint,
+    engines: Engines,
+    audit: AuditEmitter,
+    permissions: PermissionResolver,
+    tenants: TenantSettingsCache,
+    settings: Settings,
+    clock: Clock,
+    *,
+    folder: DenialFolder | None = None,
+) -> PolicyService:
+    async def residency(tenant_id: str) -> str:
+        tenant = await tenants.get_tenant(tenant_id)
+        if (
+            tenant is None
+        ):  # resolved at authentication a moment ago: gone only if the row went with the cache
+            raise PlatformError("auth.tenant_unresolved")
+        return tenant.data_residency
+
+    return PolicyService(
+        pdp, DatabaseDecisionRecorder(engines, audit), permissions, residency, settings, clock, folder=folder
+    )
+
+
+class CachedTenantModelPolicy:
+    """What the gateway checks a call against (04 §9.3), read from the tenant cache: the tenant's ceiling for
+    data sent to a model outside the platform, and where its data may be processed. The platform's own
+    account (`_platform`) has no tenant row and no ceiling."""
+
+    def __init__(self, tenants: TenantSettingsCache) -> None:
+        self._tenants = tenants
+
+    async def read(self, tenant_id: str) -> TenantModelPolicy | None:
+        if tenant_id == PLATFORM_TENANT:
+            return None
+        tenant = await self._tenants.get_tenant(tenant_id)
+        if tenant is None:
+            # A call for a tenant that does not exist is refused, not waved through without a ceiling.
+            raise PlatformError("auth.tenant_unresolved")
+        return TenantModelPolicy(
+            max_classification_external=tenant.settings.model_policy.max_classification_external,
+            data_residency=tenant.data_residency,
+        )
+
+
+def build_model_gateway(
+    settings: Settings, engines: Engines, clock: Clock, tenants: TenantSettingsCache
+) -> ModelGateway:
+    """The one gateway of the process. `fake` is allowed only when `AEP_ENV=test` (the settings refuse it
+    elsewhere). The fake one is scripted for the one call every text request makes: the classifier prompt gets
+    "no intent", as the mock model server's default does (05 §12.4); a test that wants more builds its own."""
+    if settings.model_gateway == "fake":
+        return FakeModelGateway([(is_intent_prompt, NO_INTENT_REPLY)])
+    return LiteLLMGateway(
+        base_url=settings.model_gateway_url,
+        api_key=settings.model_gateway_key,
+        profiles=ProfileRepository(DatabaseProfileLoader(engines), clock),
+        tenant_policy=CachedTenantModelPolicy(tenants),
+        usage=UsageRecorder(engines),
+        clock=clock,
+        default_timeout_seconds=float(settings.model_timeout_seconds),
+        embedding_dim=settings.embedding_dim,
+    )
+
+
+def build_understanding(models: ModelGateway, registry: RegistryServices, clock: Clock) -> Understanding:
+    """The classifier cascade as the pipeline's `Understanding` port (05 §3). `NullTextGuard` stands in for
+    the injection guard until WP-6.4 registers the real one; `T_HIGH` and `T_LOW` are routing's own
+    (`aep.routing.thresholds`), which this passes in."""
+    classifier = CompositeClassifier(
+        models,
+        ExampleIndexes(clock),
+        ModelClassifier(models, guard=NullTextGuard()),
+        t_high=T_HIGH,
+        t_low=T_LOW,
+    )
+    return ClassifierUnderstanding(classifier, registry.cache, t_low=T_LOW)
+
+
+def build_request_stage(
+    engines: Engines,
+    clock: Clock,
+    audit: AuditEmitter,
+    registry: RegistryCache,
+    policy: PolicyService,
+    understanding: Understanding,
+) -> tuple[ConversationService, RequestService]:
+    """The conversation endpoints and the request pipeline. Routing is `RoutingService`; the executor and the
+    responder are the null stages until WP-3.3 supplies the real ones, so a request is accepted, understood,
+    routed and stored, and what would run answers truthfully that execution is not built yet. The entity
+    resolver is the null one (everything is not found) until the invoker exists (WP-3.3)."""
+    router = RoutingService(registry, policy, understanding, NullEntityResolver(), clock)
+    return ConversationService(engines, clock, audit), RequestService(
+        engines,
+        clock,
+        audit,
+        router=router,
+        executor=NullExecutor(),
+        responder=TemplateResponder(),
+        replies=NoConfirmationReplies(),
+        proposals=NoProposalStore(),
+        window=ContextWindow(engines, clock),
+    )
+
+
+def valkey_client(url: str) -> Redis:
+    """The client of Valkey. No connection is made here; a read or write that cannot connect fails within half
+    a second and is not retried: the callers (the cache, the rate limiter) treat an unreachable Valkey as a
+    miss or as fail-open, and a retry with back-off would make every request wait for it."""
+    return Redis.from_url(
+        url,
+        socket_connect_timeout=0.5,
+        socket_timeout=0.5,
+        retry=Retry(NoBackoff(), 0),
+        health_check_interval=0,
+    )
+
+
+def tenant_cache(client: Redis) -> TenantCache:
+    """The tenant cache; a value found under another tenant's name is counted in
+    `aep_cache_tenant_mismatch_total`."""
+    return TenantCache(
+        client,
+        on_mismatch=lambda namespace: counters.inc("aep_cache_tenant_mismatch_total", namespace=namespace),
     )
 
 
@@ -170,6 +380,7 @@ def build_administration(
     audit: AuditEmitter,
     registry: RegistryServices,
     *,
+    policy: PolicyService,
     permissions: PermissionResolver,
     tenants: TenantSettingsCache,
     locks: LockCheck,
@@ -192,6 +403,7 @@ def build_administration(
         settings,
         clock,
         audit,
+        policy=policy,
         catalogue=catalogue,
         on_bindings_changed=bindings_changed,
         on_settings_changed=tenants.invalidate,

@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.briefing
+  version: 1.0.0
+  owner: platform-samples
+  title: Briefing
+  description: The user asks for a short briefing.
+spec:
+  strategy: single
+  capabilities:
+  - rt.briefing.create
+  examples:
+  - Prepare a briefing on the sales team
+  - Write me a short briefing about revenue
+  - Give me a briefing for Monday
+  - I need a quick summary briefing of the numbers
+  - Brief me on this quarter's revenue
+  - Draft a weekly revenue briefing
+  - Make a briefing on how sales are going
+  - Put together a briefing for the leadership meeting
+  negativeExamples: []
+  patterns: []
+  excludePatterns: []
+  entities: []

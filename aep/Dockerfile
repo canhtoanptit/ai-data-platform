@@ -34,6 +34,10 @@ ENV PATH="/opt/venv/bin:$PATH" \
     PYTHONPATH=/srv/domain_packs
 
 COPY --from=builder /opt/venv /opt/venv
+# The OPA command line: the pack validator's rule SF9 runs `opa parse` and `opa test` on a pack's policy file
+# (WP-3.1). The static binary of the image the stack runs, pinned by digest — a multi-architecture index, so
+# the same line builds on arm64 and amd64.
+COPY --from=openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d /opa /usr/local/bin/opa
 # The migrations travel with the image that runs them: `aep-migrate` runs `alembic upgrade head` in /srv.
 COPY alembic.ini /srv/alembic.ini
 COPY migrations /srv/migrations

@@ -72,6 +72,8 @@ class ReleaseRecord(ContractModel):
     reviewed_at: datetime | None
     activated_at: datetime | None
     notes: str
+    # "sha256:<hex>" of the release's policies/policy.rego, null when it ships none (03 §6, 04 §4.2)
+    policy_hash: str | None = None
 
 
 class ItemRecord(ContractModel):
@@ -86,6 +88,9 @@ class ItemRecord(ContractModel):
     input_schema: dict[str, JsonValue] | None
     output_schema: dict[str, JsonValue] | None
     contract_hash: str
+    # What the request path needs from the files the manifest names, besides schemas and a gazetteer: the text
+    # of each template and prompt, by the path the manifest writes (08 §2).
+    files: dict[str, str] = Field(default_factory=dict)
     status: ReleaseStatus
     status_changed_at: datetime
     status_changed_by: str
@@ -99,6 +104,7 @@ class NewItem(ContractModel):
     input_schema: dict[str, JsonValue] | None
     output_schema: dict[str, JsonValue] | None
     contract_hash: str
+    files: dict[str, str] = Field(default_factory=dict)
 
 
 class TransitionRecord(ContractModel):

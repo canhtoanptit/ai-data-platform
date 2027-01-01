@@ -2,7 +2,7 @@ apiVersion: aep.platform/v1
 kind: Intent
 metadata:
   id: weather.current_conditions
-  version: 1.0.0
+  version: 1.1.0
   owner: platform-samples
   title: Current weather
   description: The user asks for present weather at a place.

@@ -74,6 +74,8 @@ create table control.registry_item_versions (
     input_schema    jsonb,                                 -- resolved JSON Schema (capability, tool, agent)
     output_schema   jsonb,
     contract_hash   text not null,                         -- sha256(canonical(spec + schemas))
+    files           jsonb not null default '{}',           -- text of each template and prompt the manifest names, by the path it
+                                                           -- writes: a request never opens a pack's files (08 §2)
     status          text not null default 'draft'
                     check (status in ('draft','validated','security_review','approved',
                                       'active','deprecated','retired','rejected','suspended')),

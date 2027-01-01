@@ -1,0 +1,33 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.briefing.create
+  version: 1.0.0
+  owner: platform-samples
+  title: Briefing
+  description: Prepare a short briefing.
+spec:
+  domain: rt
+  executionType: agent
+  routable: true
+  implementation:
+    agentRef: rt.briefer@1
+  inputSchema: schemas/brief-in.json
+  outputSchema: schemas/brief-out.json
+  inputDefaults:
+    question: $ctx.message
+  response:
+    mode: passthrough
+  authorization:
+    permission: rt.briefing.read
+    policyArguments: []
+  risk:
+    tier: R1
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: none
+  data:
+    classification: internal

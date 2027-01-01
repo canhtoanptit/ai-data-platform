@@ -2,9 +2,17 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
+from sqlalchemy.ext.asyncio import AsyncConnection
+
+from aep.common.errors import PlatformError
+from aep.common.routing_types import EntityOption
+from aep.common.types import ContractModel, JsonValue, RequestContext, Taint
+
+if TYPE_CHECKING:
+    from aep.common.entities import LookupEntitySpec
 
 _log = structlog.get_logger(__name__)
 
@@ -117,3 +125,105 @@ class NoDurableWorkflows:
     async def cancel_for_tenant(self, tenant_id: str, reason: str) -> int:
         _log.info("workflows.cancel_skipped", scope="tenant", tenant_id=tenant_id, why="no_durable_workflows")
         return 0
+
+
+# --- WP-2.1: what the request pipeline needs from milestone 5, which `aep.approvals` supplies ---------------
+
+
+class ConfirmationReplies(Protocol):
+    """Whether the caller has a record awaiting their confirmation in a conversation (05 §2.2 step 6).
+
+    The real one (WP-5.7) answers with the record a typed "yes" or "no" would settle; until then the
+    placeholder answers `None` always, so step 6 never fires and every message is an ordinary request.
+    """
+
+    async def pending_for(self, tenant_id: str, conversation_id: str, subject_id: str) -> None: ...
+
+
+class NoConfirmationReplies:
+    """No reply is ever a confirmation. Not a skipped check: before WP-5.1 no record can await one."""
+
+    async def pending_for(self, tenant_id: str, conversation_id: str, subject_id: str) -> None:
+        return None
+
+
+class ConsumedProposal(ContractModel):
+    """What spending a proposal gives (02 §13.7): the stored capability and arguments, and the taint the
+    proposal carried."""
+
+    capability_id: str
+    arguments: dict[str, JsonValue]
+    taint: Taint
+
+
+class ProposalStore(Protocol):
+    """Where an agent's proposed actions are kept until their owner starts one (02 §13.7).
+
+    `consume` spends a proposal for `subject_id` in `tenant_id` and records which request used it. It runs
+    **inside the transaction that accepts the request**, on `conn` (a session of that tenant), after the
+    request row is won — so the spending and the row commit or roll back together, and a repeat of an
+    `Idempotency-Key` never calls it. Refusals (02 §13.7): a proposal that does not exist or is not the
+    caller's is `resource.not_found`; the caller's own that was already used or has expired is
+    `conflict.state`. Either rolls the whole acceptance back.
+    """
+
+    async def consume(
+        self, conn: AsyncConnection, *, tenant_id: str, subject_id: str, proposal_id: str, request_id: str
+    ) -> ConsumedProposal: ...
+
+
+class NoProposalStore:
+    """No proposal exists until WP-5.8 builds the store, so every `invoke.proposal_id` is `404`."""
+
+    async def consume(
+        self, conn: AsyncConnection, *, tenant_id: str, subject_id: str, proposal_id: str, request_id: str
+    ) -> ConsumedProposal:
+        raise PlatformError("resource.not_found")
+
+
+# --- WP-2.3: the guard on request text a model wrote -------------------------------------------------------
+
+GuardVerdict = Literal["allow", "flag", "block"]
+
+
+class TextGuard(Protocol):
+    """The injection guard of 04 §7.3 behind a port, applied to request text a *model* wrote — the
+    classifier's stand-alone wording, the parts of a compound request (05 §4.6). `flag` is advisory: the text
+    is used and `suspected_injection` joins the request's safety flags. `block` is returned only for a tenant
+    whose `guards.detection.user_input` is `enforce`; a blocked stand-alone wording is discarded, a blocked
+    part refused. The real one is WP-6.4's."""
+
+    def check(self, text: str, ctx: RequestContext) -> GuardVerdict: ...
+
+
+class NullTextGuard:
+    """Allows everything, until WP-6.4 registers the real guard in its place. Not a skipped check: nothing
+    that could flag a text exists yet, and the container says which one it wired."""
+
+    def check(self, text: str, ctx: RequestContext) -> GuardVerdict:
+        return "allow"
+
+
+# --- WP-2.4: values from a system of record (02 §8.6) ------------------------------------------------------
+
+
+class Resolved(ContractModel):
+    value: JsonValue
+    label: str
+
+
+class Ambiguous(ContractModel):
+    options: list[EntityOption]  # 2 .. maxOptions
+
+
+class NotFound(ContractModel):
+    failed: bool = False  # True when the lookup itself failed (denied, timeout, error)
+
+
+class EntityResolver(Protocol):
+    """Resolves the mention of a `lookup` entity, as the caller (05 §4.5). `LookupEntitySpec` is what the
+    entity type's manifest says about the search; it lives in `aep.common.entities` with `match_rows`."""
+
+    async def resolve(
+        self, entity_type: "LookupEntitySpec", raw: str, ctx: RequestContext
+    ) -> Resolved | Ambiguous | NotFound: ...

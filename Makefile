@@ -17,7 +17,7 @@ API_ENV := $(if $(wildcard .env),--env-file ../.env,)
         local-up local-build local-run local-test local-docs local-down \
         api-dev api-test eval web-dev web-test stack-up stack-down \
         pipeline-up pipeline-down aep-dev aep-lint aep-test aep-test-int \
-        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token
+        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token aep-ask
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -188,6 +188,7 @@ profile_services = $(shell $(COMPOSE_AEP) $(foreach p,$(1),--profile $(p)) confi
 env_or = $(or $($(1)),$(shell sed -n 's/^$(1)=\([^[:space:]\#]*\).*/\1/p' .env 2>/dev/null | tail -n 1),$(2))
 
 KEYCLOAK_URL = http://localhost:$(call env_or,KEYCLOAK_PORT,8180)
+AEP_API_URL  = http://localhost:$(call env_or,AEP_PORT,8100)
 # A confidential client's secret: <CLIENT_ID>_CLIENT_SECRET (upper case, `-` as `_`) from the environment or
 # .env, else the development value the realm gives it (deploy/keycloak/bootstrap.py).
 CLIENT_SECRET_VAR = $(shell printf '%s' '$(CLIENT)' | tr 'a-z-' 'A-Z_')_CLIENT_SECRET
@@ -203,12 +204,15 @@ TOKEN_USER = $(if $(filter command line,$(origin USER)),$(USER),alice)
 aep-dev-keys:    ## Generate the local transaction-token signing key (.dev/txn_signing_key.pem) if absent
 	@AEP_ENV=dev AEP_TXN_SIGNING_KEY_FILE=$(CURDIR)/.dev/txn_signing_key.pem uv run --project aep python -m aep.devtools.dev_keys
 
-aep-policies:    ## Assemble the policy bundle in aep/policies/build (for now: a copy of aep/policies/platform)
-	# Replaces build/'s contents, never build/ itself: OPA has that directory bind-mounted and watches it.
-	@mkdir -p aep/policies/build && rm -rf aep/policies/build/platform \
-	  && cp -R aep/policies/platform aep/policies/build/platform
+aep-policies:    ## Build the policy bundle in aep/policies/build (platform rules + pack policies), checked and tested
+	# `aep policies build` (WP-3.1): validates each pack's policy file and tests (SF9), writes meta.rego, runs
+	# `opa check --strict` and `opa test` where it assembles the bundle — the test files are never copied into
+	# build/ (04 §4.5) — and only then replaces build/'s contents file by file — never build/ itself: OPA has
+	# that directory bind-mounted and watches it. A failure leaves the previous bundle in place.
+	# Uses `opa` from PATH, or the pinned OPA image through Docker.
+	cd aep && uv run aep policies build --packs-dir ../domain_packs --out policies/build
 
-aep-up: aep-dev-keys aep-policies ## Start the platform's subsystems with mock models, wait until healthy, apply the realm bootstrap
+aep-up: aep-policies aep-dev-keys ## Start the platform's subsystems with mock models, wait until healthy, apply the realm bootstrap
 	# Builds the profile's own images first — three services run the ./aep image, and a stale one hides the
 	# change you are testing — but never the base stack's: `up --build` would rebuild api and web as well.
 	$(COMPOSE_AEP) --profile aep build $(call profile_services,aep)
@@ -236,3 +240,14 @@ aep-token:       ## Print an access token: USER=alice [ORG=<alias>] or CLIENT=<c
 	  AEP_ENV=dev uv run --project aep python -m aep.devtools.dev_token --issuer $(KEYCLOAK_URL)/realms/aep \
 	  $(if $(CLIENT),--client '$(CLIENT)',--user '$(TOKEN_USER)' $(foreach org,$(ORG),--org '$(org)')) \
 	  $(if $(CLAIMS),--claims)
+
+# Q reaches the recipe as an environment variable (make exports what is given on its command line), so a
+# question with quotes or a dollar sign in it is never parsed by the shell. The token is the one aep-token
+# prints, for the same USER.
+aep-ask:         ## Ask: Q="your question" [USER=alice] - posts it to POST /v1/requests and pretty-prints the result
+	@test -n "$$Q" || { echo 'usage: make aep-ask Q="your question" [USER=alice]' >&2; exit 2; }
+	@token=$$($(MAKE) -s aep-token) || exit 1; \
+	  body=$$(uv run --project aep python -c 'import json, os; print(json.dumps({"input": {"text": os.environ["Q"]}}))') \
+	    || exit 1; \
+	  curl -sS -X POST '$(AEP_API_URL)/v1/requests' -H "Authorization: Bearer $$token" \
+	    -H 'Content-Type: application/json' -d "$$body" | uv run --project aep python -m json.tool

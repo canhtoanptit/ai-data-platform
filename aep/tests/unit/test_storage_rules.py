@@ -149,6 +149,13 @@ def test_purge_order_and_grants_follow_the_map() -> None:
     order = purge_order()
     assert order == [
         "audit.audit_events",
+        # WP-3.1: exported with the trail, as decision records (04 §5.2).
+        "runtime.policy_decisions",
+        # WP-2.1: referencing tables before the conversations they point at.
+        "runtime.model_calls",
+        "runtime.requests",
+        "runtime.messages",
+        "runtime.conversations",
         "runtime.subjects",
         "control.admin_changes",
         "control.subject_locks",

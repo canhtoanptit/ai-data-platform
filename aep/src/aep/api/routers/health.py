@@ -6,6 +6,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from aep.api.body import StrictJsonRoute
+from aep.policies.ports import PolicyDecisionPoint
 from aep.storage.engine import Engines
 
 router = APIRouter(prefix="/v1/health", tags=["health"], route_class=StrictJsonRoute)
@@ -26,13 +27,25 @@ def database_check(engines: Engines) -> ReadinessCheck:
     return check
 
 
+def policy_check(pdp: PolicyDecisionPoint) -> ReadinessCheck:
+    """The policy decision point serves a bundle: it names the revision it has loaded (04 §4.5). An engine
+    that is unreachable, or up with no bundle — `data.aep.meta.revision` undefined — is not ready: nothing it
+    would decide could be given."""
+
+    async def check() -> None:
+        await pdp.revision()
+
+    return check
+
+
 def _checks(app: FastAPI) -> Mapping[str, ReadinessCheck]:
     # The checks live on the application so that a test can replace them; by default they are built once,
-    # on the container's pools — the ones the requests use. The policy decision point and the registry cache
-    # join here with the work packages that add them.
+    # on the container's pools and decision point — the ones the requests use. The registry cache joins here
+    # with the work package that adds it.
     checks: Mapping[str, ReadinessCheck] | None = getattr(app.state, "readiness_checks", None)
     if checks is None:
-        checks = {"database": database_check(app.state.container.engines)}
+        container = app.state.container
+        checks = {"database": database_check(container.engines), "policy": policy_check(container.policy.pdp)}
         app.state.readiness_checks = checks
     return checks
 

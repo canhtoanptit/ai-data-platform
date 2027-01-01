@@ -16,6 +16,7 @@ from sqlalchemy import (
     ForeignKey,
     Integer,
     MetaData,
+    Numeric,
     PrimaryKeyConstraint,
     Table,
     Text,
@@ -211,6 +212,7 @@ domain_pack_releases = Table(
     _timestamp("reviewed_at", nullable=True, default_now=False),
     _timestamp("activated_at", nullable=True, default_now=False),
     Column("notes", Text, nullable=False, server_default=text("''")),
+    Column("policy_hash", Text),  # 03 §6: added by migration 0004
     schema="control",
 )
 
@@ -226,6 +228,7 @@ registry_item_versions = Table(
     Column("input_schema", JSONB),
     Column("output_schema", JSONB),
     Column("contract_hash", Text, nullable=False),
+    Column("files", JSONB, nullable=False, server_default=text("'{}'")),
     Column("status", Text, nullable=False, server_default=text("'draft'")),
     _timestamp("status_changed_at"),
     Column("status_changed_by", Text, nullable=False),
@@ -324,4 +327,129 @@ policy_bundles = Table(
     _timestamp("activated_at"),
     Column("activated_by", Text, nullable=False),
     schema="control",
+)
+
+
+# --- 03 §5, migration 0003 ------------------------------------------------------------------------------
+
+conversations = Table(
+    "conversations",
+    metadata,
+    Column("conversation_id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("subject_id", Text, nullable=False),
+    Column("channel", Text, nullable=False),
+    Column("title", Text, nullable=False, server_default=text("''")),
+    Column("summary", Text, nullable=False, server_default=text("''")),
+    Column("summary_through", Text),
+    Column("summary_taint", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("pending_clarification", JSONB(none_as_null=True)),
+    Column("status", Text, nullable=False, server_default=text("'open'")),
+    _timestamp("created_at"),
+    _timestamp("updated_at"),
+    Column("expires_at", TIMESTAMP(timezone=True), nullable=False),
+    schema="runtime",
+)
+
+messages = Table(
+    "messages",
+    metadata,
+    Column("message_id", Text, primary_key=True),
+    Column(
+        "conversation_id",
+        Text,
+        ForeignKey("runtime.conversations.conversation_id", ondelete="CASCADE"),
+        nullable=False,
+    ),
+    Column("tenant_id", Text, nullable=False),
+    Column("request_id", Text),
+    Column("role", Text, nullable=False),
+    Column("content", Text, nullable=False),
+    Column("content_meta", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("token_count", Integer),
+    _timestamp("created_at"),
+    schema="runtime",
+)
+
+requests = Table(
+    "requests",
+    metadata,
+    Column("request_id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("subject_id", Text, nullable=False),
+    Column("conversation_id", Text, ForeignKey("runtime.conversations.conversation_id", ondelete="SET NULL")),
+    Column("channel", Text, nullable=False),
+    Column("origin", Text, nullable=False, server_default=text("'text'")),
+    Column("confirm_requested", Boolean, nullable=False, server_default=text("false")),
+    Column("initial_taint", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("idempotency_key", Text),
+    Column("input_text", Text, nullable=False),
+    Column("input_meta", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("locale", Text, nullable=False, server_default=text("'en'")),
+    Column("timezone", Text, nullable=False, server_default=text("'UTC'")),
+    Column("status", Text, nullable=False, server_default=text("'received'")),
+    Column("routing", JSONB(none_as_null=True)),
+    Column("result", JSONB(none_as_null=True)),
+    Column("error", JSONB(none_as_null=True)),
+    Column("registry_revision", BigInteger, nullable=False),
+    Column("policy_revision", Text, nullable=False),
+    Column("trace_id", Text, nullable=False),
+    Column("workflow_id", Text),
+    Column("usage", JSONB, nullable=False, server_default=text("'{}'")),
+    _timestamp("created_at"),
+    _timestamp("run_deadline_at", nullable=True, default_now=False),
+    _timestamp("completed_at", nullable=True, default_now=False),
+    schema="runtime",
+)
+
+model_calls = Table(
+    "model_calls",
+    metadata,
+    Column("model_call_id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("request_id", Text),
+    Column("workflow_id", Text),
+    Column("task_id", Text),
+    Column("agent_run_id", Text),
+    Column("purpose", Text, nullable=False),
+    Column("profile", Text, nullable=False),
+    Column("provider_model", Text),
+    Column("prompt_id", Text),
+    Column("prompt_version", Text),
+    Column("input_tokens", Integer),
+    Column("output_tokens", Integer),
+    Column("cached_tokens", Integer),
+    Column("cost_usd", Numeric(14, 6)),
+    Column("latency_ms", Integer, nullable=False),
+    Column("status", Text, nullable=False),
+    Column("error_code", Text),
+    Column("content_ref", Text),
+    Column("content_expires_at", TIMESTAMP(timezone=True)),
+    _timestamp("created_at"),
+    schema="runtime",
+)
+
+
+# --- 03 §6, migration 0004 ------------------------------------------------------------------------------
+
+policy_decisions = Table(
+    "policy_decisions",
+    metadata,
+    Column("decision_id", Text, primary_key=True),
+    Column("tenant_id", Text, nullable=False),
+    Column("request_id", Text),
+    Column("subject_id", Text, nullable=False),
+    Column("action", Text, nullable=False),
+    Column("resource_type", Text, nullable=False),
+    Column("resource_id", Text, nullable=False),
+    Column("allow", Boolean, nullable=False),
+    Column("reasons", ARRAY(Text), nullable=False, server_default=text("'{}'")),
+    Column("obligations", JSONB, nullable=False, server_default=text("'{}'")),
+    Column("policy_revision", Text, nullable=False),
+    Column("input_hash", Text, nullable=False),
+    Column("input", JSONB),
+    Column("opa_decision_id", Text),
+    Column("latency_ms", Integer, nullable=False),
+    _timestamp("created_at"),
+    schema="runtime",
 )

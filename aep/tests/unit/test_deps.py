@@ -18,7 +18,7 @@ from fastapi import Depends, Request
 from pydantic import SecretStr
 from structlog.testing import capture_logs
 
-from aep.api.deps import CtxDep, metric_reason, require_operator, require_permission
+from aep.api.deps import CtxDep, metric_reason, require_permission
 from aep.api.main import create_app
 from aep.auth.context import PLATFORM_ACTOR, actor_chain, current_token, effective_budget
 from aep.auth.denials import MAX_LIVE_KEYS, Denial, DenialAuditor
@@ -31,14 +31,27 @@ from aep.auth.tenant import TenantResolver
 from aep.auth.tenant_settings import TenantSettingsCache
 from aep.auth.verifier import TokenVerifier
 from aep.common.errors import PlatformError
+from aep.common.routing_types import IntentResult
 from aep.common.settings import Settings
-from aep.common.types import ExecutionBudget, TenantSettings
+from aep.common.types import ExecutionBudget, RequestContext, TenantSettings
+from aep.memory.context_window import ConversationContext
+from aep.models.fake import FakeModelGateway
 from aep.observability import counters
 from aep.observability.audit import AuditEmitter, AuditEvent
+from aep.policies.denials import DenialFolder
+from aep.policies.models import PolicyResource
 from aep.policies.permissions import PermissionResolver
+from aep.policies.resources import platform_resource
 from aep.registry.installer import build_registry
 from aep.registry.snapshot import RegistryCache, RegistrySnapshot
-from aep.runtime.container import Container, build_administration, build_container
+from aep.runtime.container import (
+    Container,
+    build_administration,
+    build_container,
+    build_request_stage,
+    tenant_cache,
+    valkey_client,
+)
 from aep.storage.engine import Engines
 from aep.storage.repositories.admin import AdminStore
 from tests.support.context import make_ctx
@@ -53,12 +66,20 @@ from tests.support.fakes import (
     RecordingDenialSink,
     tenant_row,
 )
+from tests.support.policy import MemoryDecisionEventSink, static_policy
 from tests.support.tokens import TokenFactory, bearer
 
 pytestmark = pytest.mark.unit
 
 NOWHERE = "postgresql+asyncpg://nobody:nothing@127.0.0.1:1/none"
 ALICE = "094a665b-68f5-4654-aec7-d3cffbb77d5e"
+
+
+class _NoUnderstanding:
+    """The classifier, for a test that routes nothing: a unit test of authentication never reaches it."""
+
+    async def understand(self, ctx: RequestContext, text: str, window: ConversationContext) -> IntentResult:
+        raise AssertionError("these tests classify nothing")
 
 
 class GatedSink(RecordingDenialSink):
@@ -118,6 +139,8 @@ class World:
         self.registry.cache = RegistryCache(FakeSnapshotSource(RegistrySnapshot(1, [], [])), self.clock)
         locks = LockCheck(self.locks, self.clock, cache_seconds=30)
         permissions = PermissionResolver(self.bindings, self.clock, self.settings)
+        # The decision point is the static rendering of the baseline (AEP_ENV=test), recording in memory.
+        policy, policy_revision, self.decisions = static_policy(self.settings, self.clock, permissions)
         admin = AdminStore(engines)
         administration = build_administration(
             admin,
@@ -125,10 +148,16 @@ class World:
             self.clock,
             audit,
             self.registry,
+            policy=policy,
             permissions=permissions,
             tenants=tenants,
             locks=locks,
             service_clients=registry,
+        )
+        # Nothing listens on port 1: a unit test makes no network call, and the client connects lazily.
+        valkey = valkey_client("redis://localhost:1/0")
+        conversations, requests = build_request_stage(
+            engines, self.clock, audit, self.registry.cache, policy, _NoUnderstanding()
         )
         self.container = Container(
             settings=self.settings,
@@ -146,11 +175,19 @@ class World:
             denials=self.denials,
             permissions=permissions,
             registry=self.registry,
+            policy=policy,
+            policy_revision=policy_revision,
+            policy_denials=DenialFolder(MemoryDecisionEventSink(), self.clock),
             admin=admin,
             changes=administration.changes,
             lock_service=administration.lock_service,
             service_client_admin=administration.service_client_admin,
             canceller=administration.canceller,
+            valkey=valkey,
+            cache=tenant_cache(valkey),
+            conversations=conversations,
+            requests=requests,
+            models=FakeModelGateway(),
         )
         self.app = create_app(self.container)
 
@@ -593,10 +630,28 @@ async def test_out_of_range_times_answer_401_and_are_counted(world: World) -> No
     ]
 
 
+def _weather(_ctx: object, _request: object) -> PolicyResource:
+    """A capability gated on `weather.read`, as discovery describes one to the engine."""
+    return PolicyResource(
+        type="capability",
+        id="weather.current.read",
+        permission="weather.read",
+        risk_tier="R1",
+        side_effect=False,
+        external_communication=False,
+        execution_type="tool",
+        classification="internal",
+        enabled_for_tenant=True,
+        status="active",
+    )
+
+
 async def test_require_permission_is_a_role_binding_check(world: World) -> None:
     world.bindings.grants[("acme", "role:employee")] = frozenset({"weather.read"})
 
-    @world.app.get("/v1/test/weather", dependencies=[Depends(require_permission("weather.read"))])
+    @world.app.get(
+        "/v1/test/weather", dependencies=[Depends(require_permission("capability.invoke", _weather))]
+    )
     async def weather() -> dict[str, bool]:
         return {"ok": True}
 
@@ -615,7 +670,10 @@ async def test_require_operator_is_the_permission_and_the_plane_each_checked_on_
     for tenant in ("acme", "globex"):
         world.bindings.grants[(tenant, "role:employee")] = frozenset({"platform.registry.read"})
 
-    @world.app.get("/v1/test/operators", dependencies=[Depends(require_operator("platform.registry.read"))])
+    @world.app.get(
+        "/v1/test/operators",
+        dependencies=[Depends(require_permission("registry.read", lambda *_: platform_resource("release")))],
+    )
     async def operators() -> dict[str, bool]:
         return {"ok": True}
 

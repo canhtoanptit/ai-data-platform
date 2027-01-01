@@ -42,7 +42,8 @@ def test_the_registry_view_carries_what_the_adapter_needs() -> None:
 
 def test_loads_entrypoint() -> None:
     loaded = PythonToolAdapter(PACKS).load(_weather_view())
-    assert (loaded.tool_id, loaded.version) == ("weather_provider.current", "1.0.0")
+    # 1.1.0 since WP-3.1: the sample pack's policy file is new content, and a release never changes.
+    assert (loaded.tool_id, loaded.version) == ("weather_provider.current", "1.1.0")
     assert loaded.input_model.__name__ == "CurrentWeatherInput"
 
 

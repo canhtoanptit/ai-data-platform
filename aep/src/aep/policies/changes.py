@@ -6,17 +6,21 @@ stores it `pending` in `control.admin_changes` with a summary the platform compu
 second person's act, or the requester's withdrawal. Each kind of change is a `ChangeKind`: the permission a
 confirmer must hold, how to summarise it, how to check it against current state, how to apply it.
 
-Three rules live here, not in a route, because they must hold whatever checks the permission (WP-3.1 moves
-the permission checks onto the policy engine): a change is never decided by its requester (`change.self`,
-compared by subject id — the database's check constraint is the last line, not the first); it is cancelled
-only by its requester (`change.not_requester`); and a machine administers nothing (`service.not_permitted`).
+Three rules live here, not in a route, because they must hold whatever checks the permission: a change is
+never decided by its requester (`change.self`, compared by subject id — the database's check constraint is the
+last line, not the first); it is cancelled only by its requester (`change.not_requester`); and a machine
+administers nothing (`service.not_permitted`). Whether the decider may decide is the policy engine's
+(`admin_change.decide` / `admin_change.cancel`, 02 §12.3), asked once the change is read — the requester is
+the resource's owner and the permission its kind needs is the resource's permission — so the engine's own
+`change.self` and `change.not_requester` are the second line behind the service's. A change the caller could
+not decide is not shown to them at all (`404`), before anything is asked.
 
 A decision runs in one transaction, under the tenant's administration lock (the one a lock takes, 02 §21.4)
 and with the change's row taken `for update`, in the order of the contract:
 
 1. the change is `pending` and not past `expires_at` — one past it is marked `expired` whoever looks, and the
    answer is `409`;
-2. the decider may decide it and is not its requester (or, for `cancel`, is its requester);
+2. the decider is not its requester (or, for `cancel`, is its requester), and the engine allows it;
 3. a recent sign-in (the route asks first; the service asks again);
 4. on `approve`: the requester is still entitled — not locked, still holding by the subject record the
    permission they asked with — and the **stored** change, whose hash must still be its `payload_hash`, is
@@ -61,7 +65,10 @@ from aep.policies.bindings import (
     refusal,
     summarise,
 )
+from aep.policies.models import PolicyResource
+from aep.policies.resources import owned_resource, tenant_resource
 from aep.policies.scopes import has_permission, is_operator, is_operator_permission
+from aep.policies.service import PolicyService, denied
 from aep.policies.settings_rules import changes as setting_changes
 from aep.policies.settings_rules import (
     classify_patch,
@@ -259,6 +266,7 @@ class ChangeService:
         clock: Clock,
         audit: AuditEmitter,
         *,
+        policy: PolicyService,
         catalogue: CatalogueSource,
         on_bindings_changed: Callable[[str], None] = _nothing,
         on_settings_changed: Callable[[str], None] = _nothing,
@@ -269,6 +277,7 @@ class ChangeService:
         self._settings = settings
         self._clock = clock
         self._audit = audit
+        self._policy = policy
         self._catalogue = catalogue
         self._new_id = id_factory
         self._ttl = timedelta(seconds=settings.admin_change_ttl_s)
@@ -345,6 +354,11 @@ class ChangeService:
             if check.problems:
                 raise refusal(check.problems)
             if _operator_only(spec, payload) and not caller.operator:
+                # Every `policy.denied` leaves a record (02 §12.5): the engine is asked first and its
+                # `scope.operator_only` is stored; the service's own refusal stays as the second line.
+                await self._policy.require(
+                    "tenants.manage", tenant_resource(tenant_id), ctx, refused_as="scope.operator_only"
+                )
                 raise _operator_only_refusal()
             hold = check.holds and self._settings.admin_two_person
             if dry_run:
@@ -416,27 +430,37 @@ class ChangeService:
                     details={"reason": "expired"},
                 )
             elif decision == "cancel":
+                # The engine first, so that a refusal is on record (02 §12.5) — its `change.not_requester`
+                # says what the service's own rule says; the service's rule is the second line, and what
+                # the caller is told is the service's, as it was.
+                asked = await self._policy.authorize("admin_change.cancel", self._resource(record, spec), ctx)
                 if caller.subject_id != record.requested_by:
                     raise PlatformError(
                         "policy.denied",
                         "Only the person who asked for a change can withdraw it.",
-                        details={"reason": "change.not_requester"},
+                        details={"reason": "change.not_requester", "decision_id": asked.decision_id},
                     )
+                if not asked.allow:
+                    raise denied(asked)
                 record = await self._close(conn, record, "cancelled", now, comment, caller, decision)
             else:
-                if caller.subject_id == record.requested_by:
+                own = caller.subject_id == record.requested_by
+                if spec is None and not own:
+                    raise PlatformError("conflict.state", details={"reason": "kind_not_available"})
+                # The engine first (02 §12.5): its `change.self` is stored for a requester deciding their
+                # own change, whatever else it finds; the caller is told `change.self`, as before.
+                asked = await self._policy.authorize("admin_change.decide", self._resource(record, spec), ctx)
+                if own:
                     raise PlatformError(
                         "policy.denied",
                         "A change is decided by someone other than the person who asked for it.",
-                        details={"reason": "change.self"},
+                        details={"reason": "change.self", "decision_id": asked.decision_id},
                     )
-                if spec is None:
-                    raise PlatformError("conflict.state", details={"reason": "kind_not_available"})
-                if not self._may_decide(caller, tenant_id, spec, record):
-                    if _operator_only(spec, record.change):
-                        raise _operator_only_refusal()
-                    raise PlatformError(
-                        "policy.denied", details={"reason": "permission", "permission": spec.permission}
+                assert spec is not None  # refused above for anyone but the requester
+                if not asked.allow:
+                    # A change of the operator plane is an operator's to decide: anyone else is told so.
+                    raise denied(
+                        asked, "scope.operator_only" if _operator_only(spec, record.change) else None
                     )
                 if decision == "reject":
                     record = await self._close(conn, record, "rejected", now, comment, caller, decision)
@@ -523,6 +547,17 @@ class ChangeService:
             reason = exc.details.get("reason")
             return reason if isinstance(reason, str) else exc.code
         return check.problems[0].reason if check.problems else None
+
+    @staticmethod
+    def _resource(record: ChangeRecord, spec: ChangeKind | None) -> PolicyResource:
+        """The held change as policy sees it (02 §12.3): its requester as owner, and as permission what a
+        confirmer must hold — `platform.tenants.manage` for a change of the operator plane."""
+        permission = None
+        if spec is not None:
+            permission = TENANTS_MANAGE if _operator_only(spec, record.change) else spec.permission
+        return owned_resource(
+            "admin_change", record.change_id, record.tenant_id, record.requested_by, permission=permission
+        )
 
     def _may_see(self, record: ChangeRecord, caller: Caller, tenant_id: str) -> bool:
         """A change is shown to its requester and to people who could decide it — nobody else (02 §21.3)."""

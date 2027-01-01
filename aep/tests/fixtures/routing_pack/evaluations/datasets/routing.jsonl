@@ -1,0 +1,36 @@
+{"id": "c01", "text": "What does the refund policy say about late deliveries?", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c02", "text": "Is there a policy on remote work?", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c03", "text": "Explain the refund rules for damaged goods", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c04", "text": "What are the policies for annual leave?", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c05", "text": "Compare revenue between Q1 and Q2", "as_user": "alice", "expected_capability": "rt.sales.read", "expected_mode": "plan"}
+{"id": "c06", "text": "Q4 versus Q3 sales difference", "as_user": "alice", "expected_capability": "rt.sales.read", "expected_mode": "plan"}
+{"id": "c07", "text": "Compare the Q1 and Q3 figures", "as_user": "alice", "expected_capability": "rt.sales.read", "expected_mode": "plan"}
+{"id": "c08", "text": "Compare revenue", "as_user": "alice", "expected_capability": "rt.sales.read", "expected_mode": "clarify"}
+{"id": "c09", "text": "Please create a purchase order for SKU-2222", "as_user": "alice", "expected_capability": "rt.order.create", "expected_mode": "run"}
+{"id": "c10", "text": "Order SKU-8123 for the office", "as_user": "alice", "expected_capability": "rt.order.create", "expected_mode": "run"}
+{"id": "c11", "text": "Place an order for SKU-55", "as_user": "alice", "expected_capability": "rt.order.create", "expected_mode": "run"}
+{"id": "c12", "text": "I would like to place an order", "as_user": "alice", "expected_capability": "rt.order.create", "expected_mode": "clarify"}
+{"id": "c13", "text": "Write a note that the parcel arrived", "as_user": "bob", "expected_capability": "rt.note.write", "expected_mode": "run"}
+{"id": "c14", "text": "Add a note: the supplier confirmed the date", "as_user": "bob", "expected_capability": "rt.note.write", "expected_mode": "run"}
+{"id": "c15", "text": "Prepare a briefing on last week's sales", "as_user": "alice", "expected_capability": "rt.briefing.create", "expected_mode": "run"}
+{"id": "c16", "text": "Write a briefing about the revenue trend", "as_user": "alice", "expected_capability": "rt.briefing.create", "expected_mode": "run"}
+{"id": "c17", "text": "Give me a briefing on Q3", "as_user": "alice", "expected_capability": "rt.briefing.create", "expected_mode": "run"}
+{"id": "c18", "text": "Show the account summary for Acme Corp", "as_user": "alice", "expected_capability": "rt.account.read", "expected_mode": "run"}
+{"id": "c19", "text": "What is the account status for Globex", "as_user": "alice", "expected_capability": "rt.account.read", "expected_mode": "run"}
+{"id": "c20", "text": "Show the account summary", "as_user": "alice", "expected_capability": "rt.account.read", "expected_mode": "clarify"}
+{"id": "c21", "text": "What is the capital of France?", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c22", "text": "Tell me a joke about cats", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c23", "text": "Book me a flight to Hanoi", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c24", "text": "Translate this sentence into Spanish", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c25", "text": "Who won the football match yesterday", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c26", "text": "Play some music", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "c27", "text": "What is the refund policy and compare revenue for Q1 and Q2", "as_user": "alice", "expected_parts": [{"text": "What is the refund policy", "expected_capability": "rt.kb.search", "expected_status": "run"}, {"text": "compare revenue for Q1 and Q2", "expected_capability": "rt.sales.read", "expected_status": "run"}]}
+{"id": "c28", "text": "Prepare a briefing on sales and what is the leave policy", "as_user": "alice", "expected_parts": [{"text": "Prepare a briefing on sales", "expected_capability": "rt.briefing.create", "expected_status": "run"}, {"text": "what is the leave policy", "expected_capability": "rt.kb.search", "expected_status": "run"}]}
+{"id": "c29", "text": "What is the refund policy; add a note: call the supplier", "as_user": "alice", "expected_parts": [{"text": "What is the refund policy", "expected_capability": "rt.kb.search", "expected_status": "run"}, {"text": "add a note: call the supplier", "expected_capability": "rt.note.write", "expected_status": "run"}]}
+{"id": "c30", "text": "Show the account summary for Acme and what is the leave policy", "as_user": "alice", "expected_parts": [{"text": "Show the account summary for Acme", "expected_capability": "rt.account.read", "expected_status": "run"}, {"text": "what is the leave policy", "expected_capability": "rt.kb.search", "expected_status": "run"}]}
+{"id": "c31", "text": "Tell me about the refund policy and prepare a briefing on revenue", "as_user": "alice", "expected_parts": [{"text": "Tell me about the refund policy", "expected_capability": "rt.kb.search", "expected_status": "run"}, {"text": "prepare a briefing on revenue", "expected_capability": "rt.briefing.create", "expected_status": "run"}]}
+{"id": "c32", "text": "What is the refund policy for damaged items and late deliveries in the warehouse", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c33", "text": "Write a note that the shipment and the invoice were sent together to the customer", "as_user": "bob", "expected_capability": "rt.note.write", "expected_mode": "run"}
+{"id": "c34", "text": "Prepare a briefing on sales and revenue for the leadership team this week", "as_user": "alice", "expected_capability": "rt.briefing.create", "expected_mode": "run"}
+{"id": "c35", "text": "What does the policy say about annual leave and public holidays for staff", "as_user": "alice", "expected_capability": "rt.kb.search", "expected_mode": "run"}
+{"id": "c36", "text": "Compare revenue between Q1 and Q2 and then show the difference in percent", "as_user": "alice", "expected_capability": "rt.sales.read", "expected_mode": "plan"}

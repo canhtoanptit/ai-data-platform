@@ -17,23 +17,40 @@ What it writes (WP-0.3):
   has a foreign key to `domain_packs`. Enabling gives every default of the pack to its roles (`source =
   'pack'`), which is right for a development stack and why this seed is refused elsewhere. A name with no
   directory stops the seed, before anything is written. Once a pack is enabled for `acme` the seed leaves it
-  alone: a default a person suppressed stays suppressed, and a second run writes nothing.
+  alone: a default a person suppressed stays suppressed, and a second run writes nothing. A pack that ships a
+  policy file is activated only while the running policy bundle holds that file (04 §4.2, WP-3.1), so before
+  the autoload the seed waits — up to `POLICY_WAIT_S` — until OPA answers `/health` and its bundle's
+  `pack_policies` names each such pack with the hash of its file; `make aep-up` builds the bundle first, so
+  this waits for OPA to load it. After that it stops, naming the pack and the hash it looked for;
+- the seven rows of `control.model_profiles` (WP-2.2, 02 §15), platform rows written in the `_platform`
+  control session, each **pinned** to the model the mock gateway configuration routes it to (07 §3.2), so that
+  a fresh stack has nothing the served-model check would call unpinned. `vision-document-understanding` has no
+  group in that file and stays unpinned. A run puts back a pin or a routing that was changed and leaves the
+  profile's version and its data policy alone.
 """
 
+import asyncio
+import time
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 
+import httpx
 from sqlalchemy import null, or_
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
 from aep.common.clock import SystemClock
+from aep.common.errors import PlatformError
 from aep.common.settings import Settings
 from aep.common.types import ContractModel
 from aep.observability.audit import AuditEmitter
-from aep.registry.installer import PackAutoloadError, autoload_problem, build_registry
+from aep.policies.bundle import POLICY_FILE, file_hash, pack_id_of
+from aep.policies.opa import OpaPolicyDecisionPoint
+from aep.policies.ports import BundleMeta
+from aep.registry.installer import PackAutoloadError, RegistryServices, autoload_problem, build_registry
 from aep.storage.engine import Engines
-from aep.storage.session import control_session
-from aep.storage.tables import role_bindings, service_clients, tenant_packs, tenants
+from aep.storage.session import PLATFORM_TENANT, control_session
+from aep.storage.tables import model_profiles, role_bindings, service_clients, tenant_packs, tenants
 
 SEED_ACTOR = "system:seed"
 DEV_TENANTS: tuple[tuple[str, str], ...] = (("acme", "Acme"), ("globex", "Globex"))
@@ -83,6 +100,19 @@ SERVICE_CLIENT: tuple[str, str, str] = (
 )
 
 
+# (name, purpose, pinned provider model). The gateway model of a profile is its name (ADR-003); the pin is the
+# model `deploy/litellm/config.mock.yaml` routes that group to, and a test compares the two.
+MODEL_PROFILES: tuple[tuple[str, str, str | None], ...] = (
+    ("fast-classifier", "chat", "mock-fast"),
+    ("general-reasoning", "chat", "mock-general"),
+    ("high-accuracy-planner", "chat", "mock-planner"),
+    ("embedding-default", "embedding", "mock-embed"),
+    ("reranker-default", "rerank", "mock-rerank"),
+    ("vision-document-understanding", "vision", None),
+    ("judge-default", "chat", "mock-judge"),
+)
+
+
 class SeedReport(ContractModel):
     """Rows added or put back. A second run on an unchanged database reports zeros."""
 
@@ -91,6 +121,7 @@ class SeedReport(ContractModel):
     service_clients: int
     packs: int = 0  # releases installed by this run
     pack_enablements: int = 0  # packs enabled for `acme` by this run
+    model_profiles: int = 0  # profiles added or put back
 
 
 def _bindings_for(tenant_id: str, operator_tenant: str) -> list[tuple[str, str]]:
@@ -173,12 +204,97 @@ async def _seed_service_client(conn: AsyncConnection) -> int:
     return len((await conn.execute(statement)).all())
 
 
+async def _seed_model_profiles(conn: AsyncConnection) -> int:
+    added = 0
+    for name, purpose, pin in MODEL_PROFILES:
+        # The data policy, parameters, fallback and version are the table's defaults and stay as an operator
+        # left them; what the seed asserts is the routing, and the pin for a profile the mock serves.
+        asserted: dict[str, object] = {"gateway_model": name, "purpose": purpose, "status": "active"}
+        if pin is not None:
+            asserted |= {"provider_model": pin, "retires_on": null()}
+        differs = or_(
+            *(model_profiles.c[column].is_distinct_from(value) for column, value in asserted.items())
+        )
+        statement = (
+            insert(model_profiles)
+            .values(name=name, **asserted)
+            .on_conflict_do_update(index_elements=[model_profiles.c.name], set_=asserted, where=differs)
+            .returning(model_profiles.c.name)
+        )
+        added += len((await conn.execute(statement)).all())
+    return added
+
+
+POLICY_WAIT_S = 30.0
+_POLL_S = 0.5
+
+
+def expected_pack_policies(packs_dir: str | Path, names: list[str]) -> dict[str, str]:
+    """`{pack id: "sha256:<hex>"}` for each autoloaded pack that ships a policy file."""
+    root = Path(packs_dir)
+    return {
+        pack_id_of(root / name): file_hash(root / name / POLICY_FILE)
+        for name in names
+        if (root / name / POLICY_FILE).is_file()
+    }
+
+
+async def wait_for_pack_policies(
+    health: Callable[[], Awaitable[None]],
+    meta: BundleMeta,
+    expected: Mapping[str, str],
+    *,
+    timeout_s: float = POLICY_WAIT_S,
+    poll_s: float = _POLL_S,
+    monotonic: Callable[[], float] = time.monotonic,
+) -> None:
+    """Until OPA is healthy and serves every expected pack policy; `PackAutoloadError` after `timeout_s`."""
+    deadline = monotonic() + timeout_s
+    missing: tuple[str, str] | None = None
+    healthy = False
+    while True:
+        try:
+            await health()
+            healthy = True
+            served = (await meta.meta()).pack_policies
+            missing = next(((p, h) for p, h in sorted(expected.items()) if served.get(p) != h), None)
+            if missing is None:
+                return
+        except PlatformError:
+            pass  # not up yet, or no bundle loaded yet
+        if monotonic() >= deadline:
+            break
+        await asyncio.sleep(poll_s)
+    if not healthy:
+        raise PackAutoloadError(f"the policy engine did not answer /health within {timeout_s:g} s")
+    if missing is None:
+        raise PackAutoloadError(
+            f"the policy engine has no bundle loaded after {timeout_s:g} s; run make aep-policies"
+        )
+    pack, digest = missing
+    raise PackAutoloadError(
+        f"the running policy bundle does not hold pack {pack!r} with {digest} after {timeout_s:g} s; "
+        "build it with make aep-policies (aep policies build)"
+    )
+
+
 async def _seed_packs(engines: Engines, settings: Settings) -> tuple[int, int]:
     """Install and enable the autoloaded packs. Returns (releases installed, packs enabled)."""
     if not settings.packs_autoload:
         return 0, 0
     clock = SystemClock()
-    services = build_registry(engines, settings, clock, AuditEmitter(engines, clock=clock))
+    async with httpx.AsyncClient() as http:
+        opa = OpaPolicyDecisionPoint(settings.opa_url, http, timeout_ms=settings.policy_timeout_ms)
+        expected = expected_pack_policies(settings.packs_dir, settings.packs_autoload)
+        if expected:
+            await wait_for_pack_policies(opa.health, opa, expected)
+        services = build_registry(engines, settings, clock, AuditEmitter(engines, clock=clock), bundle=opa)
+        return await _autoload_and_enable(engines, services, settings)
+
+
+async def _autoload_and_enable(
+    engines: Engines, services: RegistryServices, settings: Settings
+) -> tuple[int, int]:
     report = await services.installer.autoload(settings.packs_dir, settings.packs_autoload)
     enabled = 0
     for pack in report.packs:
@@ -222,6 +338,10 @@ async def seed(engines: Engines, settings: Settings) -> SeedReport:
             if tenant_id == SERVICE_CLIENT[1]:
                 added_clients += await _seed_service_client(conn)
 
+    # A platform table: written in the platform's own control session, not a tenant's (03 §2.1).
+    async with control_session(engines, PLATFORM_TENANT) as conn:
+        added_profiles = await _seed_model_profiles(conn)
+
     packs, pack_enablements = await _seed_packs(engines, settings)
     return SeedReport(
         tenants=added_tenants,
@@ -229,4 +349,5 @@ async def seed(engines: Engines, settings: Settings) -> SeedReport:
         service_clients=added_clients,
         packs=packs,
         pack_enablements=pack_enablements,
+        model_profiles=added_profiles,
     )

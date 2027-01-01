@@ -890,6 +890,16 @@ Decisions a later work package must know:
   `(kind, item_id, version)` and an item carries its release's status, so a second release of a pack must carry
   new versions for its items (`bump_versions` in `tests/support/registry.py` does it for a fixture). A release
   that reuses one is `409 item_version_exists`.
+- **A stored item is self-contained for serving** (08 §2.1). `control.registry_item_versions` has a column
+  `files jsonb not null default '{}'` (added to `0002_registry.py` in place, and to 03 §4): `build_items` fills it with
+  the text of every template and prompt the item's manifest names, keyed by the path as the manifest writes it, and
+  of each locale sibling of a template (`<name>.<lang>.md.j2`) under its own path. It finds the paths with the
+  validator's own list (`loader.referenced_files`, the check of rule V3) through `loader.stored_files`, so there is
+  one place that says which fields name files. A gazetteer's entries go into the entity type's `spec.values`. Neither
+  changes the contract hash (ADR-004); the release's `content_hash` covers every file. `CapabilityView`, `AgentView`
+  and `EvaluatorView` expose `files` as a read-only mapping from the snapshot. Rule V6 bounds it (256 KiB a file, 1 MiB
+  an item, a gazetteer at most 5,000 values and 20,000 aliases). `tests/unit/test_packs_directory_guard.py` fails any
+  module outside a short list of commands that reads the packs directory.
 - **`submit` returns `SubmitResult(release_id, status, report, created)`**, not a bare id: the report is what
   the pipeline needs, and `created` is false for a bundle already submitted (the same release, nothing
   written). A draft that failed validation is replaced by a corrected bundle of the same version; every other

@@ -8,13 +8,16 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator
 
 __all__ = [
+    "ActingAgent",
     "Actor",
+    "Channel",
     "ContractModel",
     "ExecutionBudget",
     "JsonValue",
     "Principal",
     "PrincipalSnapshot",
     "RequestContext",
+    "StrictBody",
     "Taint",
     "TenantSettings",
     "UsageSummary",
@@ -28,10 +31,24 @@ TrimmedComment = Annotated[str, StringConstraints(strip_whitespace=True, max_len
 TrimmedPurpose = Annotated[str, StringConstraints(strip_whitespace=True, min_length=10, max_length=200)]
 
 
+# One type for the channel of a request, shared by the request body and the context (02 §3.3, §5.1).
+Channel = Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"]
+
+
 class ContractModel(BaseModel):
     """Base of every boundary model: unknown fields are an error and values do not change (02 §1)."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class StrictBody(ContractModel):
+    """The base of every request body model: unknown fields refused, nothing coerced (02 §5).
+
+    Defined here, below the API, because the request pipeline takes the body of `POST /v1/requests` and may
+    not import `aep.api`; `aep.api.body` re-exports it, and that is the name routers use.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, strict=True)
 
 
 class ExecutionBudget(ContractModel):
@@ -49,6 +66,18 @@ class Actor(ContractModel):
     type: Literal["user", "service", "platform", "agent", "tool", "approver"]
     id: str
     version: str | None = None
+
+
+class ActingAgent(ContractModel):
+    """The agent that makes a capability call on the subject's behalf (02 §12.1 `context.acting_agent`).
+
+    Defined here, below `policies`, because the policy input and `CapabilityCall` (WP-3.3) both carry one and
+    `common` may not import `policies`. `allowed_capabilities` is the agent's manifest list, as registered.
+    """
+
+    id: str
+    version: str
+    allowed_capabilities: list[str]
 
 
 class Taint(ContractModel):
@@ -273,7 +302,7 @@ class RequestContext(ContractModel):
     tenant_id: str
     principal: Principal
     conversation_id: str | None = None
-    channel: Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"] = "api"
+    channel: Channel = "api"
     locale: str = "en"  # BCP 47
     timezone: str = "UTC"  # IANA name
     received_at: datetime

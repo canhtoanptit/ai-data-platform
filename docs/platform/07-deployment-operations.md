@@ -578,11 +578,23 @@ to be loud (05 §12.4), and the mock accepts every parameter, so the setting wou
 The live configuration keeps it; the platform's gateway client must treat a body that is not a completion as an
 upstream error, whatever the status (WP-2.2).
 
+**What LiteLLM reports about the model** (1.112.2, measured against the mock stack, WP-2.2). The `model` of a
+chat or embeddings body is the **model group** — the profile's name — not the upstream model: a call to
+`fast-classifier` comes back as `"model": "fast-classifier"` although `mock-fast` served it. The response header
+`x-litellm-model-name` (`openai/mock-fast`) is the deployment LiteLLM is **configured** with — its own account of
+the route, not anything the upstream reported — and the gateway client records it, provider prefix dropped, as
+`provider_model` (02 §15). A **rerank** response carries neither: no `model` in the body (counts are in
+`meta.tokens`) and no model header, only `x-litellm-model-id` and `x-litellm-model-group`; the client records
+none. `GET /v1/model/info` lists every group with its `litellm_params.model`, the reranker included
+(`infinity/mock-rerank`); `LiteLLMGateway.configured_models()` reads it. Chat responses carry no
+`x-litellm-response-cost` when the model has no price (the mock); a rerank carries `0.0`.
+
 ### 3.3 `deploy/litellm/config.live.yaml`
 
 Selected with `LITELLM_CONFIG=config.live.yaml`. The mapping is an **example** — which provider serves a
 profile is a deployment decision recorded in the model-profile version, and every change runs the evaluation
 gate (06 §6.4). Confirm model identifiers against the provider's current model list.
+**Name a model the provider does not move**: a dated or versioned identifier, never a floating alias, and the same one the profile is pinned to (`aep models pin`, 02 §15) — the platform sees the identifier the gateway is configured with, not what the provider serves under it.
 
 ```yaml
 model_list:
@@ -882,7 +894,7 @@ work package that delivers what they describe (WP-6.11, WP-7.7 twice, WP-7.8, WP
 | Audit chain verification failed | Alert from `aep audit verify` | Page security. Preserve the database. Compare with the exported copy in write-once storage. |
 | Rotate a signing or provider key | Schedule or suspected leak | Publish new key → switch key id → retire old key after one token lifetime. For provider keys: update the secret, reload LiteLLM, verify, revoke the old key at the provider. |
 | A knowledge source has gone dark | `aep_knowledge_sync_age_seconds` past the source's limit; users report "nothing found" for a whole topic | By design: permissions older than the limit are not trusted. Check the pipeline that pushes the source and its service identity; a `409` on `sync` means the sweep was refused because it would delete more than 30 % — find out why before using `allow_mass_delete`. Do **not** raise `maxAgeHours` to bring it back without the data owner. |
-| A model is being retired, or another was served | `aep_model_profile_retires_in_days` below 60; any increase of `aep_model_served_mismatch_total` | Retirement: choose the candidate with the provider's notice in hand; change the gateway mapping in staging; `aep models pin`; run the gates with the baseline comparison and `aep eval judge`; promote, and run `aep eval judge` again in production; double the review sample for a week. Sixty days is the whole of one provider's notice and more than some others give — start at the first ticket. Mismatch: read which model answered (`model_calls.provider_model`); a fallback inside the profile is expected during an outage and is listed in the profile; anything else means the provider moved an alias — pin the dated identifier, and treat the period as un-evaluated |
+| A model is being retired, or another was served | `aep_model_profile_retires_in_days` below 60; any increase of `aep_model_served_mismatch_total`; `aep_model_gateway_config_mismatch` at 1 for any profile | Retirement: choose the candidate with the provider's notice in hand; change the gateway mapping in staging; `aep models pin`; run the gates with the baseline comparison and `aep eval judge`; promote, and run `aep eval judge` again in production; double the review sample for a week. Sixty days is the whole of one provider's notice and more than some others give — start at the first ticket. Mismatch: read which model answered (`model_calls.provider_model`); a fallback inside the profile is expected during an outage and is listed in the profile; anything else means the provider moved an alias — pin the dated identifier, and treat the period as un-evaluated |
 | The quality objective is at risk or missed | `aep_quality_objective_state` at 1 or 2; the review queue unread (`aep_quality_review_oldest_open_seconds`) | For the use case's owner, not the on-call engineer. First check the figure is real: `GET /v1/admin/quality/summary` — are the four weeks closed and complete, were there eligible reviewers (for answers that used a tool: does anyone hold the pack's review permission?), did the list of failure modes change? Then read the failures by mode and the cases behind the leading one. At state 2, only fixes for the leading modes are released for that capability until it recovers, and the release comment says so. An unread queue is fixed by a person: name a second reviewer, or lower `quality.review_target_per_week` to what can be read — a smaller sample that is read beats a larger one that is not |
 | Suspected poisoned content | A spike of findings from one source or tool; a user reports an answer that tells them to do something odd; a guard self-check failing | First contain, then look. `aep knowledge quarantine` the document — it stops being served at once — or kill-switch the tool. `aep guards report --tenant <id> --since 7d` shows which source and since when; `GET /v1/admin/guard-findings?source=…` lists the findings. Pull the audit events of requests that read the source in that window: for each, the result's warnings, any proposal offered and any approval raised show whether anything went further than an answer. Find how the text got into the source and close that; then release what was wrongly kept out. If the self-check is what failed, treat it as an outage of a control: a rule the design depends on is not running |
 

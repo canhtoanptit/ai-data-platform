@@ -2,6 +2,10 @@
 # a profile is a deployment decision recorded in the model-profile version, and every change runs the
 # evaluation gate (06 §6.4). Confirm model identifiers against the provider's current model list.
 #
+# Name a model the provider does not move: a dated or versioned identifier, never a floating alias, and the same
+# one the profile is pinned to (`aep models pin`, 02 §15). The platform sees the identifier configured here, not
+# what the provider serves under it.
+#
 # To keep working with the repository's existing free Groq key instead, map the three chat profiles to
 # `groq/llama-3.3-70b-versatile` with `api_key: os.environ/GROQ_API_KEY`. A second deployment under the same
 # `model_name` gives load balancing and failover within a profile; only add one whose provider satisfies the

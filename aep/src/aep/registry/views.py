@@ -5,18 +5,28 @@ Each is built from a stored `ItemRecord` by parsing its manifest with the same m
 view and a validation never disagree about a field. Views are immutable; the snapshot hands them out.
 """
 
-from pydantic import Field
+from collections.abc import Mapping
+from types import MappingProxyType
 
+from pydantic import Field, field_validator
+
+from aep.common.entities import LookupEntitySpec
 from aep.common.types import ContractModel, JsonValue
 from aep.registry.manifests import (
     AgentManifest,
     CapabilityManifest,
     DomainPackManifest,
+    EntityTypeManifest,
     EvaluatorManifest,
     IntentManifest,
     ToolManifest,
+    WorkflowManifest,
 )
 from aep.registry.repository import ItemRecord, ReleaseRecord
+
+
+def _read_only(files: Mapping[str, str]) -> Mapping[str, str]:
+    return MappingProxyType(dict(files))
 
 
 class CapabilityView(ContractModel):
@@ -34,6 +44,17 @@ class CapabilityView(ContractModel):
     risk_tier: str
     side_effect: bool
     classification: str
+    # The facts a policy decision rests on (02 §12.1): the resource of `capability.invoke` is built from them.
+    external_communication: bool = False
+    approval_mode: str = "policy"
+    confirmation_mode: str = "auto"
+    residency: str = "any"
+    policy_arguments: list[str] = Field(default_factory=list)
+    # What routing reads to say which inputs are still missing, and where the capability may be offered
+    # (05 §4.1 steps 2-3): the manifest's `inputDefaults` (a literal, or `$ctx.<name>`) and
+    # `availability.channels`.
+    input_defaults: dict[str, JsonValue] = Field(default_factory=dict)
+    channels: list[str] = Field(default_factory=lambda: ["*"])
     tags: list[str] = Field(default_factory=list)
     tool_ref: str | None = None
     agent_ref: str | None = None
@@ -41,6 +62,14 @@ class CapabilityView(ContractModel):
     input_schema: dict[str, JsonValue] | None = None
     output_schema: dict[str, JsonValue] | None = None
     contract_hash: str
+    # The text of the templates and prompts this item's manifest names, by the path it writes (08 §2): what
+    # the request path reads instead of the pack's files. Read-only, and served from the snapshot.
+    files: Mapping[str, str] = Field(default_factory=dict)
+
+    @field_validator("files", mode="after")
+    @classmethod
+    def _files_read_only(cls, value: Mapping[str, str]) -> Mapping[str, str]:
+        return _read_only(value)
 
     @classmethod
     def from_item(cls, item: ItemRecord) -> "CapabilityView":
@@ -61,6 +90,13 @@ class CapabilityView(ContractModel):
             risk_tier=spec.risk.tier,
             side_effect=spec.risk.side_effect,
             classification=spec.data.classification,
+            external_communication=spec.risk.external_communication,
+            approval_mode=spec.approval.mode,
+            confirmation_mode=spec.confirmation.mode,
+            residency=spec.data.residency,
+            policy_arguments=list(spec.authorization.policy_arguments),
+            input_defaults=dict(spec.input_defaults),
+            channels=list(spec.availability.channels),
             tags=list(manifest.metadata.tags),
             tool_ref=spec.implementation.tool_ref,
             agent_ref=spec.implementation.agent_ref,
@@ -68,6 +104,7 @@ class CapabilityView(ContractModel):
             input_schema=item.input_schema,
             output_schema=item.output_schema,
             contract_hash=item.contract_hash,
+            files=item.files,
         )
 
 
@@ -133,6 +170,14 @@ class AgentView(ContractModel):
     input_schema: dict[str, JsonValue] | None = None
     output_schema: dict[str, JsonValue] | None = None
     contract_hash: str
+    # The text of the templates and prompts this item's manifest names, by the path it writes (08 §2): what
+    # the request path reads instead of the pack's files. Read-only, and served from the snapshot.
+    files: Mapping[str, str] = Field(default_factory=dict)
+
+    @field_validator("files", mode="after")
+    @classmethod
+    def _files_read_only(cls, value: Mapping[str, str]) -> Mapping[str, str]:
+        return _read_only(value)
 
     @classmethod
     def from_item(cls, item: ItemRecord) -> "AgentView":
@@ -153,10 +198,55 @@ class AgentView(ContractModel):
             input_schema=item.input_schema,
             output_schema=item.output_schema,
             contract_hash=item.contract_hash,
+            files=item.files,
         )
 
 
+class WorkflowStepView(ContractModel):
+    step_id: str
+    capability: str
+
+
+class WorkflowView(ContractModel):
+    """A `Workflow` (08 §7) as routing reads it: which capabilities its steps call, so that the approval a
+    step would demand is known before the workflow is chosen (05 §4.1 step 4)."""
+
+    workflow_id: str
+    version: str
+    pack_id: str
+    release_id: str
+    status: str
+    steps: list[WorkflowStepView] = Field(default_factory=list)
+
+    @classmethod
+    def from_item(cls, item: ItemRecord) -> "WorkflowView":
+        manifest = WorkflowManifest.model_validate(item.manifest)
+        return cls(
+            workflow_id=item.item_id,
+            version=item.version,
+            pack_id=item.pack_id,
+            release_id=item.release_id,
+            status=item.status,
+            steps=[WorkflowStepView(step_id=s.id, capability=s.capability) for s in manifest.spec.steps],
+        )
+
+
+class IntentEntityView(ContractModel):
+    """One entity an intent declares (08 §8.1)."""
+
+    name: str
+    type: str
+    required: bool = False
+    many: bool = False
+    maps_to: str | None = None
+    default: JsonValue = None
+    prompt: dict[str, str] | None = None
+
+
 class IntentView(ContractModel):
+    """An intent as the classifier reads it (05 §3): what it is for, how users ask for it, what it is not for,
+    and the entities it takes. The manifest's `metadata` and `spec` in one place."""
+
     intent_id: str
     version: str
     pack_id: str
@@ -167,6 +257,11 @@ class IntentView(ContractModel):
     strategy: str
     capabilities: list[str] = Field(default_factory=list)
     examples: list[str] = Field(default_factory=list)
+    not_for: str | None = None
+    negative_examples: list[str] = Field(default_factory=list)
+    patterns: list[str] = Field(default_factory=list)
+    exclude_patterns: list[str] = Field(default_factory=list)
+    entities: list[IntentEntityView] = Field(default_factory=list)
 
     @classmethod
     def from_item(cls, item: ItemRecord) -> "IntentView":
@@ -183,6 +278,74 @@ class IntentView(ContractModel):
             strategy=spec.strategy,
             capabilities=list(spec.capabilities),
             examples=list(spec.examples),
+            not_for=spec.not_for,
+            negative_examples=list(spec.negative_examples),
+            patterns=list(spec.patterns),
+            exclude_patterns=list(spec.exclude_patterns),
+            entities=[
+                IntentEntityView(
+                    name=e.name,
+                    type=e.type,
+                    required=e.required,
+                    many=e.many,
+                    maps_to=e.maps_to,
+                    default=e.default,
+                    prompt=e.prompt,
+                )
+                for e in spec.entities
+            ],
+        )
+
+
+class EntityTypeView(ContractModel):
+    """An `EntityType` (08 §8.2) as the extractors read it. A gazetteer's or enum's values are in `values`
+    — canonical value to aliases — because the installer stores a gazetteer file's content in the item (a
+    request never reads a pack's files)."""
+
+    entity_type_id: str
+    version: str
+    pack_id: str
+    release_id: str
+    status: str
+    extractor: str
+    values: dict[str, list[str]] = Field(default_factory=dict)
+    pattern: str | None = None
+    normalize: str | None = None
+    mention_patterns: list[str] = Field(default_factory=list)
+    label: dict[str, str] = Field(default_factory=dict)
+    lookup_capability: str | None = None
+    # The whole `lookup` block of a lookup type, for the resolver (02 §8.6); None for every other extractor.
+    lookup: LookupEntitySpec | None = None
+
+    @classmethod
+    def from_item(cls, item: ItemRecord) -> "EntityTypeView":
+        manifest = EntityTypeManifest.model_validate(item.manifest)
+        spec = manifest.spec
+        return cls(
+            entity_type_id=item.item_id,
+            version=item.version,
+            pack_id=item.pack_id,
+            release_id=item.release_id,
+            status=item.status,
+            extractor=spec.extractor,
+            values={k: list(v) for k, v in (spec.values or {}).items()},
+            pattern=spec.pattern,
+            normalize=spec.normalize,
+            mention_patterns=list(spec.mention_patterns),
+            label=dict(spec.label),
+            lookup_capability=None if spec.lookup is None else spec.lookup.capability,
+            lookup=None
+            if spec.lookup is None
+            else LookupEntitySpec(
+                entity_type_id=item.item_id,
+                capability=spec.lookup.capability,
+                query_argument=spec.lookup.query_argument,
+                results_path=spec.lookup.results_path,
+                value_field=spec.lookup.value_field,
+                label_field=spec.lookup.label_field,
+                max_options=spec.lookup.max_options,
+                label=spec.label.get("en", ""),
+            ),
         )
 
 
@@ -199,6 +362,14 @@ class EvaluatorView(ContractModel):
     profile: str
     shows: list[str] = Field(default_factory=list)
     contract_hash: str
+    # The text of the templates and prompts this item's manifest names, by the path it writes (08 §2): what
+    # the request path reads instead of the pack's files. Read-only, and served from the snapshot.
+    files: Mapping[str, str] = Field(default_factory=dict)
+
+    @field_validator("files", mode="after")
+    @classmethod
+    def _files_read_only(cls, value: Mapping[str, str]) -> Mapping[str, str]:
+        return _read_only(value)
 
     @classmethod
     def from_item(cls, item: ItemRecord) -> "EvaluatorView":
@@ -214,4 +385,5 @@ class EvaluatorView(ContractModel):
             profile=spec.profile,
             shows=list(spec.shows),
             contract_hash=item.contract_hash,
+            files=item.files,
         )

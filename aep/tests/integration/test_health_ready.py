@@ -22,7 +22,11 @@ async def _ready(settings: Settings) -> httpx.Response:
 async def test_ready_checks_the_runtime_database(db: Settings) -> None:
     response = await _ready(db)
     assert response.status_code == 200
-    assert response.json() == {"status": "ok", "dependencies": {"database": {"status": "ok"}}}
+    # WP-3.1: readiness also needs the policy decision point to name a loaded bundle.
+    assert response.json() == {
+        "status": "ok",
+        "dependencies": {"database": {"status": "ok"}, "policy": {"status": "ok"}},
+    }
 
 
 async def test_ready_is_503_without_the_database(db: Settings) -> None:

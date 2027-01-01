@@ -81,7 +81,8 @@ async def test_seed_leaves_sample_pack_active_and_enabled_for_acme(db: Settings,
             cursor = await conn.execute(
                 "select pack_id, version, status, trust_tier from control.domain_pack_releases"
             )
-            assert await cursor.fetchall() == [("sample_pack", "1.0.0", "active", "trusted_in_process")]
+            # 1.1.0 since WP-3.1: the sample pack's policy file is new content, and a release never changes.
+            assert await cursor.fetchall() == [("sample_pack", "1.1.0", "active", "trusted_in_process")]
             cursor = await conn.execute(
                 "select tenant_id, pack_id, enabled from control.tenant_packs order by 1"
             )

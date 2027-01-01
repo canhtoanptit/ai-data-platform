@@ -30,7 +30,15 @@ from aep.common.ports import CapabilityRef, DefaultBinding, PermissionCatalogue,
 from aep.observability import counters
 from aep.registry.manifests import DomainPackManifest
 from aep.registry.repository import ItemRecord, RegistryRepository, ReleaseRecord
-from aep.registry.views import AgentView, CapabilityView, EvaluatorView, IntentView, ToolView
+from aep.registry.views import (
+    AgentView,
+    CapabilityView,
+    EntityTypeView,
+    EvaluatorView,
+    IntentView,
+    ToolView,
+    WorkflowView,
+)
 from aep.storage.engine import Engines
 from aep.storage.session import control_session, platform_session
 
@@ -90,6 +98,8 @@ class RegistrySnapshot:
         self._agents: dict[str, list[AgentView]] = {}
         self._intents: dict[str, list[IntentView]] = {}
         self._evaluators: dict[str, list[EvaluatorView]] = {}
+        self._entity_types: dict[str, list[EntityTypeView]] = {}
+        self._workflows: dict[str, list[WorkflowView]] = {}
         for item in items:
             if item.status not in ("active", "deprecated"):
                 continue
@@ -104,6 +114,10 @@ class RegistrySnapshot:
                 self._intents.setdefault(item.item_id, []).append(IntentView.from_item(item))
             elif item.kind == "evaluator":
                 self._evaluators.setdefault(item.item_id, []).append(EvaluatorView.from_item(item))
+            elif item.kind == "entity_type":
+                self._entity_types.setdefault(item.item_id, []).append(EntityTypeView.from_item(item))
+            elif item.kind == "workflow":
+                self._workflows.setdefault(item.item_id, []).append(WorkflowView.from_item(item))
         self._packs: dict[str, PackFacts] = {}
         for release in releases:
             if release.status != "active":
@@ -162,6 +176,16 @@ class RegistrySnapshot:
     def agent(self, agent_id: str, version: str | None = None) -> AgentView | None:
         return self._find(self._agents, agent_id, "agent", version)
 
+    def workflow(self, workflow_id: str, major: str | int) -> WorkflowView | None:
+        """The workflow a reference `workflow_id@major` means: the active version of that major, else the
+        newest deprecated one (a request that pinned it may still be routed)."""
+        wanted = str(major)
+        candidates = [v for v in self._workflows.get(workflow_id, []) if _major(v.version) == wanted]
+        active = next((v for v in candidates if v.status == "active"), None)
+        if active is not None or not candidates:
+            return active
+        return max(candidates, key=lambda v: _semver_key(v.version))
+
     def evaluator(self, evaluator_id: str, version: str | None = None) -> EvaluatorView | None:
         return self._find(self._evaluators, evaluator_id, "evaluator", version)
 
@@ -176,7 +200,7 @@ class RegistrySnapshot:
     def tenants_with_pack(self, pack_id: str) -> list[str]:
         return sorted(t for t, state in self._tenants.items() if pack_id in state.enabled_packs)
 
-    def _active[V: (CapabilityView, ToolView, AgentView, IntentView, EvaluatorView)](
+    def _active[V: (CapabilityView, ToolView, AgentView, IntentView, EvaluatorView, EntityTypeView)](
         self, table: Mapping[str, list[V]], tenant_id: str
     ) -> list[V]:
         enabled = self.enabled_packs(tenant_id)
@@ -203,6 +227,10 @@ class RegistrySnapshot:
 
     def intents_for(self, tenant_id: str) -> list[IntentView]:
         return self._active(self._intents, tenant_id)
+
+    def entity_types_for(self, tenant_id: str) -> list[EntityTypeView]:
+        """Active entity types of the packs the tenant has enabled — what the extractors know (05 §3.3)."""
+        return self._active(self._entity_types, tenant_id)
 
     def agents_for(self, tenant_id: str) -> list[AgentView]:
         return self._active(self._agents, tenant_id)

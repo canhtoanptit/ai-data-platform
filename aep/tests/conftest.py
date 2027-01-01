@@ -28,6 +28,7 @@ from tests.support.determinism import FixedClock
 from tests.support.pytools import temp_pack  # noqa: F401 - a fixture, found by name
 from tests.support.registry import EnablePack, make_enable_pack
 from tests.support.tokens import TokenFactory, bearer
+from tests.support.valkey import flush_test_valkey, valkey_test_url
 
 TenantSession = Callable[[str], AbstractAsyncContextManager[AsyncConnection]]
 TokenHeaders = Callable[..., dict[str, str]]
@@ -96,7 +97,10 @@ def tokens(clock: FixedClock) -> TokenFactory:
 @pytest.fixture
 async def container(clean_db: Settings, clock: FixedClock) -> AsyncIterator[Container]:
     """The composition root on `aep_test`, verifying tokens against `TokenFactory.jwks()`."""
-    built = build_container(clean_db, clock=clock, keys=StaticJwksProvider(TokenFactory.jwks()))
+    # Valkey database 15, emptied: the platform's own database holds buckets under the same key names.
+    await flush_test_valkey(clean_db.valkey_url)
+    settings = clean_db.model_copy(update={"valkey_url": valkey_test_url(clean_db.valkey_url)})
+    built = build_container(settings, clock=clock, keys=StaticJwksProvider(TokenFactory.jwks()))
     yield built
     await built.aclose()  # the application's lifespan has usually done it; closing twice is harmless
 

@@ -1,7 +1,11 @@
 """Approval route models (02 §13.5). They live in `common` because the approval service and the invoker
-use them and a lower layer may not import `registry`; the manifests use these same classes."""
+use them and a lower layer may not import `registry`; the manifests use these same classes.
 
-from typing import Annotated
+`ApprovalContext` is the approval that accompanies a call, as policy sees it (02 §12.1 `context.approval`).
+It is defined once, here, because the policy input, the tool gateway and the approval service all use it.
+"""
+
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from pydantic.alias_generators import to_camel
@@ -36,6 +40,26 @@ class ArgumentCondition(_CamelModel):
 class Escalation(_CamelModel):
     after_seconds: int  # 300 - 604800 (rule SF22 checks it against the approval's expiry)
     principals: list[str]
+
+
+class ApprovalContext(BaseModel):
+    """`context.approval` of the policy input (02 §12.1): what the platform read from the stored record and
+    recomputed, never what a caller asserts.
+
+    `payload_hash` is the hash stored on the approval; `expected_payload_hash` is recomputed from the
+    arguments about to run — null for a record that needed only the requester's confirmation (`min_approvals =
+    0`), which policy sees as `context.confirmation` alone. `expires_at` is RFC 3339, as the engine parses it.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    approval_id: str
+    status: Literal["awaiting_confirmation", "pending", "approved", "rejected", "expired", "cancelled"]
+    payload_hash: str
+    expected_payload_hash: str | None
+    approver_ids: list[str]
+    requested_by: str
+    expires_at: str
 
 
 class ApprovalRoute(_CamelModel):

@@ -45,14 +45,16 @@ async def test_mock_llm_chat_completion_without_fixture_is_422() -> None:
             json={"model": "mock-general", "messages": [{"role": "user", "content": "hi"}]},
         )
     assert response.status_code == 422
-    assert response.json() == {"error": {"message": NO_FIXTURE_MESSAGE}}
+    # WP-2.2: the message names the prompt (here there is none); the text a test looks for is unchanged.
+    assert response.json()["error"]["message"].startswith(NO_FIXTURE_MESSAGE)
 
 
-async def test_mock_llm_embeddings_not_implemented() -> None:
+async def test_mock_llm_embeddings_are_served() -> None:
+    # The WP-0.2 skeleton answered 501; WP-2.2 serves them (the shape is tested in test_mock_llm.py).
     async with _mock() as client:
         response = await client.post("/v1/embeddings", json={"model": "mock-embed", "input": "hi"})
-    assert response.status_code == 501
-    assert "message" in response.json()["error"]
+    assert response.status_code == 200
+    assert len(response.json()["data"][0]["embedding"]) == 1024
 
 
 def test_dev_key_written_once_with_owner_only_mode(tmp_path: Path) -> None:

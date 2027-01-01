@@ -31,6 +31,8 @@ KB_SYNC_SUBJECT = "d27dcdcb-af9c-4071-a683-792cdfc145f7"
 # someone else in the same tenant who may too). An operator's route is reached by `carol`, with `frank`
 # beside her.
 RELEASE = "rel_00000000000000000000000001"
+REQUEST = "req_00000000000000000000000001"
+CONVERSATION = "conv_00000000000000000000000001"
 CHANGE = "chg_00000000000000000000000001"
 ERIN = "71f40b8a-c383-4e37-8744-436572dfd78b"
 AUTHENTICATED_ROUTES: list[tuple[str, str, str, str, str]] = [
@@ -38,6 +40,20 @@ AUTHENTICATED_ROUTES: list[tuple[str, str, str, str, str]] = [
     ("GET", "/v1/capabilities", "/v1/capabilities", "alice", "bob"),
     ("GET", "/v1/capabilities/{capability_id}", "/v1/capabilities/weather.current.read", "alice", "bob"),
     ("GET", "/v1/agents", "/v1/agents", "alice", "bob"),
+    # WP-2.1: the runtime API. A request without a body still authenticates first.
+    ("POST", "/v1/requests", "/v1/requests", "alice", "bob"),
+    ("GET", "/v1/requests/{request_id}", f"/v1/requests/{REQUEST}", "alice", "bob"),
+    ("POST", "/v1/conversations", "/v1/conversations", "alice", "bob"),
+    ("GET", "/v1/conversations", "/v1/conversations", "alice", "bob"),
+    ("GET", "/v1/conversations/{conversation_id}", f"/v1/conversations/{CONVERSATION}", "alice", "bob"),
+    (
+        "GET",
+        "/v1/conversations/{conversation_id}/messages",
+        f"/v1/conversations/{CONVERSATION}/messages",
+        "alice",
+        "bob",
+    ),
+    ("DELETE", "/v1/conversations/{conversation_id}", f"/v1/conversations/{CONVERSATION}", "alice", "bob"),
     ("POST", "/v1/registry/validate", "/v1/registry/validate", "carol", "frank"),
     ("POST", "/v1/registry/releases", "/v1/registry/releases", "carol", "frank"),
     ("GET", "/v1/registry/releases/{release_id}", f"/v1/registry/releases/{RELEASE}", "carol", "frank"),

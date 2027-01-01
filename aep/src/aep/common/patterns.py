@@ -37,8 +37,11 @@ class PatternMatch:
     def groupdict(self) -> dict[str, str | None]:
         return {k: (None if v is None else str(v)) for k, v in self._m.groupdict().items()}
 
-    def span(self) -> tuple[int, int]:
-        start, end = self._m.span()
+    def span(self, group: str | int = 0) -> tuple[int, int]:
+        """Where a group matched; (-1, -1) when it took no part in the match."""
+        # The binding's `span` takes a number only, though its `group` takes a name.
+        index = self._m.re.groupindex[group] if isinstance(group, str) else group
+        start, end = self._m.span(index)
         return int(start), int(end)
 
 
@@ -55,6 +58,16 @@ class CompiledPattern:
     def search(self, text: str) -> PatternMatch | None:
         m = self._c.search(text)
         return None if m is None else PatternMatch(m)
+
+    def finditer(self, text: str, limit: int = 50) -> list[PatternMatch]:
+        """Every non-overlapping match, left to right, at most `limit` of them: a caller that wants "all the
+        values in this message" must not be made to loop for as long as a hostile text has matches."""
+        found: list[PatternMatch] = []
+        for m in self._c.finditer(text):
+            found.append(PatternMatch(m))
+            if len(found) >= limit:
+                break
+        return found
 
     def fullmatch(self, text: str) -> PatternMatch | None:
         m = self._c.fullmatch(text)

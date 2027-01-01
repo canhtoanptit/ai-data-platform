@@ -127,7 +127,11 @@ Outermost first: (1) correlation — create `request_id`, continue or start the 
 access line per request (method, path **without** the query string, status, duration, request id, and the
 tenant once known; uvicorn's own access log is off); (2) body size limit — 64 KiB for JSON, counted on the bytes
 received whatever `Content-Length` says, which must be ASCII digits; (3) authentication and tenant resolution →
-`Principal`; (4) rate limit per user and tenant; (5) route handler.
+`Principal`; (4) rate limit per user and tenant — a dependency of the two routes that create something on a
+caller's word, `POST /v1/requests` and `POST /v1/conversations`, charged to the same two buckets and run after
+authentication because it needs the principal and the tenant's limits (`requests_per_minute_per_user` and
+`_per_tenant` are the only limits the platform enforces here; reads and deletes are bounded by the deployment's
+ingress); (5) route handler.
 
 Step 3 in full, each failing closed before the next (04 §3.1, §3.2, §3.7, §3.8; 02 §21.4, §21.5):
 
@@ -179,9 +183,11 @@ returns the tenant an administrative call is about: the caller's own, or — for
    In every other case continue; the record is left as it is.
 7. Build the `RequestContext` with the current registry and policy revisions, the effective budget, and
    `origin` (02 §3.3). Insert the `requests` row (`received`), the user `messages` row — not for a
-   machine's request, which has no conversation to put it in — and audit `request.received`. With `invoke.proposal_id`, consume the proposal now (02 §13.7): take its capability
-   and arguments, set `ctx.taint` from it, store that taint as the request's `initial_taint`, and record this
-   request as the one that used it. The proposal is spent from this point, whatever the request's outcome.
+   machine's request, which has no conversation to put it in — and audit `request.received`. With `invoke.proposal_id`, consume the proposal now (02 §13.7), **in the same
+   transaction, after the row is won** (a repeat of the same `Idempotency-Key` never reaches this): take its
+   capability and arguments, set `ctx.taint` from it, store that taint as the request's `initial_taint`, and record
+   this request as the one that used it. A refusal (`resource.not_found`, `conflict.state`) rolls the whole
+   acceptance back; once it commits the proposal is spent, whatever the request's outcome.
 8. Run the `input` stage (02 §20.1): clean the text, redact secrets, score it. What is stored and everything
    downstream use the cleaned, redacted text. A score of 0.80 or more adds `suspected_injection` to the
    request's safety flags and stores a finding; the request runs. Only a tenant with
@@ -212,6 +218,9 @@ returns the tenant an administrative call is about: the caller's own, or — for
 `ContextWindow.load(conversation_id, ctx) -> ConversationContext` returns the rolling `summary`, the most recent
 messages that fit a 2 000-token budget (newest first, then reversed), and any unexpired `pending_clarification`.
 Token counts use the estimate `ceil(len(text) / 4)`; no tokenizer dependency is needed at this precision.
+**The window never contains the message being handled**: its own user message is stored when the request is
+accepted (§2.2 step 7), and `load` leaves out every message of `ctx.request_id` — that message is the text being
+understood, which the classifier and the router receive as `message`, not history.
 
 Conversation history is passed to **only** the intent classifier (to resolve follow-ups such as "and by team?"),
 the retrieval query planner (to turn "and for part-time staff?" into a question that can be searched, §10.4),
@@ -259,12 +268,12 @@ The platform has no scheduler of its own in this release, and needs none: the en
 | Question | Answer |
 |---|---|
 | Who calls | A **registered service client** (04 §3.8), one per job, in one tenant. Its secret lives in the scheduler's own secret store, never in a pack and never in the platform |
-| What it calls | `POST /v1/requests` with `invoke` — a structured call of one routable capability, usually a workflow. A machine sends no text: there is nothing to classify, and `origin` is `service` |
+| What it calls | `POST /v1/requests` with `invoke` — a structured call of one routable capability, usually a workflow. A machine sends no text: there is nothing to classify, and `origin` is `service`. A body carrying `input.text` is `422 request.invalid`, reason `machine_text`, before anything is written |
 | Once only | `Idempotency-Key` = the job's name and its logical run date. A retried job run finds the first request |
 | What it may do | Exactly what its bindings say: the pack permission of that capability, bound to `service:<client id>` by the tenant's access administrator. A machine cannot hold an administrative permission (02 §21.1) |
 | Confirmation | None — there is nobody to ask (04 §4.3). Approval is unchanged: a write that needs one waits for a person, who is told as for any request |
 | Who hears the outcome | The caller reads `GET /v1/requests/{id}` or follows its events. No notification is queued for a machine requester (02 §13.6); approvers are notified as usual |
-| Conversation and memory | None: no `conversation_id`, no context window, no preferences |
+| Conversation and memory | None: no `conversation_id`, no context window, no preferences. A body naming a `conversation_id` is `422 request.invalid`, reason `machine_conversation` |
 | Budget and limits | The tenant's, as for any request; the job counts against `budget.max_concurrent_workflows` |
 | If the client is disabled | Its next request is refused, and running work it started stops at its next step (04 §3.5) |
 
@@ -315,9 +324,9 @@ argument the value fills; defaults to `name`). Extractor per entity type:
 
 | Extractor | Behaviour |
 |---|---|
-| `gazetteer` | Alias → canonical value from a pack file. Longest alias wins; word-boundary match on folded text. |
-| `regex` | RE2 pattern (08 §12, SF11) with a named group `value`; optional `normalize` (`upper`, `lower`, `int`, `decimal`). |
-| `enum` | Closed list with aliases. |
+| `gazetteer` | Alias → canonical value from a pack file, which the installer copies into the stored entity-type item (`spec.values`) so a request reads the registry, never the pack's files. Longest alias wins; word-boundary match on folded text. The words of an alias may be separated by spaces, a hyphen, a full stop, an apostrophe, a slash or an ampersand, never by a comma. |
+| `regex` | RE2 pattern (08 §12, SF11) with a named group `value`; optional `normalize` (`upper`, `lower`, `int`, `decimal`; a `decimal` is kept as the string that was written, `"12.50"`). A match that does not normalise is a mention, not a value. |
+| `enum` | Closed list with aliases (`spec.values`, as for a gazetteer). |
 | `number`, `quantity` | Locale-aware digits; quantity keeps the unit. |
 | `date_expression` | Built-in: `today`, `tomorrow`, `yesterday`, `this/next/last week|month|quarter|year`, `Q1`–`Q4` with optional year, and ISO dates. English only. Resolved against `ctx.received_at` in `ctx.timezone` to a date or a `{start, end}` range. |
 | `lookup` | For values that live in a system of record (a customer, a supplier, an employee). **Not resolved here**: this module only records the mention. Routing resolves it through a read-only capability, as the caller (§4.5). |
@@ -360,8 +369,9 @@ class ModelRequestPart(BaseModel):
   cannot return an id that is not installed for this tenant.
 - **Candidates** are the intents matched by the rules plus the intents of the nearest examples (§3.6), at most
   `MAX_MODEL_CANDIDATES` (15). A tenant with no more than 15 enabled intents sends them all. When the example
-  index is unavailable, the fallback is all enabled intents up to 40, pre-filtered by token overlap between the
-  message and each intent's examples.
+  index is unavailable, the fallback is the first 40 enabled intents by id, ranked by the number of words they
+  share with the message (title, description and examples), and the best 15 are shown; the intents the rules
+  matched are shown first whatever the overlap says.
 - The prompt contains, per candidate: id, title, description, `notFor` when present, up to three positive
   examples (the nearest to the message, else the first three) and up to two negative examples introduced as
   "not this intent". It contains no data and no capability internals.
@@ -378,6 +388,10 @@ class ModelRequestPart(BaseModel):
   examples of each kind. With fewer than two parts the list is empty. When parts are returned, `intents` and
   `entities` still describe the message as a whole — they are what is used if compound handling does not apply
   (§4.6). Each part's `text` and the `standalone` text pass the input guards like user text.
+- **Unavailable** includes a model the tenant's data policy keeps the message from (`model.policy_violation`)
+  and one that answered twice in the wrong shape (`model.output_invalid`): the cascade goes on without it, as
+  for `model.unavailable` and `model.rate_limited`. A request's own budget running out is not unavailability —
+  it fails the request.
 
 ### 3.5 Composite
 
@@ -493,8 +507,11 @@ Files: `routing/discovery.py`, `routing/entity_resolution.py`, `routing/decision
    that part's text, not the whole message (§4.6): each part is answered on its own wording. A request with
    no text — a structured `invoke`, a machine's call — has no `$ctx.message`: the default is not applied,
    and a required `question` must then be among the arguments. Recomputed after entity resolution (§4.5).
-4. Policy pre-check `capability.invoke` for each. Record `authorized`, `deny_reasons`, and `approval_required`
-   from the obligation.
+4. Policy pre-check `capability.invoke` for each, as a *check* (02 §12.5): nothing is stored for a candidate.
+   Keep `authorized`, `deny_reasons`, and `approval_required` from the obligation on the candidate; they go
+   into the request's routing record. When no candidate is authorised the request is refused, and that refusal
+   is a decision: `authorize` is called once, on the primary candidate, so the refusal has a stored, audited
+   decision behind it. A candidate that is selected is decided again by the invoker (§5).
 5. Score: 1.0 for the primary, 0.9, 0.8 … for the rest.
 
 Internal capabilities (`spec.routable: false`) — building blocks meant for agents and workflows — are never
@@ -525,12 +542,16 @@ change:
 Because the unsupported reply is a template over the caller's real catalogue, the platform cannot describe a
 tool that is not installed (scenario T04).
 
-### 4.4 `RoutingService.route(ctx, body) -> RoutingDecision`
+### 4.4 `RoutingService.route(ctx, body, *, message, window) -> Routed`
 
-Runs classification (skipped for `invoke`), then — for a message with two or more `parts` — the compound path
-of §4.6, otherwise discovery, entity resolution (§4.5) and selection; writes the decision to
-`requests.routing`; emits audit `routing.decided` and the span attributes `aep.intent.id`,
-`aep.execution.mode`. When the classifier used the tenant's fallback intent, `fallback_intent` is appended to
+`message` is the request's normalised text (§2.2 step 3; `None` for an `invoke`) and `window` is the
+conversation's `ConversationContext` (§2.3; empty when there is no conversation, and never holding the message
+being handled): neither is in the body or in the context. It returns `Routed` (02 §8.3): the decision, and the
+origin and taint the request now has, the clarification to keep or drop and the wording the answer offered —
+the request service stores them with the decision, in one transaction, before anything runs. Runs classification (skipped for `invoke`), then — for a message with two or more `parts` — the compound path
+of §4.6, otherwise discovery, entity resolution (§4.5) and selection; the request service writes the
+decision to `requests.routing` and emits audit `routing.decided` (with the span attributes `aep.intent.id`,
+`aep.execution.mode` once telemetry exists). When the classifier used the tenant's fallback intent, `fallback_intent` is appended to
 `reason_codes`.
 
 ### 4.5 Resolving `lookup` entities
@@ -1684,7 +1705,14 @@ Error mapping: provider 429 → `model.rate_limited`; timeout, connection error,
 400-class from the gateway about budget → `budget.exhausted`; anything else → `model.unavailable`. Messages
 are written by the platform; provider text is never surfaced.
 
-Cost: taken from the gateway's response when it reports one; otherwise left null and reconciled nightly from
+A response whose body is not the object it should be — `null`, `{}`, a list, not JSON, no `choices` — is an
+upstream error whatever its status (07 §3.2): `model.unavailable`. A 400-class answer whose error `type` is
+`budget_exceeded` is the gateway's own budget (WP-7.3): `budget.exhausted`. The `provider_model` recorded is the
+gateway's own account of the deployment it used, read from the header `x-litellm-model-name` (not the body, which
+holds the model group), and not the provider's echo (02 §15, "Which model answered"). A 400 `Invalid model name` — a
+profile whose group the gateway does not have — is `model.unavailable` like any other refusal, and is recorded.
+
+Cost: taken from the gateway's response header `x-litellm-response-cost` when it reports one; otherwise left null and reconciled nightly from
 LiteLLM's spend logs by the usage job (WP-7.3 confirms which response field carries it for the pinned version).
 
 ### 12.2 Profiles and fallbacks

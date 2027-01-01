@@ -1,0 +1,23 @@
+# User-facing text, English. The only locale that ships (05 §2.2 step 4): a key missing from another locale's
+# file is read from this one. Placeholders are `{name}`; a value is never a template.
+refuse:
+  # The refusal of a request no capability matches: what the null router says for every request until
+  # routing exists, and what the decision table's row 2 says afterwards (02 §8.4).
+  unsupported: "I can't help with that: nothing available to you matches this request."
+  # Some candidates are real but every one of them was denied. Neutral: it does not name what was denied or
+  # why, so a refusal cannot be used to learn what exists (02 §12.4).
+  unauthorized: "I can't do that for you: you do not have access to what this request needs."
+  # No capability is named, and there is no list: the caller has nothing that matches (T04).
+  unsupported_with_list: "I can't help with that. Here is what I can do for you: {titles}."
+  no_capability: "That is something the assistant knows about, but it is not switched on for your organisation."
+  planning_disabled: "Requests that need several steps are not switched on for your organisation."
+  blocked: "That request was blocked by the platform's safety checks."
+
+clarify:
+  # The manifest's own question is used whenever the intent's entity has a `prompt`; this is what is asked
+  # when it has none.
+  missing_input: "Which {entity_label} do you mean?"
+  unresolved: "I couldn't find «{raw}». Which {entity_label} do you mean?"
+  ambiguous_entity: "Several {entity_label_plural} match «{raw}». Which one?"
+  ambiguous_intent: "I'm not sure what you are asking. Did you mean one of these?"
+  one_at_a_time: "That is more than one request. Send them one at a time:"

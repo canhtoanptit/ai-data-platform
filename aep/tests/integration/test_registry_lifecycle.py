@@ -387,7 +387,10 @@ async def test_model_profiles_have_pin_columns(container: Container) -> None:
                 name="chat-default", gateway_model="chat-default", purpose="chat"
             )
         )
-    assert await rows("select provider_model, retires_on from control.model_profiles") == [(None, None)]
+    # The seven rows of the development seed are there too (WP-2.2); this test is about the row it adds.
+    assert await rows(
+        "select provider_model, retires_on from control.model_profiles where name = 'chat-default'"
+    ) == [(None, None)]
 
 
 async def test_transitions_are_audited(services: RegistryServices, tmp_path: Path) -> None:

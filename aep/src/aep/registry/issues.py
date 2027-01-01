@@ -1,20 +1,11 @@
-"""What validation reports: one `Issue` per failure, collected, never raised."""
-
-from typing import Literal
+"""What validation reports: one `Issue` per failure, collected, never raised. `Issue` and its two
+constructors live in `aep.common.issues`, because the policy bundle build reports them too."""
 
 from pydantic import BaseModel, ConfigDict, Field
 
-Severity = Literal["error", "warning"]
+from aep.common.issues import Issue, Severity, error, warning
 
-
-class Issue(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    rule: str
-    severity: Severity
-    file: str
-    path: str
-    message: str
+__all__ = ["Issue", "Severity", "ValidationReport", "error", "warning"]
 
 
 class ValidationReport(BaseModel):
@@ -36,11 +27,3 @@ class ValidationReport(BaseModel):
 
     def rule_ids(self) -> set[str]:
         return {i.rule for i in self.issues}
-
-
-def error(rule: str, file: str, path: str, message: str) -> Issue:
-    return Issue(rule=rule, severity="error", file=file, path=path, message=message)
-
-
-def warning(rule: str, file: str, path: str, message: str) -> Issue:
-    return Issue(rule=rule, severity="warning", file=file, path=path, message=message)

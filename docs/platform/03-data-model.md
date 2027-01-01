@@ -180,7 +180,7 @@ What row security does not cover, and what stands in for it: `TRUNCATE` (no appl
 | 0001 | `0001_base.py` | Schemas, §3 tenants, role bindings, service clients, subject locks, administrative changes, subject records; §9 audit | WP-0.3 |
 | 0002 | `0002_registry.py` | §4 packs, registry, tenant bindings, model profiles, policy bundles | WP-1.3 |
 | 0003 | `0003_runtime_core.py` | §5 conversations, messages, requests, model calls | WP-2.1 |
-| 0004 | `0004_policy_decisions.py` | §6 `runtime.policy_decisions`, with the stored input | WP-3.1 |
+| 0004 | `0004_policy_decisions.py` | §6 `runtime.policy_decisions`, with the stored input; `control.domain_pack_releases.policy_hash` | WP-3.1 |
 | 0005 | `0005_tool_executions.py` | §6 `runtime.tool_executions`, §7 `runtime.task_outputs` | WP-3.2 |
 | 0006 | `0006_orchestration.py` | §7 plans, workflow runs, task runs, agent runs; §11 `runtime.outbox` | WP-4.2 |
 | 0007 | `0007_approvals.py` | §8 approvals, approval views, notifications, proposed actions | WP-5.1 |
@@ -455,6 +455,8 @@ create table control.registry_item_versions (
     input_schema    jsonb,                                 -- resolved JSON Schema (capability, tool, agent)
     output_schema   jsonb,
     contract_hash   text not null,                         -- sha256(canonical(spec + schemas))
+    files           jsonb not null default '{}',           -- text of each template and prompt the manifest names, by the path it
+                                                           -- writes: a request never opens a pack's files (08 §2)
     status          text not null default 'draft'
                     check (status in ('draft','validated','security_review','approved',
                                       'active','deprecated','retired','rejected','suspended')),
@@ -691,6 +693,11 @@ All four tables: §2.1 RLS pattern.
 ## 6. Policy decisions and tool executions (`0004`, `0005`)
 
 ```sql
+-- The hash of the policy file a release ships, compared at activation with the running bundle's
+-- `pack_policies` (04 §4.2); null when the release ships none. Added by 0004: a release is immutable and
+-- this is a fact of its content, like `content_hash`.
+alter table control.domain_pack_releases add column policy_hash text;  -- 'sha256:<hex>' of policies/policy.rego
+
 create table runtime.policy_decisions (
     decision_id     text primary key,                      -- pdn_<ulid>
     tenant_id       text not null,
@@ -764,7 +771,13 @@ An `unknown` row is the only one whose status changes after `finished_at`, when 
 `manual_not_done`); and to `timeout` with `resolution = 'replayed'` when a later attempt with the same key got
 a definite answer — that attempt has its own row, so at most one row per key is ever `succeeded`.
 
-Both tables: §2.1 RLS pattern.
+Both tables: §2.1 RLS pattern. `policy_decisions` also has the export role's read policy (`auditor_read`,
+§12). A decision is stored in the **subject's** tenant — the row holds who asked, and that tenant's people are
+that tenant's data — whatever tenant the resource belongs to: an operator's decision about another tenant is in
+the operator tenant, with the resource's tenant in `input`. `input` holds what 02 §12.1 lists and nothing more.
+
+`control.domain_pack_releases.policy_hash` (the `alter table` above, migration 0004) is part of the release
+row of §4: written at submission from the release's `policies/policy.rego`, never changed.
 
 ---
 

@@ -1,17 +1,20 @@
 """`/v1/admin`: a tenant's administration and the operator's (02 §6, §21; 04 §4.7).
 
 Every route here follows three rules before anything else (05 §2.1). A machine administers nothing — a
-service subject is refused on every route but the lock (`refuse_service`). A write by a person needs a
-recent sign-in (`require_recent_sign_in`, `401 auth.step_up_required`). And the tenant a call is about is
-the caller's own: another tenant's path is `404`, indistinguishable from a tenant that does not exist —
-except for an operator on the routes 02 §6 marks *operator*, who names any tenant in the path or with
-`?tenant_id=` (which anyone else's call ignores). An operator reads administrative state — settings,
-bindings' versions, subjects and their locks, held changes, service clients — never a tenant's content.
+service subject is refused on every route but the lock, by the policy engine (`machine_refusal`,
+`service.not_permitted`). A write by a person needs a recent sign-in (`require_recent_sign_in`, `401
+auth.step_up_required`). And the tenant a call is about is the caller's own: another tenant's path is `404`,
+indistinguishable from a tenant that does not exist — except for an operator on the routes 02 §6 marks
+*operator*, who names any tenant in the path or with `?tenant_id=` (which anyone else's call ignores). An
+operator reads administrative state — settings, bindings' versions, subjects and their locks, held changes,
+service clients — never a tenant's content.
 
-The permission checks are role-binding checks until WP-3.1 moves them onto the policy engine with the actions
-of 02 §12.3; the rules that must hold whatever checks the permission — a change is not decided by its
-requester, nobody locks or unlocks themselves, the locker does not unlock — are in the services
-(`aep.policies.changes`, `aep.auth.locks`).
+Whether the caller may is the policy engine's decision (WP-3.1), asked with the actions of 02 §12.3 on the
+tenant acted on — never the caller's by default — after the tenant was resolved, so a `404` is never turned
+into a `403`. The rules that must hold whatever decides the permission — a change is not decided by its
+requester, nobody locks or unlocks themselves, the locker does not unlock — stay in the services
+(`aep.policies.changes`, `aep.auth.locks`); the engine's `change.self`, `change.not_requester` and `lock.self`
+are the second line.
 
 What opens something waits for a second person (`202` with a `change_id`): a sensitive grant or restoration,
 a loosening of a security setting, enabling a pack whose defaults grant a sensitive permission. What closes
@@ -24,7 +27,7 @@ authentication. WP-7.7 replaces it with the full procedure.
 
 from collections.abc import Callable
 from datetime import timedelta
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Body, Depends, Header, Path, Query, Request, Response
 from pydantic import Field
@@ -35,12 +38,13 @@ from aep.api.deps import (
     ActedOnQuery,
     ContainerDep,
     CtxDep,
-    PrincipalDep,
-    refuse_service,
+    is_operator_caller,
+    machine_refusal,
     require_in_tenant,
-    require_operator,
     require_own_tenant,
+    require_permission,
     require_recent_sign_in,
+    tenant_action,
 )
 from aep.auth.locks import AdminActor
 from aep.common.clock import format_timestamp
@@ -48,7 +52,6 @@ from aep.common.errors import PlatformError
 from aep.common.types import (
     ContractModel,
     JsonValue,
-    Principal,
     RequestContext,
     TrimmedComment,
     TrimmedPurpose,
@@ -57,7 +60,8 @@ from aep.common.types import (
 from aep.observability.audit import AuditEvent
 from aep.policies.bindings import BindingChange
 from aep.policies.changes import Applied, ChangeView, DryRun, Held, OwnChangeView
-from aep.policies.scopes import has_permission, is_operator, is_sensitive
+from aep.policies.resources import owned_resource, platform_resource, tenant_resource
+from aep.policies.scopes import has_permission, is_sensitive
 from aep.policies.settings_rules import classify_patch, mask_settings, patched
 from aep.storage.repositories.admin import LockRecord, ServiceClientRecord
 from aep.storage.repositories.tenants import Tenant, TenantRepository
@@ -65,17 +69,24 @@ from aep.storage.session import control_session, is_tenant_id
 
 router = APIRouter(prefix="/v1/admin", tags=["admin"], route_class=StrictJsonRoute)
 
-TENANTS_MANAGE = "platform.tenants.manage"
-TENANT_ADMIN = "platform.tenant.admin"
+# Who set a lock or lifted it, for the record (`by_tenant`): the engine has already decided the caller may.
 ACCESS_ADMIN = "platform.access.admin"
 SUBJECTS_LOCK = "platform.subjects.lock"
-AUDIT_READ = "platform.audit.read"
 
 # A subject id is the identity provider's `sub`: Keycloak's are UUIDs; any reasonable id is accepted.
 SUBJECT_ID_PATTERN = r"^[A-Za-z0-9][A-Za-z0-9._:@-]{0,199}$"
 SubjectId = Annotated[str, Path(pattern=SUBJECT_ID_PATTERN)]
-Refused = Depends(refuse_service)
 Recent = Depends(require_recent_sign_in)
+# The public reason of the routes whose WP-1.5 check was one "is this an operator?" (aep.policies.service).
+OPERATOR_ONLY = "scope.operator_only"
+# What every tenant shares, for the operator's routes that name no tenant (02 §12.3 `tenants.manage`).
+OperatorPlane = Depends(
+    require_permission("tenants.manage", lambda _ctx, _request: platform_resource("tenant"))
+)
+
+
+def _machines_refused(action: str) -> Any:
+    return Depends(machine_refusal(action))
 
 
 # --- answers ---------------------------------------------------------------------------------------------
@@ -287,11 +298,6 @@ def _answer[A: ContractModel](
     return applied(outcome.result)
 
 
-def _require(principal: Principal, permission: str) -> None:
-    if not has_permission(principal.permissions, permission):
-        raise PlatformError("policy.denied", details={"reason": "permission", "permission": permission})
-
-
 def _actor(ctx: RequestContext) -> AdminActor:
     return AdminActor(
         id=ctx.principal.subject_id, chain=tuple(ctx.actor_chain), subject_id=ctx.principal.subject_id
@@ -307,7 +313,7 @@ async def dev_and_test_only(request: Request) -> None:
 # --- tenants (WP-1.3) --------------------------------------------------------------------------------------
 
 
-@router.get("/tenants", dependencies=[Refused, Depends(require_operator(TENANTS_MANAGE))])
+@router.get("/tenants", dependencies=[OperatorPlane])
 async def list_tenants(container: ContainerDep) -> list[TenantItem]:
     async with control_session(container.engines) as conn:
         return [_tenant(row) for row in await TenantRepository(container.clock).list(conn)]
@@ -316,7 +322,7 @@ async def list_tenants(container: ContainerDep) -> list[TenantItem]:
 @router.post(
     "/tenants",
     status_code=201,
-    dependencies=[Depends(dev_and_test_only), Refused, Depends(require_operator(TENANTS_MANAGE)), Recent],
+    dependencies=[Depends(dev_and_test_only), OperatorPlane, Recent],
 )
 async def create_tenant(body: CreateTenant, container: ContainerDep) -> TenantItem:
     if not is_tenant_id(body.tenant_id):
@@ -329,7 +335,9 @@ async def create_tenant(body: CreateTenant, container: ContainerDep) -> TenantIt
     return _tenant(created)
 
 
-@router.put("/tenants/{tenant_id}/packs/{pack_id}", dependencies=[Refused, Recent])
+@router.put(
+    "/tenants/{tenant_id}/packs/{pack_id}", dependencies=[_machines_refused("tenants.manage"), Recent]
+)
 async def switch_pack(
     tenant_id: str, pack_id: str, body: PackSwitch, ctx: CtxDep, container: ContainerDep, response: Response
 ) -> PackState | HeldAnswer:
@@ -338,13 +346,22 @@ async def switch_pack(
     if not is_tenant_id(tenant_id):
         raise PlatformError("resource.not_found")
     principal = ctx.principal
-    operator = is_operator(principal.tenant_id, container.settings) and has_permission(
-        principal.permissions, TENANTS_MANAGE
-    )
+    operator = is_operator_caller(principal, container.settings.operator_tenant)
     installer = container.registry.installer
+    # A tenant that does not exist is `404` to an operator, enabling or disabling, before anything is asked:
+    # nothing to decide, nothing recorded (02 §12.5). Anyone else meets the engine (enabling) or the `404` of
+    # another tenant's path (disabling) below, whether the tenant exists or not.
+    if (
+        operator
+        and tenant_id != principal.tenant_id
+        and await container.tenants.get_tenant(tenant_id) is None
+    ):
+        raise PlatformError("resource.not_found")
     if body.enabled:
-        if not operator:
-            raise PlatformError("policy.denied", details={"reason": "scope.operator_only"})
+        # The operator's act on the tenant named (02 §12.3): from anyone else `scope.operator_only`.
+        await container.policy.require(
+            "tenants.manage", tenant_resource(tenant_id), ctx, refused_as=OPERATOR_ONLY
+        )
         # The release active now is the one a second person is shown and the one that is enabled: it is
         # stored with the change and compared again when the change is confirmed.
         snapshot = await container.registry.cache.refresh()
@@ -369,10 +386,11 @@ async def switch_pack(
         answer = _answer(outcome, response, state)
         assert not isinstance(answer, DryRunAnswer)
         return answer
-    if not operator:
-        if tenant_id != principal.tenant_id:
-            raise PlatformError("resource.not_found")  # another tenant's path is not there for this caller
-        _require(principal, TENANT_ADMIN)
+    if not operator and tenant_id != principal.tenant_id:
+        raise PlatformError("resource.not_found")  # another tenant's path is not there for this caller
+    # Disabling is the tenant's own (`tenant.admin`) or an operator's (`tenants.manage`).
+    action = "tenants.manage" if operator else "tenant.admin"
+    await container.policy.require(action, tenant_resource(tenant_id), ctx)
     await installer.disable(tenant_id, pack_id, principal.subject_id)
     return PackState(tenant_id=tenant_id, pack_id=pack_id, enabled=False)
 
@@ -396,11 +414,9 @@ def _if_match(value: str | None) -> int:
     return int(raw)
 
 
-@router.get("/tenants/{tenant_id}/settings", dependencies=[Refused])
-async def get_settings(
-    acted: ActedOnPath, principal: PrincipalDep, container: ContainerDep
-) -> SettingsAnswer:
-    require_in_tenant(acted, principal, TENANT_ADMIN)
+@router.get("/tenants/{tenant_id}/settings", dependencies=[_machines_refused("tenant.admin")])
+async def get_settings(acted: ActedOnPath, ctx: CtxDep, container: ContainerDep) -> SettingsAnswer:
+    await require_in_tenant(container, ctx, acted, "tenant.admin")
     async with container.admin.session(acted.tenant_id) as conn:
         versions = await container.admin.repo.tenant_versions(conn, acted.tenant_id)
     if versions is None:
@@ -411,7 +427,7 @@ async def get_settings(
     )
 
 
-@router.patch("/tenants/{tenant_id}/settings", dependencies=[Refused, Recent])
+@router.patch("/tenants/{tenant_id}/settings", dependencies=[_machines_refused("tenant.admin"), Recent])
 async def patch_settings(
     acted: ActedOnPath,
     ctx: CtxDep,
@@ -425,11 +441,11 @@ async def patch_settings(
     operator's and apply at once; the tenant's ordinary keys and tightenings apply at once; any other change
     to a security key waits for a second person. A patch is applied or held whole, by its most demanding key;
     one that mixes the operator's keys and the tenant's is `422`."""
-    principal = ctx.principal
     expected = _if_match(if_match)
-    tenant_admin = acted.own and has_permission(principal.permissions, TENANT_ADMIN)
-    if not (acted.operator or tenant_admin):
-        require_in_tenant(acted, principal, TENANT_ADMIN)
+    # May this caller change this tenant's settings at all — before the version is compared, so that a caller
+    # without the permission learns nothing about it.
+    asked = tenant_action(acted, "tenant.admin")
+    await require_in_tenant(container, ctx, acted, "tenant.admin")
     async with container.admin.session(acted.tenant_id) as conn:
         versions = await container.admin.repo.tenant_versions(conn, acted.tenant_id)
     if versions is None:
@@ -439,11 +455,13 @@ async def patch_settings(
             "conflict.state", "The settings were changed since they were read.", details={"reason": "stale"}
         )
     _, old, new = patched(versions.settings, patch)
-    if classify_patch(old, new) == "operator":
-        if not acted.operator:
-            raise PlatformError("policy.denied", details={"reason": "scope.operator_only"})
-    elif not tenant_admin:
-        raise PlatformError("policy.denied", details={"reason": "permission", "permission": TENANT_ADMIN})
+    # The operator's keys are an operator's (`tenants.manage`); every other key is the tenant's own
+    # (`tenant.admin`, which an operator holds in its own tenant only). Asked again only when it differs.
+    operator_keys = classify_patch(old, new) == "operator"
+    needed = "tenants.manage" if operator_keys else "tenant.admin"
+    if needed != asked:
+        refused_as = OPERATOR_ONLY if operator_keys else None
+        await container.policy.require(needed, tenant_resource(acted.tenant_id), ctx, refused_as=refused_as)
     outcome = await container.changes.submit(
         "settings", {"patch": patch, "settings_version": expected}, ctx, acted.tenant_id, dry_run=dry_run
     )
@@ -459,7 +477,10 @@ async def patch_settings(
 # --- the tenant's capability switch ------------------------------------------------------------------------
 
 
-@router.put("/tenants/{tenant_id}/capabilities/{capability_id}", dependencies=[Refused, Recent])
+@router.put(
+    "/tenants/{tenant_id}/capabilities/{capability_id}",
+    dependencies=[_machines_refused("tenant.admin"), Recent],
+)
 async def switch_capability(
     tenant_id: Annotated[str, Depends(require_own_tenant)],
     capability_id: str,
@@ -469,7 +490,7 @@ async def switch_capability(
 ) -> CapabilityState:
     """The tenant's own stop for one capability of a pack it has enabled (04 §6.3). `enabled: true` only
     undoes an earlier `false`: a tenant switches back on only what it switched off itself."""
-    _require(ctx.principal, TENANT_ADMIN)
+    await container.policy.require("tenant.admin", tenant_resource(tenant_id), ctx)
     snapshot = await container.registry.cache.refresh()
     capability = snapshot.capability(capability_id)
     if capability is None or capability.pack_id not in snapshot.enabled_packs(tenant_id):
@@ -527,11 +548,11 @@ async def switch_capability(
 # --- role bindings -----------------------------------------------------------------------------------------
 
 
-@router.get("/tenants/{tenant_id}/role-bindings", dependencies=[Refused])
+@router.get("/tenants/{tenant_id}/role-bindings", dependencies=[_machines_refused("access.admin")])
 async def get_role_bindings(
-    tenant_id: Annotated[str, Depends(require_own_tenant)], principal: PrincipalDep, container: ContainerDep
+    tenant_id: Annotated[str, Depends(require_own_tenant)], ctx: CtxDep, container: ContainerDep
 ) -> BindingsAnswer:
-    _require(principal, ACCESS_ADMIN)
+    await container.policy.require("access.admin", tenant_resource(tenant_id), ctx)
     catalogue = (await container.registry.cache.refresh()).catalogue
     async with container.admin.session(tenant_id) as conn:
         versions = await container.admin.repo.tenant_versions(conn, tenant_id)
@@ -556,7 +577,7 @@ async def get_role_bindings(
     )
 
 
-@router.post("/tenants/{tenant_id}/role-bindings", dependencies=[Refused, Recent])
+@router.post("/tenants/{tenant_id}/role-bindings", dependencies=[_machines_refused("access.admin"), Recent])
 async def change_role_bindings(
     tenant_id: Annotated[str, Depends(require_own_tenant)],
     body: BindingChange,
@@ -567,7 +588,7 @@ async def change_role_bindings(
 ) -> BindingsApplied | HeldAnswer | DryRunAnswer:
     """A set of additions, removals, suppressions and restorations against `base_version` (02 §21.2): `200`
     applied, `202` held for a second person, or the refusal of the first rule that fails."""
-    _require(ctx.principal, ACCESS_ADMIN)
+    await container.policy.require("access.admin", tenant_resource(tenant_id), ctx)
     outcome = await container.changes.submit(
         "role_bindings", body.model_dump(mode="json"), ctx, tenant_id, dry_run=dry_run
     )
@@ -583,7 +604,9 @@ async def change_role_bindings(
 # --- held changes ------------------------------------------------------------------------------------------
 
 
-@router.get("/changes", dependencies=[Refused])
+# Reading held changes is `admin_change.read` (02 §12.3): open to any person of the tenant — the service shows
+# each change to its requester and to people who could decide it — and refused to a machine.
+@router.get("/changes", dependencies=[_machines_refused("admin_change.read")])
 async def list_changes(
     acted: ActedOnQuery,
     ctx: CtxDep,
@@ -594,33 +617,39 @@ async def list_changes(
     """The tenant's held changes that the caller asked for or could decide; `?scope=operator`, for an
     operator, the pending changes of every tenant that wait for an operator."""
     if scope == "operator":
+        # "An operator's read of … held changes" (02 §12.3), of every tenant at once: no tenant acted on.
+        await container.policy.require(
+            "tenants.manage", platform_resource("tenant"), ctx, refused_as=OPERATOR_ONLY
+        )
         return list(await container.changes.operator_queue(ctx))
     return list(await container.changes.list_changes(ctx, acted.tenant_id, status=status))
 
 
-@router.get("/changes/{change_id}", dependencies=[Refused])
+@router.get("/changes/{change_id}", dependencies=[_machines_refused("admin_change.read")])
 async def get_change(
     change_id: str, acted: ActedOnQuery, ctx: CtxDep, container: ContainerDep
 ) -> OwnChangeView | ChangeView:
     return await container.changes.get(ctx, acted.tenant_id, change_id)
 
 
-@router.post("/changes/{change_id}/decision", dependencies=[Refused, Recent])
+@router.post("/changes/{change_id}/decision", dependencies=[_machines_refused("admin_change.decide"), Recent])
 async def decide_change(
     change_id: str, body: DecisionBody, acted: ActedOnQuery, ctx: CtxDep, container: ContainerDep
 ) -> OwnChangeView | ChangeView:
     """`approve` or `reject` by someone other than the requester who could have made the change, or an
-    operator; `cancel` by the requester alone (02 §21.3)."""
+    operator; `cancel` by the requester alone (02 §21.3). The engine is asked inside the service, once the
+    change is read: its requester is the resource's owner, and the permission its kind needs its
+    permission."""
     return await container.changes.decide(change_id, body.decision, body.comment, ctx, acted.tenant_id)
 
 
 # --- subjects and locks ------------------------------------------------------------------------------------
 
 
-@router.get("/subjects", dependencies=[Refused])
+@router.get("/subjects", dependencies=[_machines_refused("subjects.read")])
 async def list_subjects(
     acted: ActedOnQuery,
-    principal: PrincipalDep,
+    ctx: CtxDep,
     container: ContainerDep,
     role: str | None = None,
     group: str | None = None,
@@ -631,7 +660,8 @@ async def list_subjects(
 ) -> SubjectsAnswer:
     """The subjects the platform has seen (02 §21.4): ids, usernames, roles, groups, lock state — what
     administering needs, and nothing of what they did."""
-    require_in_tenant(acted, principal, ACCESS_ADMIN, AUDIT_READ)
+    # `subjects.read` is open to `platform.access.admin`, `platform.audit.read` and an operator (02 §12.3).
+    await container.policy.require("subjects.read", tenant_resource(acted.tenant_id), ctx)
     seen_before = None if dormant_days is None else container.clock.now() - timedelta(days=dormant_days)
     async with container.admin.session(acted.tenant_id) as conn:
         rows = await container.admin.repo.list_subjects(
@@ -670,9 +700,11 @@ async def lock_subject(
     """Lock an account (04 §3.7). The one administrative act a machine may be given (`platform.subjects.lock`
     — the leaver process); never refused because of who would remain."""
     principal = ctx.principal
+    await container.policy.require(
+        "subjects.lock", owned_resource("subject", subject_id, acted.tenant_id, None), ctx
+    )
+    # Who set it, for the record: the tenant's own holder of the permission, or an operator from outside.
     by_tenant = acted.own and has_permission(principal.permissions, SUBJECTS_LOCK)
-    if not by_tenant:
-        require_in_tenant(acted, principal, SUBJECTS_LOCK)
     result = await container.lock_service.lock(
         acted.tenant_id,
         subject_id,
@@ -690,14 +722,20 @@ async def lock_subject(
     )
 
 
-@router.post("/subjects/{subject_id}/unlock", dependencies=[Refused, Recent])
+@router.post("/subjects/{subject_id}/unlock", dependencies=[_machines_refused("subjects.unlock"), Recent])
 async def unlock_subject(
     subject_id: SubjectId, body: UnlockBody, acted: ActedOnQuery, ctx: CtxDep, container: ContainerDep
 ) -> LockView:
     principal = ctx.principal
+    # The resource's owner is whoever set the lock (02 §12.3): the engine's `lock.self` second-lines the
+    # service's own rule that the locker does not unlock.
+    async with container.admin.session(acted.tenant_id) as conn:
+        existing = await container.admin.repo.active_lock(conn, acted.tenant_id, subject_id)
+    locker = None if existing is None else existing.locked_by
+    await container.policy.require(
+        "subjects.unlock", owned_resource("subject", subject_id, acted.tenant_id, locker), ctx
+    )
     by_tenant = acted.own and has_permission(principal.permissions, ACCESS_ADMIN)
-    if not by_tenant:
-        require_in_tenant(acted, principal, ACCESS_ADMIN)
     lifted = await container.lock_service.unlock(
         acted.tenant_id, subject_id, body.reason, _actor(ctx), operator=not by_tenant
     )
@@ -707,23 +745,27 @@ async def unlock_subject(
 # --- service clients ---------------------------------------------------------------------------------------
 
 
-@router.get("/tenants/{tenant_id}/service-clients", dependencies=[Refused])
+@router.get("/tenants/{tenant_id}/service-clients", dependencies=[_machines_refused("access.admin")])
 async def list_service_clients(
-    acted: ActedOnPath, principal: PrincipalDep, container: ContainerDep
+    acted: ActedOnPath, ctx: CtxDep, container: ContainerDep
 ) -> list[ServiceClientView]:
-    require_in_tenant(acted, principal, ACCESS_ADMIN)
+    await require_in_tenant(container, ctx, acted, "access.admin")
     async with container.admin.session(acted.tenant_id) as conn:
         rows = await container.admin.repo.service_clients_of(conn, acted.tenant_id)
     return [ServiceClientView(**_client(row)) for row in rows]
 
 
-@router.put("/tenants/{tenant_id}/service-clients/{client_id}", dependencies=[Refused, Recent])
+@router.put(
+    "/tenants/{tenant_id}/service-clients/{client_id}",
+    dependencies=[_machines_refused("tenants.manage"), Recent],
+)
 async def put_service_client(
     client_id: str, body: ServiceClientBody, acted: ActedOnPath, ctx: CtxDep, container: ContainerDep
 ) -> ServiceClientAnswer:
     """Register a machine caller to its one tenant, or change or disable it: an operator's act (02 §21.5)."""
-    if not acted.operator:
-        raise PlatformError("policy.denied", details={"reason": "scope.operator_only"})
+    await container.policy.require(
+        "tenants.manage", tenant_resource(acted.tenant_id), ctx, refused_as=OPERATOR_ONLY
+    )
     row, created = await container.service_client_admin.put(
         acted.tenant_id, client_id, purpose=body.purpose, status=body.status, actor=_actor(ctx)
     )

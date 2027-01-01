@@ -18,12 +18,20 @@ from pydantic.fields import FieldInfo
 
 from aep.api.body import INT64_MAX, INT64_MIN, StrictJsonRoute, strict_loads
 from aep.api.errors import install_error_handlers
-from aep.api.routers import admin, capabilities, health, me, registry
+from aep.api.routers import admin, capabilities, conversations, health, me, registry, requests
 from aep.common.errors import PlatformError
 
 pytestmark = pytest.mark.unit
 
-ROUTERS = (admin.router, capabilities.router, health.router, me.router, registry.router)
+ROUTERS = (
+    admin.router,
+    capabilities.router,
+    conversations.router,
+    health.router,
+    me.router,
+    registry.router,
+    requests.router,
+)
 SCALARS = (bool, int, float)
 
 

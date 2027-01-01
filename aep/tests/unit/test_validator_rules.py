@@ -1024,9 +1024,10 @@ import re  # noqa: E402
 from aep.registry.rules import ALL_RULES, GROUPS  # noqa: E402
 
 DOCS = Path(__file__).resolve().parents[3] / "docs"
-DEFERRED = {
-    "SF9"
-}  # needs OPA (WP-3.1): registered as a no-op until then (C1-C3 and SF13 arrived with WP-1.4)
+DEFERRED: set[str] = set()  # none left: SF9 arrived with WP-3.1 (C1-C3 and SF13 with WP-1.4)
+# Rules whose breaking packs need what a unit test does not have, each driven where it is: SF9 runs the OPA
+# command line (`opa parse`, `opa test`).
+ELSEWHERE = {"SF9": "tests/security/test_pack_policy_cannot_allow.py"}
 
 
 def _rule_ids(path: Path, start: str, stop: str | None) -> list[str]:
@@ -1043,13 +1044,13 @@ def test_every_rule_of_08_section_12_is_registered_exactly_once() -> None:
     order = ["V", "R", "C", "SF", "K"]
     key = lambda r: (order.index(re.sub(r"\d", "", r)), int(re.sub(r"\D", "", r)))  # noqa: E731
     assert sorted(documented, key=key) == registered
-    assert len(set(registered)) == len(registered) == 5 + 4 + 15 + 31 + 17
+    assert len(set(registered)) == len(registered) == 6 + 4 + 15 + 31 + 17
 
 
 def test_the_rule_groups_are_the_modules_the_work_package_names() -> None:
     assert [name for name, _ in GROUPS] == ["structure", "references", "contracts", "safety", "coverage"]
     ids = {name: [r for r, _ in rules] for name, rules in GROUPS}
-    assert ids["structure"] == ["V1", "V2", "V3", "V4", "V5"]
+    assert ids["structure"] == ["V1", "V2", "V3", "V4", "V5", "V6"]
     assert ids["references"] == ["R1", "R2", "R3", "R4"]
     assert ids["contracts"] == [f"C{n}" for n in range(1, 16)]
     assert ids["safety"] == [f"SF{n}" for n in range(1, 32)]
@@ -1084,5 +1085,8 @@ def test_every_rule_that_does_something_has_a_pack_that_breaks_exactly_it() -> N
         "K" + n
         for n in re.findall(r"^def test_k(\d+)_", Path(__file__).read_text(encoding="utf-8"), re.MULTILINE)
     }
-    missing = {r for r, _ in ALL_RULES} - DEFERRED - covered - warnings
+    missing = {r for r, _ in ALL_RULES} - DEFERRED - covered - warnings - set(ELSEWHERE)
     assert not missing, sorted(missing)
+    root = Path(__file__).resolve().parents[2]
+    for rule_id, where in ELSEWHERE.items():
+        assert f'"{rule_id}"' in (root / where).read_text(encoding="utf-8"), (rule_id, where)

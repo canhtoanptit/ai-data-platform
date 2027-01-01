@@ -14,6 +14,11 @@ defaults:
   run:
     working-directory: aep
 
+env:
+  # The OPA the Compose stack runs (deploy/compose/aep.yml) and the platform image carries, by digest: a
+  # multi-architecture index, so the runner's amd64 binary comes from the same pin as a laptop's arm64 one.
+  OPA_IMAGE: openpolicyagent/opa:1.23.0-static@sha256:5eda3af02ff7b2c5f12bbf893a5bdebfde3adb8d6338e7fcf1f37d90b819e88d
+
 # Actions are pinned by commit SHA: a tag can be moved, a SHA cannot.
 jobs:
   lint:
@@ -26,6 +31,10 @@ jobs:
           enable-cache: true
           cache-dependency-glob: aep/uv.lock
       - run: uv sync --locked
+      # ADR-003: the proxy's Python package is never installed in the platform (two of its releases were
+      # malicious in 2026); the platform speaks to the proxy over HTTP.
+      - name: litellm is not in the lock file
+        run: "! grep -q '^name = \"litellm\"' uv.lock"
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy --strict src
@@ -53,6 +62,31 @@ jobs:
         env:
           AEP_ENV: test
 
+  # The policy bundle (WP-3.1): built as `make aep-policies` builds it — each pack's policy file validated
+  # (SF9), meta.rego written, checked and tested — then checked and tested again as built, and every pack's
+  # own policy tests run.
+  policies:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.12.9"
+          enable-cache: true
+          cache-dependency-glob: aep/uv.lock
+      - name: The OPA command line, from the pinned image
+        run: |
+          id=$(docker create "$OPA_IMAGE")
+          sudo docker cp "$id:/opa" /usr/local/bin/opa
+          docker rm "$id"
+          opa version
+      - run: uv sync --locked
+      - run: uv run aep policies build --packs-dir ../domain_packs --out policies/build
+      - run: opa check --strict policies/build
+      # The tests are not in build/ (04 §4.5): `aep policies test` runs the platform's and each pack's where
+      # the bundle is assembled.
+      - run: uv run aep policies test --packs-dir ../domain_packs
+
   # Integration and security (07 §6.2): the database tests against a Postgres service prepared by the same
   # init-aep.sh as the Compose stack. AEP_TEST_ADMIN_DB_URL is that service's superuser: without it the tests
   # cannot clean up and would skip — and with CI set, a test that would skip fails instead.
@@ -69,6 +103,14 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U platform -d platform"
           --health-interval 5s --health-timeout 5s --health-retries 10
+      # Rate limits and caches (AEP_VALKEY_URL's default, redis://localhost:6379/0): the tests that need it
+      # fail without it (plan rule 21). The same image and digest as deploy/compose/aep.yml.
+      valkey:
+        image: valkey/valkey:9.2.1-alpine3.24@sha256:89a978dab433c98ba6dfcd06cb94a8adb57ccc465306d35e4e03bd3ce5083b66
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "valkey-cli ping"
+          --health-interval 5s --health-timeout 3s --health-retries 10
     env:
       AEP_ENV: test   # no default (02 §19)
       AEP_TEST_ADMIN_DB_URL: postgresql://platform:platform@localhost:5432/aep_test
@@ -88,5 +130,24 @@ jobs:
           PGDATABASE: platform
           MARTS_SCHEMA: analytics_marts
         run: bash deploy/postgres/init-aep.sh
+      - name: The OPA command line, from the pinned image (rule SF9 runs it)
+        run: |
+          id=$(docker create "$OPA_IMAGE")
+          sudo docker cp "$id:/opa" /usr/local/bin/opa
+          docker rm "$id"
       - run: uv sync --locked
+      - run: uv run aep policies build --packs-dir ../domain_packs --out policies/build
+      # The decision point the tests call at AEP_OPA_URL's default, http://localhost:8181. Started here rather
+      # than under `services:`: a service container takes no command and starts before the checkout, and OPA
+      # needs both — `run --server` and the bundle just built, as in deploy/compose/aep.yml.
+      - name: OPA serving the built bundle
+        run: |
+          docker run -d --name opa -p 127.0.0.1:8181:8181 -v "$PWD/policies/build:/policies:ro" "$OPA_IMAGE" \
+            run --server --addr :8181 --authorization=basic --watch /policies
+          for _ in $(seq 1 30); do
+            curl -fsS localhost:8181/v1/data/aep/meta/revision && exit 0
+            sleep 1
+          done
+          docker logs opa
+          exit 1
       - run: uv run pytest -m "integration or security"

@@ -1,0 +1,112 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "call",
+          "value": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "sprintf"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "value": "channel_%s"
+            },
+            {
+              "type": "array",
+              "value": [
+                {
+                  "type": "ref",
+                  "value": [
+                    {
+                      "type": "var",
+                      "value": "input"
+                    },
+                    {
+                      "type": "string",
+                      "value": "context"
+                    },
+                    {
+                      "type": "string",
+                      "value": "channel"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "input"
+                },
+                {
+                  "type": "string",
+                  "value": "context"
+                },
+                {
+                  "type": "string",
+                  "value": "channel"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "value": "teams"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
