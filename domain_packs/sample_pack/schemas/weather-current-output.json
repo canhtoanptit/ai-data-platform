@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "location": {"type": "string"},
+    "temperature_c": {"type": "number"},
+    "condition": {"type": "string", "enum": ["sunny", "cloudy", "rain", "storm"]},
+    "observed_at": {"type": "string", "format": "date-time"},
+    "provider": {"type": "string"}
+  },
+  "required": ["location", "temperature_c", "condition", "observed_at", "provider"]
+}

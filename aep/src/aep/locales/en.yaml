@@ -1,0 +1,47 @@
+# User-facing text, English. The only locale that ships (05 §2.2 step 4): a key missing from another locale's
+# file is read from this one. Placeholders are `{name}`; a value is never a template.
+refuse:
+  # The refusal of a request no capability matches: what the null router says for every request until
+  # routing exists, and what the decision table's row 2 says afterwards (02 §8.4).
+  unsupported: "I can't help with that: nothing available to you matches this request."
+  # Some candidates are real but every one of them was denied. Neutral: it does not name what was denied or
+  # why, so a refusal cannot be used to learn what exists (02 §12.4).
+  unauthorized: "I can't do that for you: you do not have access to what this request needs."
+  # No capability is named, and there is no list: the caller has nothing that matches (T04).
+  unsupported_with_list: "I can't help with that. Here is what I can do for you: {titles}."
+  no_capability: "That is something the assistant knows about, but it is not switched on for your organisation."
+  planning_disabled: "Requests that need several steps are not switched on for your organisation."
+  blocked: "That request was blocked by the platform's safety checks."
+  # A planner that could not write a valid plan in three attempts (02 §9.3). Nothing was run.
+  plan_invalid: "I couldn't work out a valid way to do that, so nothing was run."
+  # The planner declined: the intent's capabilities cannot meet the goal. `titles` are those the caller may use.
+  plan_not_possible: "I can't do that with what is available here. What I can do for this kind of request: {titles}."
+
+fail:
+  # A step of a model-written plan failed for good (05 §13). Every such plan only reads, so nothing changed.
+  plan_step: "I couldn't finish this: the step \"{step}\" failed. Nothing was changed."
+
+clarify:
+  # The manifest's own question is used whenever the intent's entity has a `prompt`; this is what is asked
+  # when it has none.
+  missing_input: "Which {entity_label} do you mean?"
+  unresolved: "I couldn't find «{raw}». Which {entity_label} do you mean?"
+  ambiguous_entity: "Several {entity_label_plural} match «{raw}». Which one?"
+  ambiguous_intent: "I'm not sure what you are asking. Did you mean one of these?"
+  one_at_a_time: "That is more than one request. Send them one at a time:"
+
+compound:
+  # A message that held several requests (05 §13, 02 §8.7): each part's wording in bold on one line, and below
+  # it that part's own answer or one of the sentences that follow. Never written by a model.
+  part_heading: "**{text}**"
+  # The part asks for a value; its question follows. The first such part is what the reply continues.
+  needs_input: "To answer this I need one more thing: {question}"
+  deferred:
+    # A governed action, a workflow or a plan: never started next to a question. The user sends it alone.
+    own_request: "I haven't started this: it is a request of its own. Send it on its own: «{text}»"
+    depends_on_previous: "This needs the answer above first. Ask it next: «{text}»"
+    too_many_parts: "That message held more requests than I answer at once, so I haven't started this one. Send it on its own: «{text}»"
+  # A part that ran and did not answer. Every part only reads, so nothing was changed.
+  failed: "I couldn't answer this part. Nothing was changed."
+  # The last line when the model named more parts than the five the classifier keeps (reason `parts_dropped`).
+  more_parts: "That message held more requests than I can take in one go. If one is missing above, send it on its own."

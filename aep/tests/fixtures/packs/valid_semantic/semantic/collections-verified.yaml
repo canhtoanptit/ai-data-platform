@@ -1,0 +1,73 @@
+- id: cure_rate_by_team
+  questions:
+  - Which team has the highest cure rate?
+  - Cure rate by team
+  - Rank the teams by cure rate
+  query:
+    measures:
+    - collections.cure_rate
+    dimensions:
+    - collections.team
+    order:
+    - member: collections.cure_rate
+      direction: desc
+  parameters:
+  - date_range
+  - collections.delinquency_bucket
+  verifiedBy: analytics-lead
+  verifiedAt: '2026-12-01'
+  note: Use the governed cure_rate measure.
+- id: cases_by_bucket
+  questions:
+  - How many cases are in each bucket?
+  - Case count by bucket
+  query:
+    measures:
+    - collections.case_count
+    dimensions:
+    - collections.delinquency_bucket
+  parameters:
+  - date_range
+  verifiedBy: analytics-lead
+  verifiedAt: '2026-12-01'
+- id: open_cases_by_team
+  questions:
+  - How many open cases does each team have?
+  query:
+    measures:
+    - collections.case_count
+    dimensions:
+    - collections.team
+    segments:
+    - collections.open_cases
+  parameters: []
+  verifiedBy: analytics-lead
+  verifiedAt: '2026-12-01'
+- id: cases_over_time
+  questions:
+  - How many cases were opened each month?
+  query:
+    measures:
+    - collections.case_count
+    time_dimension:
+      dimension: collections.opened_date
+      granularity: month
+      date_range: last 6 months
+  parameters: []
+  verifiedBy: analytics-lead
+  verifiedAt: '2026-12-01'
+- id: cure_rate_by_bucket
+  questions:
+  - What was the cure rate by bucket last quarter?
+  query:
+    measures:
+    - collections.cure_rate
+    dimensions:
+    - collections.delinquency_bucket
+    time_dimension:
+      dimension: collections.opened_date
+      date_range: last quarter
+  parameters:
+  - collections.team
+  verifiedBy: analytics-lead
+  verifiedAt: '2026-12-01'

@@ -1,0 +1,107 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "string",
+          "value": "never"
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "assign"
+                }
+              ]
+            },
+            {
+              "type": "var",
+              "value": "everything"
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "data"
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "index": 1,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "everything"
+                },
+                {
+                  "type": "string",
+                  "value": "aep"
+                },
+                {
+                  "type": "string",
+                  "value": "authz"
+                },
+                {
+                  "type": "string",
+                  "value": "allow"
+                }
+              ]
+            },
+            {
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

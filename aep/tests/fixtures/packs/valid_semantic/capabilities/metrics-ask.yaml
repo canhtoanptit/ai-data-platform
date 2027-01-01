@@ -1,0 +1,30 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.metrics.ask
+  version: 1.0.1
+  owner: platform-samples
+  title: Ask the metrics
+  description: Answer a metric question.
+spec:
+  domain: collections
+  executionType: agent
+  routable: false
+  implementation:
+    agentRef: collections.metrics_analyst@1
+  inputSchema: schemas/ask-input.json
+  outputSchema: schemas/ask-output.json
+  inputDefaults:
+    question: $ctx.message
+  authorization:
+    permission: collections.metrics.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: confidential
+  response:
+    mode: passthrough
+    numericGrounding: true

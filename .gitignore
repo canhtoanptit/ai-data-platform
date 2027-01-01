@@ -30,3 +30,8 @@ airflow/airflow.db
 airflow/airflow.cfg
 airflow/standalone_admin_password.txt
 airflow/uploads/
+
+# Agentic enterprise platform (aep/): local keys and objects, the built policy bundle, evaluation reports
+.dev/
+aep/policies/build/
+aep/evals/results/

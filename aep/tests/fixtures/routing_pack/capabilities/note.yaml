@@ -1,0 +1,34 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.note.write
+  version: 1.0.0
+  owner: platform-samples
+  title: Write a note
+  description: Write a note.
+spec:
+  domain: rt
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: rt_api.note_write@1
+  inputSchema: schemas/note-in.json
+  outputSchema: schemas/note-out.json
+  inputDefaults:
+    text: $ctx.message
+  authorization:
+    permission: rt.notes.write
+    policyArguments: []
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: false
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/note-summary.md.j2
+  data:
+    classification: internal
+  response:
+    mode: passthrough

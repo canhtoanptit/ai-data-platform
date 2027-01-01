@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.write.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Write
+  description: Record a testing write.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.write@1
+  inputSchema: schemas/write-in.json
+  outputSchema: schemas/write-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: false
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/write-summary.md.j2
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

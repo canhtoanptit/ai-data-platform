@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: KnowledgeSource
+metadata:
+  id: rt.kb_docs
+  version: 1.0.0
+  owner: platform-samples
+  title: Routing pack documents
+  description: A few policy documents.
+spec:
+  loader:
+    type: local_files
+    path: knowledge/docs
+    glob: '**/*.md'
+  parser: markdown
+  chunking:
+    strategy: markdown_headings
+    maxTokens: 400
+    overlapTokens: 40
+    contextualize: false
+  embeddingProfile: embedding-default
+  classification: internal
+  trusted: false
+  contact: the help desk
+  defaultAcl:
+  - role:employee
+  permission: rt.kb.read

@@ -1,0 +1,56 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: routing_pack
+  version: 1.0.0
+  owner: platform-samples
+  title: Routing test pack
+  description: A manifest-only pack with one capability per execution type, so every row of the decision table has a case.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: isolated_remote
+  dependsOn: []
+  permissions:
+  - id: rt.kb.read
+    description: Search the routing pack's documents
+  - id: rt.sales.read
+    description: Read revenue figures
+  - id: rt.analytics.compare
+    description: Compare two figures
+  - id: rt.orders.create
+    description: Place an order
+  - id: rt.orders.submit
+    description: Submit an order to the ordering system
+  - id: rt.briefing.read
+    description: Ask for a briefing
+  - id: rt.notes.write
+    description: Write a note
+  - id: rt.accounts.read
+    description: Read an account
+  - id: rt.customers.search
+    description: Search customers
+  roleBindings:
+  - principal: role:employee
+    permissions:
+    - rt.kb.read
+    - rt.sales.read
+    - rt.analytics.compare
+    - rt.briefing.read
+    - rt.accounts.read
+    - rt.customers.search
+  - principal: role:procurement_requester
+    permissions:
+    - rt.orders.create
+    - rt.orders.submit
+  - principal: role:collections_team_lead
+    permissions:
+    - rt.notes.write
+  quality:
+    owner: routing-owners
+    reviewPermission: null
+    failureModes: []
+    objectives:
+    - capability: rt.kb.search
+      minPassShare: 0.9
+    - capability: rt.briefing.create
+      minPassShare: 0.9

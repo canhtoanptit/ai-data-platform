@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: weather_provider.current
+  version: 1.5.0
+  owner: platform-samples
+  title: Weather provider - current conditions
+  description: Returns the latest observation for a location code.
+spec:
+  implementation:
+    type: python
+    entrypoint: sample_pack.tools.weather:current_weather
+  inputSchema: schemas/weather-current-input.json
+  outputSchema: schemas/weather-current-output.json
+  permission: weather.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: public
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.weather
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

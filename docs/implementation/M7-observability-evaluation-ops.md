@@ -68,6 +68,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 | `aep/src/aep/worker/__main__.py`, `orchestration/temporal_engine.py` | Pass `temporal_interceptors()` to `connect(...)` |
 | `deploy/grafana/dashboards/*.json` | The nine dashboards of 06 §8 other than Quality, Guards among them — a dashboard is queries over metric names, so it does not wait for the work packages of milestone 6 that emit them. The tenth, Quality, arrives with WP-7.10 |
 | `Makefile` | `aep-dashboards` |
+| `deploy/compose/aep.yml` (`otel-lgtm`), `deploy/keycloak/aep-realm.json`, `deploy/keycloak/bootstrap.py` | Grafana signs in against the realm (07 §2.7): `GF_AUTH_GENERIC_OAUTH_ENABLED=true`, `…_CLIENT_ID=grafana`, `…_CLIENT_SECRET`, `…_AUTH_URL`, `…_TOKEN_URL`, `…_API_URL`, `…_ROLE_ATTRIBUTE_PATH` over the token's realm roles mapping the operator's roles to `Admin` and `Editor` and nothing to a role, and `…_ROLE_ATTRIBUTE_STRICT=true` so that a user with no such role is refused; the confidential client `grafana` in the realm (code flow with PKCE). The generic OAuth page does not say which edition; the acceptance signs in through the realm, and a refusal leaves the link saying a second sign-in follows. In Kubernetes the same settings are WP-10.2's values |
 
 ### Specification notes
 
@@ -109,6 +110,8 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
   `aep_approval_review_seconds` in `aep.approvals.service` (WP-5.1) — the review histogram needs buckets from
   1 second (1, 2, 5, 10, 30, 60, 300, 1800), not the request buckets; `aep_confirmations_total` (WP-5.5);
   `aep_tool_unknown_outcomes_total` and the gauge `aep_tool_unknown_outcomes_open` (WP-3.2, WP-5.6);
+  `aep_tool_duration_seconds` at the `# metric:` comment in `aep.tools.gateway` (WP-3.2 recorded the
+  duration on the row and left the histogram to this work package);
   `aep_notifications_total` and `aep_approval_escalations_total` (WP-5.7); `aep_proposals_total` (WP-5.8). Add
   their panels to the Governance dashboard (06 §8) and the four alerts: an unknown outcome still open after
   five minutes (page), notifications failing, approvals decided within five seconds at volume, approvals
@@ -228,7 +231,7 @@ gate releases.
 
 | File | Content |
 |---|---|
-| `aep/migrations/versions/0010_evals.py` | `evals.evaluation_runs` — with `baseline_approved_at`, `baseline_approved_by`, `baseline_counts` and the index on them — and `evals.evaluation_cases` (03 §11): one row per case and trial, no input or output text; platform-level, no row security |
+| `aep/migrations/versions/0010_evals.py` | `evals.evaluation_runs` — with `baseline_approved_at`, `baseline_approved_by`, `baseline_counts`, **`status` (`queued`, `running`, `completed`, `failed`), `started_by` and `start_id`, and the nullable result columns and the partial unique index of 03 §11 that WP-8.1's release checks use; every reader of this work package (the gate, the baseline selection, the comparison) reads `status = 'completed'` rows only** — and the index on them — and `evals.evaluation_cases` (03 §11): one row per case and trial, no input or output text; platform-level, no row security |
 | `aep/src/aep/models/fixtures.py` | `FixtureSet.load(dirs)`, `.match(messages)` — moved out of `devtools/mock_llm.py`, which now imports it |
 | `aep/src/aep/models/fake.py` | `FixtureModelGateway` — answers from the same fixture files, in process |
 | `aep/src/aep/evaluation/models.py` | `SuiteSpec` (with `gates[].minCases`), one case model per suite type (each with an optional `id` and `critical: bool = false`), `MetricValue` (a value with its count `n` and, for a share, its interval), `GateResult` (with `counted: bool`, true unless a gate is reported only), `CaseResult` (`case_id`, `trial`, `passed`, `outcome`, `critical`, `details`), `RunReport` |
@@ -475,9 +478,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_eval_metrics.py
   tests/unit/test_eval_datasets.py tests/unit/test_fixture_set.py tests/unit/test_egress_recorder.py \
   tests/unit/test_entity_fixtures.py tests/integration/test_evaluation.py
 make aep-eval          # every sample suite: gates pass; exit 0
-uv run aep eval list   # the runs just recorded, with their versions
-uv run aep eval compare <run_a> <run_b>             # two run ids from the list: the case flips between them
-uv run aep eval run --suite sample.routing --mode mock --baseline latest-approved   # the case-by-case comparison
+AEP_ENV=dev uv run aep eval list   # the runs just recorded, with their versions
+AEP_ENV=dev uv run aep eval compare <run_a> <run_b>             # two run ids from the list: the case flips between them
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock --baseline latest-approved   # the case-by-case comparison
 ```
 
 ### Out of scope
@@ -600,8 +603,8 @@ and the drift is computed on all of them); `test_reconcile_drift_above_two_perce
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_tenant_keys.py \
   tests/integration/test_tenant_budget.py tests/integration/test_usage_rollup.py
-uv run aep jobs run usage_rollup
-uv run aep cost report --tenant acme --since 7d       # per capability: cost per completed request, split by purpose
+AEP_ENV=dev uv run aep jobs run usage_rollup
+AEP_ENV=dev uv run aep cost report --tenant acme --since 7d       # per capability: cost per completed request, split by purpose
 make aep-up && cd aep && uv run pytest -m e2e tests/e2e/test_gateway_keys_e2e.py
 curl -fsS -H "Authorization: Bearer $(make -s aep-token USER=carol)" \
   "localhost:8100/v1/admin/usage?group_by=capability" | python -m json.tool
@@ -637,17 +640,21 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `aep/src/aep/registry/killswitch.py` | `suspend(scope, id, reason, actor)`; `lift(scope, id, comment, actor)` — returns one item that was stopped on its own to the status its release has |
 | `aep/src/aep/api/routers/admin.py` | `POST /v1/admin/kill-switch`, `POST /v1/admin/kill-switch/lift` (02 §6), `GET /v1/admin/audit-events` |
 | `aep/src/aep/api/routers/traces.py` | `GET /v1/traces/{trace_id}` |
-| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, and the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19); Valkey and Temporal reported but non-fatal |
-| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3) |
+| `aep/src/aep/api/routers/health.py` | Readiness over Postgres, the policy decision point, the registry cache, the operator tenant — the tenant named by `AEP_OPERATOR_TENANT` must exist and be `active` (02 §19) — and the two client lists: readiness fails, the report naming `service_clients`, while any row of `control.service_clients` has a `client_id` that is also in `AEP_AUTH_ALLOWED_CLIENTS` (02 §19, §21.5) — a client added to that list after it was registered would otherwise be refused on every request (WP-1.1's `ServiceClientRegistry.classify`), and the readiness probe is where an operator learns why. One read of the global table (`platform_session`), names only in the report, never a client id; Valkey and Temporal reported but non-fatal |
+| `aep/src/aep/worker/jobs/audit_export.py`, `audit_verify.py` | Hourly export to the object store (`audit_export` is already in `ALLOWED_OPS_JOBS`); for each tenant it writes, beside the exported lines, the anchor — `seq` and `event_hash` of the last event it exported (`ChainAnchor`, WP-0.3) — to storage with object lock in production. Daily chain verification for every tenant — `audit_verify` lists the tenants through `ops_session("audit_verify")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3), reads each tenant's latest anchor and passes it to `verify_chain(conn, tenant_id, anchor=…)`: without it the newest rows removed, or a rewrite, would go unnoticed (03 §9.1) |
 | `aep/src/aep/models/profiles.py`, `aep/src/aep/api/main.py` | `ProfileRepository.pin(name, provider_model, retires_on, actor) -> ModelProfile` (the repository is WP-2.1's): sets `provider_model` and `retires_on` (null when the flag is absent), bumps the profile's `version`, drops the 60-second profile cache, and audits `model.profile_pinned` under `_platform` with the profile, the old and new provider model, the dates and the new version — all in one transaction; an unknown profile is an error and nothing changes |
 | `aep/src/aep/worker/jobs/model_lifecycle.py` | Job `model_lifecycle_check`, daily. Lists profiles and, from the previous UTC day's `runtime.model_calls`, the calls across tenants through `ops_session("model_lifecycle_check")`, so it is added to `JOBS` and to `ALLOWED_OPS_JOBS` (WP-0.3). Sets `aep_model_profile_retires_in_days{profile}` and counts `aep_model_served_mismatch_total{profile}` (WP-7.1 created both) |
 | `aep/src/aep/cli.py` | `aep audit export`, `aep audit verify --all`, `aep workflows cancel --tenant <id> --capability <id>`, `aep models pin --profile <name> --provider-model <id> [--retires-on <date>]` |
-| `docs/runbooks/*.md` | The runbooks of 07 §7 except five whose commands do not exist yet — `test_runbooks.py` fails a runbook that names a command which does not exist, so each is written by the work package that delivers its commands: "Suspected poisoned content" (WP-6.11), "Offboard a tenant" and "Operator access to a tenant's data" (WP-7.7), "Suspected cross-tenant exposure" (WP-7.8), "The quality objective is at risk or missed" (WP-7.10). The eleven written here: "Policy decision point down", "Stop a misbehaving capability", "Approval backlog", "A write with an unknown outcome", "Model provider outage", "Tenant budget exhausted", "Lock an account", "Audit chain verification failed", "Rotate a signing or provider key", "A knowledge source has gone dark", and the new "A model is being retired, or another was served" (`docs/runbooks/a-model-is-being-retired-or-another-was-served.md`, written against `aep models pin`, `aep eval run --baseline` and `aep eval compare`, the daily job and the metric names above; the text follows 07 §7, `aep eval judge` steps included — in staging and again in production after the promotion. That command is WP-7.10's, so `test_runbooks.py` holds a constant `PENDING_COMMANDS = {"aep eval judge"}` that it does not check, and WP-7.10 empties it). "Lock an account" and "Approval backlog" are written against the endpoints and `aep subjects` commands of WP-1.5 and `aep approvals check` of WP-5.7. "A write with an unknown outcome" is written against the endpoints of WP-5.6 and names where in its system of record to look for each write capability that exists at this point (the sample pack's); WP-9.5 adds the collections write capability's section to the same file |
-| `deploy/alerts/alerts.yaml` | The alerts of 06 §8 as provisioning rules, each with a `receiver` label (below), including the five about guards (a self-check gauge at zero, a surge of findings from one source or tool, one subject with many `injection` findings, the external detector failing, documents waiting for a screening decision), the six about identity and isolation (an isolation check at zero, an isolation check that has not run for 36 hours, any cached value with the wrong owner, a locked account still being tried, an administrative change waiting too long, a lock that left a tenant with no administrator) and the ten added for quality and models: `aep_quality_objective_state` at 1 and at 2 (two rules), `aep_quality_review_oldest_open_seconds` above 14 days, `aep_evaluator_validated` at zero for a day (a judge running without a valid measurement; for the knowledge judge, statements are being removed by one), `aep_evaluator_agreement_ok` at zero (a separate rule: the judge and that tenant's reviewers have drifted apart), `aep_model_profile_retires_in_days` below 60 and below 14 (two rules, the second raised to urgent), any increase of `aep_model_served_mismatch_total`, the weekly count of `aep_implicit_signals_total{signal="reasked"}` for a capability at twice its four-week average, and any increase of `aep_content_capture_errors_total` over an hour. An alert is a query over metric names; these do not wait for the work packages that emit them. |
+| `docs/runbooks/*.md` | The runbooks of 07 §7 except five whose commands do not exist yet — `test_runbooks.py` fails a runbook that names a command which does not exist, so each is written by the work package that delivers its commands: "Suspected poisoned content" (WP-6.11), "Offboard a tenant" and "Operator access to a tenant's data" (WP-7.7), "Suspected cross-tenant exposure" (WP-7.8), "The quality objective is at risk or missed" (WP-7.10). The twelve written here — the eleven that follow and "Move the local stack to its own Postgres" (whose row in 07 §7 WP-4.6 wrote; it names `aep-legacy-stop`, a temporary target): "Policy decision point down", "Stop a misbehaving capability", "Approval backlog", "A write with an unknown outcome", "Model provider outage", "Tenant budget exhausted", "Lock an account", "Audit chain verification failed", "Rotate a signing or provider key", "A knowledge source has gone dark", and the new "A model is being retired, or another was served" (`docs/runbooks/a-model-is-being-retired-or-another-was-served.md`, written against `aep models pin`, `aep eval run --baseline` and `aep eval compare`, the daily job and the metric names above; the text follows 07 §7, `aep eval judge` steps included — in staging and again in production after the promotion. That command is WP-7.10's, so `test_runbooks.py` holds a constant `PENDING_COMMANDS = {"aep eval judge"}` that it does not check, and WP-7.10 empties it). A second constant, `TEMPORARY_TARGETS = {"aep-legacy-stop"}`, lists make targets that a runbook may name whether or not they exist; the release that deletes the target removes the entry and the runbook's step in one change, and `test_temporary_targets_are_only_the_listed_ones` fails for any other missing target. "Lock an account" and "Approval backlog" are written against the endpoints and `aep subjects` commands of WP-1.5 and `aep approvals check` of WP-5.7. "A write with an unknown outcome" is written against the endpoints of WP-5.6 and names where in its system of record to look for each write capability that exists at this point (the sample pack's); WP-9.5 adds the collections write capability's section to the same file |
+| `deploy/alerts/alerts.yaml` | The alerts of 06 §8 as provisioning rules, each with a `receiver` label (below), including the five about guards (a self-check gauge at zero, a surge of findings from one source or tool, one subject with many `injection` findings, the external detector failing, documents waiting for a screening decision), the six about identity and isolation (an isolation check at zero, an isolation check that has not run for 36 hours, any cached value with the wrong owner, a locked account still being tried, an administrative change waiting too long, a lock that left a tenant with no administrator) and the eleven added for quality and models: `aep_quality_objective_state` at 1 and at 2 (two rules), `aep_quality_review_oldest_open_seconds` above 14 days, `aep_evaluator_validated` at zero for a day (a judge running without a valid measurement; for the knowledge judge, statements are being removed by one), `aep_evaluator_agreement_ok` at zero (a separate rule: the judge and that tenant's reviewers have drifted apart), `aep_model_profile_retires_in_days` below 60 and below 14 (two rules, the second raised to urgent), any increase of `aep_model_served_mismatch_total`, `aep_model_gateway_config_mismatch` at 1, the weekly count of `aep_implicit_signals_total{signal="reasked"}` for a capability at twice its four-week average, and any increase of `aep_content_capture_errors_total` over an hour. An alert is a query over metric names; these do not wait for the work packages that emit them. |
 | `deploy/alerts/routes.yaml` | The routing file of 06 §8.5: one entry per `receiver` (`oncall`, `security`, `platform`, `usecase`, `owner`) naming where it goes; for `usecase` and `owner` the entry is a **list**, each element narrowed by `tenant` and by `capability` **prefix** (a pack's capabilities share one, e.g. `kb.`), so that the person a pack names as `quality.owner` (08 §3) is the address its tenant's quality alerts reach — the pack names a role, the deployment maps it to an address here. The local file routes every receiver to the worker's log. An alert that matches no entry goes to the `platform` entry |
 | `aep/src/aep/devtools/alert_rules.py`, `.github/workflows/aep.yml` | `check_rules(rules_path, routes_path) -> list[str]` — the pipeline check of 07 §6.2 ("Alert rules", blocks merge): every rule has a `receiver` label that is one of the five and that `routes.yaml` has an entry for (a `usecase` or `owner` entry may be a list; at least one element must be un-narrowed or the check reports the receiver as only partly routed), and every rule over a metric that carries `tenant` or `capability` labels keeps them in its labels. The workflow runs it as the "Alert rules" stage |
 
 ### Specification notes
+
+- **Readiness and in-process packs.** Readiness reports NOT READY while the loaded code of an in-process
+  pack enabled in this deployment does not match that pack's active release (08 §10.1): test
+  `test_readiness_fails_while_pack_code_and_release_disagree`.
 
 - **Kill switch.** Scope `capability`, `agent`, `tool` or `pack`. Sets the item — or, for `pack`, the pack's
   active release as a whole — to `suspended`, records the transition (for one item, with `item_kind` and
@@ -690,8 +697,13 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
   past is a negative number. The mismatch count is, per profile, the previous UTC day's `model_calls` rows
   whose `provider_model` is neither that profile's own `provider_model` nor its `fallback_profile`'s; a row
   with a null `provider_model` (a call that failed before an answer) is not counted, and neither is a profile
-  with no pin yet. The counter is incremented by that day's count. The alerts act on the metrics; the job writes
-  no audit event.
+  with no pin yet. The counter is incremented by that day's count. The job also calls
+  `LiteLLMGateway.configured_models()` (WP-2.2) and sets the gauge `aep_model_gateway_config_mismatch{profile}` to 1
+  for a pinned profile whose group is configured with another model or is absent from the gateway, else 0 — this
+  covers the reranker and profiles with no traffic, which the count over `model_calls` cannot see; a group listed
+  with several models is compared as the sorted, comma-joined list, which a profile pinned to one of them does
+  not equal, so it is reported. A rerank row's null `provider_model` is "not reported", not a mismatch. An
+  unreachable gateway sets no sample and is logged. The alerts act on the metrics; the job writes no audit event.
 - **Receivers.** Every rule carries `receiver`, as 06 §8.5 assigns: `oncall` — the policy decision point,
   error-budget burn, a guard's self-check at zero, an isolation check at zero, a write whose outcome is
   unknown, a pushed source past its permission age; `security` — audit-chain failure, a cache value for the
@@ -724,6 +736,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `test_kill_switch_refused_outside_operator_tenant` | `grace`, whose role is named `platform_admin` in `globex` → `policy.denied` with `scope.operator_only`; nothing suspended (S66) |
 | `test_kill_switch_refused_for_a_service_identity` | A service client of the operator tenant, with `platform.killswitch` written straight into its bindings → `policy.denied` with `service.not_permitted` (S72) |
 | `test_readiness_needs_the_operator_tenant` | With the operator tenant missing, and with it suspended: `503`, the report naming `operator_tenant` |
+| `test_readiness_fails_while_a_client_is_on_both_lists` | `kb-sync-acme` registered and added to `AEP_AUTH_ALLOWED_CLIENTS`: `503`, the report naming `service_clients` and not the client id; removed from the list: `200` |
 | `test_audited_under_platform_tenant` | |
 | `test_lift_refused_for_the_person_who_stopped_it_allowed_for_another_admin` | `carol` suspends `weather.current.read` alone; `carol`'s `POST /v1/admin/kill-switch/lift` → `403 policy.denied`; `frank`'s → `200`, the item is `active` again and discovery lists it within 5 s |
 | `test_lift_returns_the_item_to_its_releases_status_and_is_audited` | The transition row carries `item_kind` and `item_id`; audit `registry.transition` under `_platform`; the release itself was never `suspended`; `scope = pack` → `422` |
@@ -740,7 +753,11 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 `aep/tests/integration/test_readiness.py`: one case per dependency down; `test_report_has_class_names_only`.
 
 `aep/tests/integration/test_audit_export.py`: `test_export_is_incremental`; `test_exported_lines_verify_as_a_chain`;
-`test_tampered_database_row_detected_by_verify` (the test alters a row as the migrator role);
+`test_export_writes_an_anchor` (beside each tenant's lines: the `seq` and `event_hash` of its last exported event);
+`test_verify_job_uses_the_latest_anchor` (the newest row deleted through `admin_conn()` after an export: the
+job reports that tenant's chain broken at the anchor's `seq`);
+`test_tampered_database_row_detected_by_verify` (the test alters a row through `admin_conn()` — under forced row
+security not even the owner, the migrator, can);
 `test_workflows_cancel_cli`.
 
 `aep/tests/integration/test_model_pinning.py`:
@@ -752,6 +769,7 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 | `test_pin_of_an_unknown_profile_changes_nothing` | Non-zero exit; no audit event |
 | `test_lifecycle_gauge_counts_days_to_retirement` | A profile retiring in 59 days → 59; one with no date → no sample; one past its date → negative |
 | `test_lifecycle_counts_calls_served_by_another_model` | Seeded `model_calls`: three rows with the pinned model, two with the fallback profile's model, one with another → `aep_model_served_mismatch_total{profile}` rises by exactly 1; a failed call with a null `provider_model` is not counted |
+| `test_lifecycle_flags_a_group_configured_with_another_model` | A fake `configured_models()` answering `reranker-default` → another model, `fast-classifier` → its pin, no group for a pinned `judge-default` → the gauge is 1 for the first and third, 0 for the second; an unpinned profile has no sample; an unreachable gateway leaves the gauges as they were |
 | `test_lifecycle_job_may_open_an_ops_session` | `model_lifecycle_check` is in `ALLOWED_OPS_JOBS` and in `JOBS`, interval one day |
 
 `aep/tests/unit/test_alert_rules.py`: `test_every_rule_has_a_known_receiver`; `test_every_receiver_has_a_route`;
@@ -763,11 +781,11 @@ outcomes), §7, §15 (what a profile is pinned to), §16.2 (`model.profile_pinne
 `tenant="acme", capability="kb.policies.search"` reaches the element for `acme` and `kb.`, any other falls to the
 un-narrowed one, none at all falls to `platform`); `test_per_tenant_rules_keep_tenant_and_capability_labels`;
 `test_every_metric_in_the_rules_exists_in_the_catalogue` (against `observability/metrics.py`);
-`test_the_alerts_of_06_8_are_all_present` (a list of the rule names written from 06 §8, the ten added for
+`test_the_alerts_of_06_8_are_all_present` (a list of the rule names written from 06 §8, the eleven added for
 quality and models among them).
 
 `aep/tests/unit/test_runbooks.py`: every runbook has the seven headings; every `make` target and `aep`
-sub-command it mentions exists; `test_eleven_runbooks_are_written_here` (the eleven files named above exist,
+sub-command it mentions exists; `test_twelve_runbooks_are_written_here` (the twelve files named above exist,
 the five of other work packages are not required); `test_pending_commands_are_only_the_listed_ones`
 (`PENDING_COMMANDS` holds `aep eval judge` and nothing else; a runbook naming any other missing command fails).
 
@@ -786,10 +804,10 @@ sleep 5 && make aep-ask Q="What is the weather in Hanoi today?" USER=alice     #
 # then lift it as frank — carol, who stopped it, is refused
 curl -fsS -X POST localhost:8100/v1/admin/kill-switch/lift -H "Authorization: Bearer $(make -s aep-token USER=frank)" \
   -H 'Content-Type: application/json' -d '{"scope":"capability","id":"weather.current.read","comment":"acceptance test"}'
-uv run aep audit verify --all
-uv run aep models pin --profile general-reasoning --provider-model mock-general --retires-on 2027-06-30
-uv run aep jobs run model_lifecycle_check            # "model_lifecycle_check: ok"
-cd aep && uv run python -m aep.devtools.alert_rules ../deploy/alerts/alerts.yaml ../deploy/alerts/routes.yaml   # exit 0
+AEP_ENV=dev uv run aep audit verify --all
+AEP_ENV=dev uv run aep models pin --profile general-reasoning --provider-model mock-general --retires-on 2027-06-30
+AEP_ENV=dev uv run aep jobs run model_lifecycle_check            # "model_lifecycle_check: ok"
+cd aep && AEP_ENV=dev uv run python -m aep.devtools.alert_rules ../deploy/alerts/alerts.yaml ../deploy/alerts/routes.yaml   # exit 0
 ```
 
 ### Out of scope
@@ -860,8 +878,9 @@ deep-dives/04 §3.17.
 - **Collector.** For each tenant with review enabled: read `collected_through` (default: now − 1 hour); select
   requests with `created_at` in `(collected_through, now − AEP_REVIEW_COLLECT_LAG_SECONDS]`, channel not `eval`, non-empty
   `input_text`; derive the reason from the stored routing decision and result — `unknown_intent` and
-  `ambiguous_intent` from `reason_codes`, `fallback_intent` likewise, `degraded` from the
-  `degraded_classification` warning, `compound` when the stored routing decision has `execution_mode ==
+  `ambiguous_intent` from `reason_codes`, `fallback_intent` likewise, `degraded` from the reason code
+  `degraded_classification` (the decision's own or a part's — a clarification and a refusal have it too, which a
+  warning on an answer would miss), `compound` when the stored routing decision has `execution_mode ==
   "compound"` or the reason code `compound_request`, `plan_rejected` when the request was refused with
   `plan.schema_invalid` or `plan.not_possible`, `not_answered` when the request completed and its stored result's
   `output.data` has `cannot_answer == true`, or — for a retrieval result — `outcome` `insufficient` or `partial`; otherwise `sampled` with probability `review_sample_rate`, decided by
@@ -951,10 +970,10 @@ uv run pytest -m "integration or security" tests/integration/test_feedback.py te
   tests/integration/test_retention.py tests/integration/test_erasure.py
 make aep-up
 make aep-ask Q="Find why production yield decreased" USER=alice          # refused: unsupported
-AEP_REVIEW_COLLECT_LAG_SECONDS=0 uv run aep jobs run understanding_review_collect   # "…: ok", 1 item
+AEP_REVIEW_COLLECT_LAG_SECONDS=0 AEP_ENV=dev uv run aep jobs run understanding_review_collect   # "…: ok", 1 item
 curl -fsS "localhost:8100/v1/admin/understanding/reviews?status=open" \
   -H "Authorization: Bearer $(make -s aep-token USER=bob)" | python -m json.tool   # the question, reason unknown_intent
-uv run aep understanding export --tenant acme --out /tmp/aep-review && ls /tmp/aep-review
+AEP_ENV=dev uv run aep understanding export --tenant acme --out /tmp/aep-review && ls /tmp/aep-review
 ```
 
 ### Out of scope
@@ -988,7 +1007,7 @@ before it is released.
 |---|---|
 | `aep/src/aep/policies/replay.py` | `replay(bundle_dir, since, tenant_id=None, limit=50000) -> ReplayReport`; `compare(stored, candidate) -> Change \| None`; `matches_expectations(report, expect) -> list[Change]` |
 | `aep/src/aep/policies/access_report.py` | `build_report(conn, tenant_id, since, catalogue) -> AccessReport` (a `PermissionCatalogue`, WP-1.5 — `policies` does not import `registry`) — the nine sections of 04 §4.8; `render_markdown(report)`; `report_sha256(report)` over its canonical JSON |
-| `aep/src/aep/policies/explain.py` | `explain(ctx, subject_or_roles, capability_id, arguments_summary) -> Explanation` — `PolicyService.authorize(..., dry_run=True)` plus `granted_by` / `would_be_granted_by` from the bindings. The endpoint audits `access.explained` with the subject or roles asked about and the capability |
+| `aep/src/aep/policies/explain.py` | `explain(ctx, subject_or_roles, capability_id, arguments_summary) -> Explanation` — `PolicyService.check(...)` (02 §12.5; add this module to `tests/unit/test_policy_check_guard.py`) plus `granted_by` / `would_be_granted_by` from the bindings. The endpoint audits `access.explained` with the subject or roles asked about and the capability |
 | `aep/src/aep/api/routers/admin.py` | `GET /v1/admin/access/report`, `POST /v1/admin/access/explain`, `POST /v1/admin/access/reviews` |
 | `aep/src/aep/worker/jobs/policy_input_sweep.py` | Daily: `update runtime.policy_decisions set input = null where created_at < now() - interval …`, tenant by tenant in tenant sessions |
 | `aep/src/aep/worker/jobs/admin_changes_expire.py` | Hourly: `ChangeService.expire_due` (WP-1.5) for each tenant through `control_session(tenant_id=…)` — the table is the control plane's to write; sets `aep_admin_changes_pending` and `aep_admin_changes_oldest_pending_seconds`. Both jobs are added to `JOBS`, and to `ALLOWED_OPS_JOBS` for the one statement that lists tenants |
@@ -1016,7 +1035,9 @@ before it is released.
 - **What nobody decided comes first.** The report's opening section lists every active sensitive binding
   for which no applied held change is on record (`control.admin_changes`, kinds `role_bindings` and
   `pack_enable`) — bound before its permission became sensitive, or seeded by a release — and marks those
-  whose principal is in `access.broad_principals`. For a new tenant the same report is the evidence that at
+  whose principal is in `access.broad_principals`, and those whose principal is held by more than half of the
+  people on record (*broad in fact*: rule 4 is about names, so a group everyone is in but the tenant has not
+  listed is held, not refused, at grant time — 02 §21.2, §21.8). For a new tenant the same report is the evidence that at
   least two people hold `platform.access.admin`.
 - **The report.** From `role_bindings` (with `status` and `source`), the registry snapshot (permission →
   capabilities; tools with `sharedAccessBasis`), `runtime.subjects`, `control.service_clients`,
@@ -1034,7 +1055,7 @@ before it is released.
   and never computes one.
 - **The explanation.** With `subject_id`: roles, groups and attributes from `runtime.subjects`; an unknown
   subject is `404`. With `roles`: as given. Build a `Principal` for the caller's tenant, resolve permissions,
-  authorise `capability.invoke` with `dry_run=True`. `granted_by` lists the active bindings that supplied the
+  check `capability.invoke` (`PolicyService.check`). `granted_by` lists the active bindings that supplied the
   capability's permission; `would_be_granted_by` lists the bindings that exist for that permission on
   principals the subject does not hold — the answer to "what would they need". It never executes anything
   and never reveals another tenant's capability: an id not enabled for the tenant is `404`.
@@ -1057,7 +1078,9 @@ the command exits non-zero; with `--expect` it exits zero; `test_serving_sidecar
 `test_sensitive_section_lists_grantor_and_confirmer`; `test_dormant_subject_with_sensitive_permission`;
 `test_suppressed_default_is_shown_as_suppressed`; `test_shared_credential_capabilities_listed_with_basis`;
 `test_unused_binding`; `test_changes_section`; `test_unconfirmed_sensitive_bindings_come_first`;
-`test_sensitive_binding_on_a_broad_principal_is_marked`; `test_report_hash_ignores_the_time_it_was_built`;
+`test_sensitive_binding_on_a_broad_principal_is_marked`; `test_sensitive_binding_broad_in_fact_is_marked` (a
+sensitive binding on `group:/staff`, held by more than half of the people on record, is listed and marked
+although the tenant does not list the group as broad); `test_report_hash_ignores_the_time_it_was_built`;
 `test_report_is_tenant_scoped`;
 `test_report_holds_no_request_text` (sentinel); `test_reading_is_audited`;
 `test_review_attested_with_matching_hash`; `test_review_with_stale_hash_is_409`.
@@ -1077,9 +1100,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_policy_replay.p
   tests/integration/test_policy_replay.py tests/integration/test_access_report.py \
   tests/integration/test_access_explain.py tests/integration/test_policy_input_sweep.py
 make aep-up && make aep-ask Q="What is the weather in Hanoi today?" USER=alice
-uv run aep policies replay --bundle policies/build --since 1d      # "0 changed" against the running bundle
-uv run aep access report --tenant acme
-uv run aep access explain --tenant acme --roles employee --capability procurement.po.create
+AEP_ENV=dev uv run aep policies replay --bundle policies/build --since 1d      # "0 changed" against the running bundle
+AEP_ENV=dev uv run aep access report --tenant acme
+AEP_ENV=dev uv run aep access explain --tenant acme --roles employee --capability procurement.po.create
 ```
 
 ### Out of scope
@@ -1236,19 +1259,19 @@ data_residency: any
 administrators: ["group:/admins", "group:/security"]
 packs: [sample_pack]
 EOF
-uv run aep tenants provision --file /tmp/initech.yaml --actor dev
-uv run aep tenants status --tenant initech --to suspended --reason "acceptance" --actor dev
+AEP_ENV=dev uv run aep tenants provision --file /tmp/initech.yaml --actor dev
+AEP_ENV=dev uv run aep tenants status --tenant initech --to suspended --reason "acceptance" --actor dev
 # purge_after is fixed when offboarding starts, so the grace period is shortened there (dev and test only)
-AEP_TENANT_PURGE_GRACE_DAYS=0 uv run aep tenants status --tenant initech --to offboarding --reason "acceptance" --actor dev
-uv run aep tenants export --tenant initech --actor dev
-uv run aep tenants purge --tenant initech --actor dev        # refused: no authorisation on the tenant's row
+AEP_TENANT_PURGE_GRACE_DAYS=0 AEP_ENV=dev uv run aep tenants status --tenant initech --to offboarding --reason "acceptance" --actor dev
+AEP_ENV=dev uv run aep tenants export --tenant initech --actor dev
+AEP_ENV=dev uv run aep tenants purge --tenant initech --actor dev        # refused: no authorisation on the tenant's row
 CAROL=$(make -s aep-token USER=carol); FRANK=$(make -s aep-token USER=frank)
 CHG=$(curl -fsS -X POST -H "Authorization: Bearer $CAROL" -H 'Content-Type: application/json' \
   -d '{"reason":"acceptance"}' localhost:8100/v1/admin/tenants/initech/purge | python -c 'import json,sys; print(json.load(sys.stdin)["change_id"])')
 curl -fsS -X POST -H "Authorization: Bearer $FRANK" -H 'Content-Type: application/json' \
   -d '{"decision":"approve","comment":"acceptance"}' "localhost:8100/v1/admin/changes/$CHG/decision?tenant_id=initech"
-uv run aep tenants purge --tenant initech --actor dev        # prints the purge report
-uv run aep tenants provision --file /tmp/initech.yaml --actor dev      # refused: the id has been used
+AEP_ENV=dev uv run aep tenants purge --tenant initech --actor dev        # prints the purge report
+AEP_ENV=dev uv run aep tenants provision --file /tmp/initech.yaml --actor dev      # refused: the id has been used
 ```
 
 ### Out of scope
@@ -1302,9 +1325,11 @@ check itself would notice if it could.
     `relforcerowsecurity` are true; it has at least one policy; and **every** policy on it is a tenant
     policy: each expression it has — `qual`, and `with check` where the policy's command takes one (a
     `for select` or `for delete` policy has none, and that is not a failure) — is
-    `tenant_id = current_setting('app.tenant_id', true)`, alone or as one operand of a top-level `AND`
-    (the purge policy adds `control.purge_allowed(tenant_id)`). Any other policy — one with an `OR`, one
-    without the comparison — fails the table unless it is in `POLICY_EXCEPTIONS` (WP-0.3). Work on the
+    `tenant_id = nullif(current_setting('app.tenant_id', true), '')` (`TENANT_MATCH` in
+    `aep.storage.tenant_data`), alone or as one operand of a top-level `AND` (the purge policy adds
+    `control.purge_allowed(tenant_id)`). Any other policy — one with an `OR`, one without the comparison, one
+    comparing with the bare `current_setting(…)`, which would admit `tenant_id = ''` on a pooled connection
+    (03 §2.1) — fails the table unless it is in `POLICY_EXCEPTIONS` (WP-0.3). Work on the
     expression text from `pg_get_expr`, normalised for whitespace, parentheses and casts; do not accept
     "contains the setting's name";
   - `audit.roles` — for each of `request_roles`: `rolsuper` and `rolbypassrls` are false, and a recursive
@@ -1403,7 +1428,7 @@ check itself would notice if it could.
 ```bash
 cd aep && uv run pytest -m "security or integration" tests/security/test_isolation_checks.py tests/unit/test_runbooks.py
 make aep-up && make aep-isolation        # both commands print every check ok, the tables not exercised, and the not-covered list
-uv run aep isolation check --json | python -c 'import json,sys; r=json.load(sys.stdin); assert all(c["ok"] for c in r), r'
+AEP_ENV=dev uv run aep isolation check --json | python -c 'import json,sys; r=json.load(sys.stdin); assert all(c["ok"] for c in r), r'
 ```
 
 The two gauges are set by the scheduled job in the worker's process, not by the command; the tests above
@@ -1484,7 +1509,7 @@ now bounds both collectors. This work package adds no settings row and no new se
   version, tokens, `content_ref`), `policy_decisions`, confirmations, approvals, `guard_findings` (counts and
   labels), `request_feedback` (rating and reason; the comment only for `inspector`), the implicit signals and,
   from WP-7.10, evaluator results; evidence through the two sources above. It carries `subject_ref`
-  (`sha256(tenant_id + subject_id)[:16]`, 02 §15) and **never** a subject id, username or e-mail address,
+  (`sha256(tenant_id + ":" + subject_id)[:16]`, 02 §15) and **never** a subject id, username or e-mail address,
   whichever audience asks. Nothing is copied into a table to make it. A part whose source has passed its
   retention is `{ "expired": true }`, not absent and not an error: `input` and `output` when `input_text` / `result`
   were nulled (90 days), a step's arguments when `args_redacted` was cleared, `evidence` when its task output is
@@ -1972,14 +1997,14 @@ CHG=$(curl -fsS -X PATCH localhost:8100/v1/admin/tenants/acme/settings -H "Autho
   -H 'Content-Type: application/json' -d '{"decision":"approve","comment":"acceptance"}'
 SINCE=$(date -u +%Y-%m-%dT%H:%M:%SZ)                                             # before the question
 make aep-ask Q="What is our annual leave policy?" USER=alice
-AEP_REVIEW_COLLECT_LAG_SECONDS=0 uv run aep jobs run quality_review_collect --since "$SINCE"   # "quality_review_collect: ok"
+AEP_REVIEW_COLLECT_LAG_SECONDS=0 AEP_ENV=dev uv run aep jobs run quality_review_collect --since "$SINCE"   # "quality_review_collect: ok"
 BOB=$(make -s aep-token USER=bob)
 curl -fsS localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $BOB" | python -m json.tool   # one item; stratum and reasons are null
 curl -fsS localhost:8100/v1/admin/quality/reviews/<review_id> -H "Authorization: Bearer $BOB" | python -m json.tool   # item, record, failure_modes
 curl -fsS -X POST localhost:8100/v1/admin/quality/reviews/<review_id>/verdict -H "Authorization: Bearer $BOB" \
   -H 'Content-Type: application/json' -d '{"verdict":"fail","failure_mode":"unsupported_statement","note":"acceptance"}'
 curl -fsS localhost:8100/v1/admin/quality/summary -H "Authorization: Bearer $BOB" | python -m json.tool   # this week: one more sampled, reviewed and failed than before (compare, the stack may be used)
-uv run aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out /tmp/aep-quality \
+AEP_ENV=dev uv run aep quality export --tenant acme --pack sample_pack --reviewer <bob's subject id, from GET /v1/me> --out /tmp/aep-quality \
   --actor dev --reason "acceptance" && ls /tmp/aep-quality
 # restore: the same PATCH with {"quality":{"review_enabled":false}} (a tightening, applied at once)
 ```
@@ -2059,7 +2084,7 @@ environment), §7; [deep dive 08 §3.6, §3.7, §3.9, §3.14](../deep-dives/08-e
   a chat profile, what it `shows`, a validation dataset with `minTpr` and `minTnr` (default 0.80), and optional
   `online.sampleRate` (not allowed with the knowledge judge's prompt, rule C14). A judge with a prompt of the pack's own answers
   `{ "result": "pass" | "fail" | "unknown" }` through `ModelGateway.structured`, purpose `eval`; the profile's
-  classification rule applies as for any call (02 §15). A prompt that is a file of the pack starts with `<!-- prompt: <evaluator id>@<evaluator version> -->` (rule C14) — that header is how
+  classification rule applies as for any call (02 §15). A prompt that is a file of the pack is read from the evaluator item's stored `files` (`EvaluatorView.files`, 08 §2.1), whether the judge runs online or in a job, never from the pack directory, and starts with `<!-- prompt: <evaluator id>@<evaluator version> -->` (rule C14) — that header is how
   the mock server identifies it, so `judge_one` sends it intact as the start of the system message — and has the
   version "first 12 hex digits of its sha256" (08 §8.7); a platform prompt has its own version.
 - **The judging profile.** `judge-default`, unless the evaluator names another chat profile — except that an evaluator whose
@@ -2375,10 +2400,10 @@ uv run pytest -m "unit or integration or security" tests/unit/test_judge_arithme
   tests/integration/test_quality_evidence.py tests/integration/test_event_emission.py tests/integration/test_retention.py \
   tests/security/test_unvalidated_judge.py tests/unit/test_runbooks.py
 make aep-up && make aep-dashboards              # ten dashboards, Quality among them
-uv run aep eval judge --evaluator platform.groundedness --mode mock     # "validated", with TPR, TNR and their intervals
-uv run aep eval judge --all --mode mock                                  # evaluators with a valid row are skipped
-uv run aep jobs run online_evaluate             # "online_evaluate: ok"
-uv run aep quality evidence --tenant acme --since 90d | head -40
+AEP_ENV=dev uv run aep eval judge --evaluator platform.groundedness --mode mock     # "validated", with TPR, TNR and their intervals
+AEP_ENV=dev uv run aep eval judge --all --mode mock                                  # evaluators with a valid row are skipped
+AEP_ENV=dev uv run aep jobs run online_evaluate             # "online_evaluate: ok"
+AEP_ENV=dev uv run aep quality evidence --tenant acme --since 90d | head -40
 make aep-eval-judges                            # live; needs real model credentials (the nightly stage)
 ```
 

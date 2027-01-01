@@ -1,0 +1,353 @@
+{
+  "$defs": {
+    "AclSync": {
+      "additionalProperties": false,
+      "properties": {
+        "broadPrincipals": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Broadprincipals",
+          "type": "array"
+        },
+        "maxAgeHours": {
+          "title": "Maxagehours",
+          "type": "integer"
+        },
+        "principalMap": {
+          "items": {
+            "$ref": "#/$defs/PrincipalMapEntry"
+          },
+          "title": "Principalmap",
+          "type": "array"
+        }
+      },
+      "required": [
+        "maxAgeHours"
+      ],
+      "title": "AclSync",
+      "type": "object"
+    },
+    "Chunking": {
+      "additionalProperties": false,
+      "properties": {
+        "contextualize": {
+          "default": false,
+          "title": "Contextualize",
+          "type": "boolean"
+        },
+        "maxTokens": {
+          "default": 400,
+          "minimum": 1,
+          "title": "Maxtokens",
+          "type": "integer"
+        },
+        "overlapTokens": {
+          "default": 40,
+          "minimum": 0,
+          "title": "Overlaptokens",
+          "type": "integer"
+        },
+        "strategy": {
+          "default": "markdown_headings",
+          "title": "Strategy",
+          "type": "string"
+        }
+      },
+      "title": "Chunking",
+      "type": "object"
+    },
+    "DocumentAclRule": {
+      "additionalProperties": false,
+      "properties": {
+        "acl": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Acl",
+          "type": "array"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "enum": [
+                "public",
+                "internal",
+                "confidential",
+                "restricted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Classification"
+        },
+        "match": {
+          "title": "Match",
+          "type": "string"
+        }
+      },
+      "required": [
+        "match",
+        "acl"
+      ],
+      "title": "DocumentAclRule",
+      "type": "object"
+    },
+    "KnowledgeSourceSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "aclSync": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AclSync"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "chunking": {
+          "$ref": "#/$defs/Chunking"
+        },
+        "classification": {
+          "anyOf": [
+            {
+              "enum": [
+                "public",
+                "internal",
+                "confidential",
+                "restricted"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Classification"
+        },
+        "contact": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Contact"
+        },
+        "defaultAcl": {
+          "anyOf": [
+            {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Defaultacl"
+        },
+        "documentAcl": {
+          "anyOf": [
+            {
+              "items": {
+                "$ref": "#/$defs/DocumentAclRule"
+              },
+              "type": "array"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Documentacl"
+        },
+        "embeddingProfile": {
+          "default": "embedding-default",
+          "title": "Embeddingprofile",
+          "type": "string"
+        },
+        "loader": {
+          "$ref": "#/$defs/Loader"
+        },
+        "parser": {
+          "default": "markdown",
+          "enum": [
+            "markdown",
+            "docling"
+          ],
+          "title": "Parser",
+          "type": "string"
+        },
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        },
+        "trustBasis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Trustbasis"
+        },
+        "trusted": {
+          "default": false,
+          "title": "Trusted",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "loader",
+        "permission"
+      ],
+      "title": "KnowledgeSourceSpec",
+      "type": "object"
+    },
+    "Loader": {
+      "additionalProperties": false,
+      "properties": {
+        "glob": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Glob"
+        },
+        "path": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Path"
+        },
+        "type": {
+          "enum": [
+            "local_files",
+            "push"
+          ],
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type"
+      ],
+      "title": "Loader",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "PrincipalMapEntry": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "title": "From",
+          "type": "string"
+        },
+        "to": {
+          "title": "To",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from",
+        "to"
+      ],
+      "title": "PrincipalMapEntry",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "KnowledgeSource",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/KnowledgeSourceSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "KnowledgeSourceManifest",
+  "type": "object"
+}

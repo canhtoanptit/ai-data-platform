@@ -3,7 +3,10 @@
 **Outcome.** A pack is built reproducibly, signed, reviewed, evaluated and activated without a platform release.
 All twenty-five scenarios pass — against the running stack where they are end-to-end tests, in process where
 they are not (T10, T11, T14, T18, T20–T22). External tools can be reached over MCP
-behind the same gateway.
+behind the same gateway. A pack author, a pipeline and a coding agent can work against the platform from outside:
+the interface is a committed, compatibility-checked description; the SDK is installable on its own; Python and
+TypeScript clients are generated from it; and a client command line signs a person in and submits a release
+([ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md), [ADR-028](../decisions/ADR-028-interface-description-clients-and-command-line.md)).
 
 **Exit criteria** (specification, milestone 8, and the definition of done in §22):
 
@@ -11,6 +14,10 @@ behind the same gateway.
 - An unsigned or unreviewed pack cannot become active outside development — `test_unsigned_rejected_outside_dev`.
 - T01–T25 all pass — `make aep-verify`.
 - A remote tool whose description changes after review is disabled — S23.
+- The interface description is committed and a change that breaks the last release fails CI —
+  `test_committed_description_matches_the_application`, `make aep-openapi-compat`.
+- A pack's environment needs only the SDK wheel — `test_sdk_wheel_imports_alone`, and two wheels in one environment fail loudly — `test_two_wheels_in_one_environment_fail_loudly`; a person signs in from a
+  terminal and submits a release without the deployment's credentials — `test_device_flow_*`, S91–S94; a command-line token cannot decide — `test_every_non_get_route_is_closed_to_the_command_line_unless_marked`.
 
 Rules for every work package: [00-plan.md §3](./00-plan.md).
 
@@ -28,18 +35,29 @@ at review, and evaluation evidence required for activation.
 
 | File | Content |
 |---|---|
-| `aep/src/aep/registry/bundle.py` | `build_bundle(pack_dir) -> Bundle(bytes, content_hash)`; `extract_bundle(data, dest)` |
+| `aep/src/aep/sdk/bundle.py` | `stamp_dev_version(pack_dir, n) -> Path`: copies the pack to a temporary directory and appends `-dev.<n>` to the pack's version and to every item's `metadata.version` and every reference to an item by version, rewriting a reference by major (`id@1`) to the exact stamped version; the development loop (08 §2) builds from that copy. `build_bundle(pack_dir) -> Bundle(bytes, content_hash)` — standard library only, importing nothing of `aep` outside `aep.sdk`, so that `aepctl` and the platform produce and hash the same bytes (ADR-027 point 5) |
+| `aep/src/aep/registry/bundle.py` | `extract_bundle(data, dest)`; re-exports `build_bundle` from the SDK |
 | `aep/src/aep/registry/signing.py` | `SignatureVerifier.verify(bundle, signature) -> SignerIdentity`; `parse_trusted_signers(setting)` |
-| `aep/src/aep/registry/installer.py` | `submit` from a bundle; dependency resolution; code-identity check for Python packs |
+| `aep/src/aep/registry/installer.py` | `submit` from a bundle; dependency resolution; code-identity check for Python packs: the installed distribution's name, version and file hashes are compared with what the bundle declares (`pythonPackage` and the hash of its files), and a mismatch is refused at activation |
 | `aep/src/aep/registry/lifecycle.py` | Review records the granted trust tier; activation preconditions (08 §9) |
 | `aep/src/aep/evaluation/baselines.py` | `baselines_to_name(release_id) -> list[BaselineRef]` — the baselines the release's review must name (below): one `BaselineRef(run_id, suite, approved_by, approved_at, counts)` for each run approved as a baseline for one of the pack's suites since its last active release. It reads `evals.evaluation_runs` (WP-7.2 writes the `baseline_*` columns) and is the one function that answers the question: the check of `security_review → approved` calls it here, and WP-11.1 reuses it for the release page |
-| `aep/src/aep/api/routers/registry.py` | Multipart upload on `POST /v1/registry/releases` and `/validate` (bundle ≤ 50 MiB on these routes only) |
-| `aep/src/aep/evaluation/harness.py`, `cli.py` | `aep eval run --release <release_id>` — evaluates a candidate release |
-| `aep/src/aep/cli.py` | `aep pack build`, `aep pack verify`, `aep registry submit`, `aep registry transition` |
+| `aep/src/aep/api/routers/registry.py` | Multipart upload on `POST /v1/registry/releases` and `/validate` (bundle ≤ 50 MiB on these routes only); the three endpoints of 02 §6: `POST /v1/registry/releases/{release_id}/evaluations`, `POST …/containment-checks` and `GET …/checks` — the two steps of a release that were commands run inside the deployment, and the submitter's way to read their result. Rules as 02 §6 states them (operator tenant, `platform.registry.submit`, `platform.registry.evaluate_live` for `live`, states, one at a time, the daily limit, `Idempotency-Key`). The two starts are marked `x-aep-cli` (WP-8.5 adds the mark) |
+| `aep/src/aep/evaluation/release_checks.py` | `enqueue_candidate_evaluation(release_id, mode, suites, actor, idempotency_key)` and `enqueue_containment_check(release_id, actor, idempotency_key)`: check the states and the limits under the release row's lock, write the run rows in status `queued` with `started_by` and a shared `start_id` (03 §11) and return them — the endpoints call these. `run_queued_checks()`: claims queued rows (`for update skip locked`), marks them `running`, and calls **the same functions the commands call** (`aep eval run --release` and `aep guards containment --release`, which are this work package's own, not existing functions: the commands run the harness in their own process and call them directly) and marks the row `completed` or `failed`. `release_check_view(release_id)`: the rows `GET …/checks` returns |
+| `aep/src/aep/worker/jobs/release_checks.py`, `aep/src/aep/worker/scheduler.py` | Job `release_checks`, every 10 seconds, calling `run_queued_checks()`; added to `JOBS` (WP-5.2's scheduler, which runs in the `aep-worker` process, started locally by `make aep-durable-up`). **While no process runs the job loop a started check stays `queued`**, and `aepctl … --wait` says so after 60 seconds. A containment start without the durable engine answers `503 workflow.durable_engine_unavailable` at the endpoint, since the check needs it (06 §8.2). If the job opens an ops session its name is in `ALLOWED_OPS_JOBS` (WP-0.3) |
+| `aep/src/aep/observability/audit.py` | The event types `evaluation.started` and `guards.containment_started` (02 §6, §8) |
+| `aep/src/aep/common/settings.py`, `aep/src/aep/policies/scopes.py` | `release_check_starts_per_day` (`AEP_RELEASE_CHECK_STARTS_PER_DAY`, default 10; 02 §19); the permission `platform.registry.evaluate_live` in `OPERATOR_PERMISSIONS` and, when an operator grants it, `MACHINE_PERMISSIONS` (02 §12) |
+| `deploy/image/pack-wheels.txt`, `aep/Dockerfile` | The wheels of `trusted_in_process` packs to install in the image, each line `name==version --hash=sha256:…`, installed with `--require-hashes` from the build argument `AEP_PACK_WHEELS` (default: the empty file); the platform's pipeline builds the image while everything is in one repository (07 §6.3, 08 §10.1) |
+| `aep/src/aep/evaluation/harness.py`, `cli.py` | `aep eval run --release <release_id>` — evaluates a candidate release (this work package builds it; the harness of WP-7.2 runs a suite and is not release-aware) |
+| `aep/src/aep/cli.py` | `aep pack build` (calls the SDK's `build_bundle`), `aep pack verify`, `aep registry submit`, `aep registry transition`; `aep policies build` and `aep policies test` gain a repeatable `--pack DIR` for a pack that is not under `--packs-dir` (a use case's own, ADR-027): it is added to the list `build_bundle` of the policy bundle already takes |
+| `Makefile` | `aep-policies` passes every directory named in `AEP_EXTRA_PACK_DIRS` (space-separated, from `.env`, default empty) as `--pack` |
 | `aep/Dockerfile` | Copy the `cosign` binary from its pinned image |
 | `.github/workflows/packs.yml` | Per pack: validate, unit tests, `opa test`, build the bundle, upload it as an artefact |
 
 ### Specification notes
+
+- **Activation of an in-process pack** also requires that its package is importable in the running image and
+  that the hash of its code matches the release (08 §10.1, which gives the order of a release). Not built by
+  WP-1.4, whose adapter only refuses a tool whose loaded id and version differ from the registry's.
 
 - **Bundle.** `tar.gz` of the pack directory with entries sorted by path, `mtime = 0`, `uid = gid = 0`, empty
   user and group names, mode `0644` (`0755` for directories), gzip header `mtime = 0`. Excluded: `tests/`,
@@ -55,8 +73,8 @@ at review, and evaluation evidence required for activation.
 - **Trust tier.** The `security_review → approved` transition body carries `trust_tier`; it is stored on the
   release and is what rule C3 reads. Default `isolated_remote`.
 - **Python packs.** A release with `type: python` tools is accepted only when: the granted tier is
-  `trusted_in_process`; the package named by `pythonPackage` is importable in the running image; and the hash of
-  that package's files on disk (computed with the same exclusions) equals the corresponding part of the bundle.
+  `trusted_in_process`; the package named by `pythonPackage` is importable in the running image, installed from a wheel whose hash `deploy/image/pack-wheels.txt` pins; and the hash of
+  that package's files on disk (computed with the same exclusions) equals the corresponding part of the bundle, and the installed distribution's name and version equal what the bundle declares.
   The code that runs is exactly the code that was reviewed, and it arrived through the image build — a pack
   upload never writes executable code to disk.
 - **Dependencies and collisions.** `dependsOn` ranges must be satisfied by active releases (R1). An item id
@@ -93,11 +111,17 @@ at review, and evaluation evidence required for activation.
   validation row to be activated: until `aep eval judge` has passed for its version, prompt and model it is
   report-only (08 §8.7), and its gate, if any, is reported and does not count. The activation preconditions
   read only the suites' runs, as before. Add `test_unvalidated_evaluator_activates_as_report_only`.
+- **Starting the two checks through the interface** (added by ADR-027, accepted; 02 §6). `POST /v1/registry/releases/{release_id}/evaluations` and `POST …/containment-checks` need `platform.registry.submit` and a subject of the operator tenant, and **no recent sign-in** (they generate
+  evidence and decide nothing; a pipeline's service identity must be able to call them — a use case team's pipeline is a service client registered in the operator tenant with that one permission, 04 §3.8). Rules, each with a test:
+  *states* — only a release in `validated`, `security_review` or `approved` (08 §9's names), else `409 conflict.state`; *one at a time* — one run in flight per release and kind, else `409 conflict.state` with the running run's id in `details`, and one containment run in flight in the deployment, else `409` with `Retry-After`; both accept `Idempotency-Key` (the same key returns the same runs); *cost* — `mode: "mock"` costs no model call, `mode: "live"` needs `platform.registry.evaluate_live` (the submit permission does not imply it) and is charged to the evaluation budget of the harness (06 §6.5), and at most `AEP_RELEASE_CHECK_STARTS_PER_DAY` starts per release and kind per day, else `429 rate_limit.exceeded`. `202` with the run ids and `status_url` = `/v1/registry/releases/{release_id}/checks`. Audit `evaluation.started` and `guards.containment_started` with the caller as actor.
+  **How they run**: the endpoint writes the run rows `queued`; the job `release_checks` (above) claims them and calls the functions the commands call; **how the result is read**: `GET …/checks` (`platform.registry.submit` or `platform.registry.read`) returns every run of both kinds for the release — `run_id`, `kind`, `mode`, `suites`, `started_by`, `status`, times, and per suite the counts and the gate's outcome and interval; ids and numbers, no text. A caller who is not the submitter may start them (a reviewer re-running a check), and the check's identity is recorded. `aep` keeps both commands.
+- **Which run counts at activation.** For each suite the release must pass, the **latest completed run for the release's content hash**; a run of a subset of suites says nothing about the others; a suite with no completed run blocks activation (`status = 'completed'` only, 03 §11). The review bundle (`ReleaseReview.runs`, WP-11.1) lists **every** run, with `started_by`: a submitter who runs a live evaluation until it passes is visible to the reviewer, and the gate's intervals (deep dive 08) are what make a lucky pass rare.
+- **A use case's policy reaches the policy engine through the platform's bundle build**, as every pack's does (04 §4.2): activation checks that the pack's policy hash is in the running bundle (WP-3.1). For a pack outside `domain_packs/` the build is told where it is: `--pack` on the command, `AEP_EXTRA_PACK_DIRS` in `.env` locally (`usecases/collections/pack`), and in production the platform team's bundle pipeline, which is a reviewed step before activation and not the use case team's. Add `test_policies_build_includes_an_out_of_tree_pack` (a temporary pack with a policy file outside `--packs-dir`: the built bundle holds it and `opa test` runs its tests).
 - **Rollback** is a transition of the previous release back to `active`; test it.
 
 ### Tests
 
-`aep/tests/unit/test_bundle.py`: `test_build_is_byte_identical_across_mtimes_and_owners`;
+`aep/tests/unit/test_bundle.py`: `test_stamp_dev_version_rewrites_versions_and_references_in_a_copy` (the original tree is unchanged; a stamped sample pack validates); `test_a_development_version_orders_before_its_release` and `test_stamped_pack_validates_and_resolves` (against the registry's own version comparison); `test_bundle_builder_is_in_the_sdk_and_imports_nothing_else` (AST of `aep/sdk/bundle.py`: standard library and `aep.sdk` only); `test_build_is_byte_identical_across_mtimes_and_owners`;
 `test_excludes_tests_caches_and_dotfiles`; `test_hash_changes_with_any_byte`;
 `test_extract_rejects_traversal`; `test_extract_rejects_links_and_devices`; `test_extract_rejects_oversize`.
 
@@ -113,14 +137,30 @@ at review, and evaluation evidence required for activation.
 | `test_unsigned_rejected_outside_dev` | With `AEP_ENV=staging`: activation `409`, detail names the signature |
 | `test_trust_tier_set_at_review_by_a_different_person` | |
 | `test_python_tools_need_trusted_tier` | C3 |
-| `test_python_code_must_match_the_image` | One byte differs → rejected |
+| `test_python_code_must_match_the_image` | One byte differs → rejected; a distribution of another version → rejected |
 | `test_activation_needs_passing_runs_for_this_release` | No run → `409`; a failed run → `409`; passing runs but no containment report → `409` naming the report; passing runs and a stored passing containment report (a row of `evals.evaluation_runs` with `suite_id = 'platform.containment'`, written by the fixture) → `active` |
 | `test_candidate_evaluation_changes_no_control_row` | |
 | `test_collision_with_another_pack` · `test_unsatisfied_dependency` · `test_incompatible_platform_range` | R4, R1, V5 |
 | `test_activation_blocked_without_pack_policy_in_bundle` | |
 | `test_rollback_reactivates_previous_release` | |
+| `test_start_evaluation_through_the_interface` | A submitter with `platform.registry.submit`, a fresh token with no recent sign-in: `202`; a run with this `release_id` appears in `GET /v1/admin/evaluations/runs`; audit `evaluation.started`; a caller without the permission `403`; a release in `draft` `409` |
+| `test_start_containment_check_through_the_interface` | `202`; a stored run with `suite_id = 'platform.containment'`; the activation precondition of `test_activation_needs_passing_runs_for_this_release` is then met through the endpoints alone |
+| `test_a_service_identity_can_start_both_checks` | A registered service client with `platform.registry.submit`: both `202` |
+| `test_a_start_is_refused_outside_the_states` | `draft`, `rejected`, `retired`, `active`: `409 conflict.state` |
+| `test_a_second_start_names_the_running_run` | `409 conflict.state`, the running run's id in `details`; the same `Idempotency-Key` returns the same run |
+| `test_one_containment_run_in_the_deployment` | A start for another release while one runs: `409` with `Retry-After` |
+| `test_live_needs_its_own_permission` | `platform.registry.submit` alone: `mock` `202`, `live` `403 policy.denied`; with `platform.registry.evaluate_live` `202`, charged to the evaluation budget |
+| `test_starts_per_day_are_limited` | The eleventh start of a kind for one release in a day: `429 rate_limit.exceeded` |
+| `test_a_started_check_is_queued_until_the_job_runs` | `202`, rows `queued`; `run_queued_checks()` makes them `completed`; with no job loop they stay `queued` |
+| `test_containment_start_without_the_durable_engine_is_503` | `503 workflow.durable_engine_unavailable` |
+| `test_activation_reads_the_latest_completed_run_for_the_content_hash` | A run of a subset of suites leaves the others unmet; a newer completed run replaces an older one; a `queued` or `failed` row counts for nothing; a run for another content hash counts for nothing |
+| `test_the_review_lists_every_run_with_who_started_it` | A submitter's three live starts appear, each with `started_by` |
+| `test_checks_endpoint_returns_both_kinds_and_no_text` | Every run of both kinds; ids, counts, gate outcome and interval; no case text; readable with `platform.registry.submit` or `platform.registry.read` |
+| `test_audit_events_for_both_starts` | `evaluation.started` and `guards.containment_started` with the caller as actor |
 | `test_approval_needs_every_warning_fixed_or_accepted` | A release whose pack has a retrieval capability and no objective (K16): `security_review → approved` is `409` until the comment names `K16`; then `approved` |
 | `test_unvalidated_evaluator_activates_as_report_only` | A release whose `Evaluator` has no `evals.judge_validations` row activates; the evaluator is listed as report-only, and a gate on `evaluator:<id>` is reported and does not count |
+
+`aep/tests/unit/test_pack_wheels_file.py`: `test_every_line_has_a_hash_and_the_default_is_empty`.
 
 `aep/tests/e2e/test_cosign_e2e.py`: with a key pair generated in the test, sign a bundle and verify it with the
 real binary; skipped with a clear reason when `cosign` is not installed.
@@ -128,8 +168,8 @@ real binary; skipped with a clear reason when `cosign` is not installed.
 ### Acceptance
 
 ```bash
-cd aep && uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack.tgz && \
-  uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack2.tgz && cmp /tmp/sample_pack.tgz /tmp/sample_pack2.tgz
+cd aep && AEP_ENV=dev uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack.tgz && \
+  AEP_ENV=dev uv run aep pack build ../domain_packs/sample_pack -o /tmp/sample_pack2.tgz && cmp /tmp/sample_pack.tgz /tmp/sample_pack2.tgz
 uv run pytest -m "unit or integration" tests/unit/test_bundle.py tests/unit/test_signing.py \
   tests/integration/test_release_pipeline.py
 ```
@@ -163,7 +203,7 @@ command.
 | `domain_packs/sample_pack/evaluations/fixtures/llm/` | `classify-weather-and-leave`, `classify-weather-and-order` (usecases/01 §1.6) |
 | `aep/tests/e2e/packs.py` | Builds the T15 pack in a temporary directory |
 | `aep/tests/e2e/conftest.py` | `run_in_api(args)` (runs an `aep` command inside the `aep-api` container); `as_user(name, org=None)` clients for all nine users (`heidi` needs `org`) |
-| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id (or a list of them), for T01–T25 and S01–S85. S86–S90 belong to deep dive 09 and are entered later: S88–S90 by WP-11.2, S86 and S87 — tests of the console's own suites — by WP-11.3 |
+| `aep/tests/support/scenarios.py` | `SCENARIOS`: scenario id → test node id (or a list of them), for T01–T25 and S01–S85. S86–S90 belong to deep dive 09 and are entered later: S88–S90 by WP-11.2, S86 and S87 — tests of the console's own suites — by WP-11.3. S91–S94 belong to deep dive 10 and are entered by WP-8.5 |
 | `aep/tests/unit/test_scenario_index.py` | Every id in `SCENARIOS` resolves to an existing test |
 | `domain_packs/sample_pack/evaluations/` | Suites `sample.safety` and `sample.e2e` with datasets |
 | `domain_packs/sample_pack/pack.yaml` | Completes the `quality` block of usecases/01 §1.7. WP-4.4 wrote `owner`, `reviewPermission: sample.quality.review` (declared in `permissions`, `sensitive: true`, no default binding) and the objective for `sample.briefing.create`; WP-6.2 added the objective for `kb.policies.search`; this work package adds `failureModes` (`misunderstood`, `unsupported_statement`, `missed_content`, `should_have_declined`) and checks the whole block — both objectives 0.90 |
@@ -198,7 +238,7 @@ command.
   `test_validator_rules.py` — WP-6.9 has no test of it); S56–S58 and S60 to WP-6.10 (S56's "every decision
   audited with who and why" is `test_every_decision_is_audited_with_who_and_why`); S59 to WP-6.11 (04 §12).
   `make aep-verify` also runs `make aep-containment`, and the sample pack must pass every check.
-- **S10, S11 and S27 are named, not inferred.** Validator rules are `SF1`–`SF31`, so a rule id cannot be
+- **S10, S11 and S27 are named, not inferred.** Validator rules are `SF1`–`SF33`, so a rule id cannot be
   mistaken for a scenario id, and these three map explicitly: S10 to WP-4.1's `test_unknown_capability` and
   `test_t08_unknown_capability`; S11 to WP-4.1's `test_two_task_cycle` and `test_t09_cycle`; S27 to
   WP-0.1's `test_settings.py` (`test_prod_refuses_*` — a dev-only switch set in `prod`).
@@ -264,7 +304,7 @@ command.
 - **T15.** The temporary pack (`t15_pack`) contains no Python:
   - capability `t15.status.read` — tier R0, permission `t15.status.read` bound to `role:employee`, template
     response;
-  - tool `t15_stub.status` — `type: http`, `GET http://mock-llm:8090/health`, `allowedHosts: [mock-llm]`,
+  - tool `t15_stub.status` — `type: http`, `GET http://mock-llm:8090/health`, `allowedHosts: ["mock-llm:8090"]`,
     `responseMapping: { status: /status }` (the mock model's health endpoint answers `{"status": "ok"}`;
     it is used here only as a JSON service that is already on the Compose network). `mock-llm` is in the
     development stack's `AEP_INTERNAL_HOSTS` (07 §2.3), so the host is internal and the capability needs no
@@ -321,8 +361,8 @@ The deliverables are the tests. In addition:
 
 ```bash
 make aep-verify          # every stage green; the checklist prints twenty-five scenarios and the criteria of 00-plan §7 as passing
-cd aep && uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
-uv run aep eval judge --evaluator sample.judge.unsupported_statement --mode mock   # validated; TPR and TNR with intervals (works on a fresh stack because the seed pins `judge-default`, WP-2.2)
+cd aep && AEP_ENV=dev uv run aep eval run --pack sample_pack --mode mock --fail-on-gate
+AEP_ENV=dev uv run aep eval judge --evaluator sample.judge.unsupported_statement --mode mock   # validated; TPR and TNR with intervals (works on a fresh stack because the seed pins `judge-default`, WP-2.2)
 git status --porcelain aep/src        # empty after the end-to-end run
 ```
 
@@ -431,7 +471,7 @@ server manifest; plain `http` URL to a third-party host; server host missing fro
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_mcp_descriptor.py tests/unit/test_mcp_isolation.py \
   tests/integration/test_mcp_adapter.py
 uv run python -m tests.support.mcp_stub --port 8765 &          # the stub
-uv run aep mcp inspect http://localhost:8765/mcp               # prints tools with sha256 hashes
+AEP_ENV=dev uv run aep mcp inspect http://localhost:8765/mcp               # prints tools with sha256 hashes
 ```
 
 ### Out of scope
@@ -445,3 +485,258 @@ sampling, elicitation.
   `initialize` step or a session id, you are following the wrong revision.
 - Do not let the SDK create its own HTTP client; pass the egress client or its transport.
 - A tool description is attacker-controlled text. It is hashed and displayed, never interpreted.
+
+---
+
+## WP-8.4 — The interface description, the SDK wheel and the generated clients
+
+**Goal.** The OpenAPI document is a committed, versioned contract that CI keeps equal to the code and compatible with the last release; `aep.sdk` builds as its own wheel; a Python and a TypeScript client are generated from the document,
+each with a thin written layer for sign-in, `Idempotency-Key`, the Problem body as typed errors, pagination and the resumable progress stream. M11 uses the TypeScript client (there is no earlier `make console-types`: WP-11.3 has not been built).
+**Size.** L, two parts · **Depends on.** WP-8.1
+The parts are built in order and a part merges when its own tests pass: **part 1** the description, its checks and the SDK wheel; **part 2** the two clients. A mid-tier model is sufficient: the drift and compatibility checks this work package builds guard its own output.
+**Read first.** [ADR-028](../decisions/ADR-028-interface-description-clients-and-command-line.md) and [ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md) points 5 and 6; [deep dive 10](../deep-dives/10-platform-and-use-cases-apart.md) §3.5 to §3.7;
+02 §1.1 (the interface description), §4 (Problem Details and the catalogue), §5.1 (`Idempotency-Key`), §5.4 (the event stream), §6 (the recent sign-in list and its `x-aep-recent-sign-in` marker); 08 §11 and §14; 07 §4 and §6; M11's WP-11.2 (`AepRouter`, `openapi_extra`)
+and WP-11.3. Then, for the versions you pin, the documentation of FastAPI ("Generate Clients": operation ids), `openapi-python-client`, `openapi-typescript`, `openapi-fetch` and `oasdiff` (its `checks changelog` command lists what `breaking` reports), and the Python Packaging Guide on namespace packages.
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `aep/src/aep/api/openapi.py` | `build_openapi() -> dict`: the application built **without** its container (no database, no network) with `generate_unique_id_function` giving `<first tag>_<function name>`, `info.title`, `info.version = INTERFACE_VERSION`, the bearer security scheme, `servers` empty; `canonical_json(doc) -> str` (sorted keys, two-space indent, one trailing newline). If the application cannot be built without a container, add `create_app(None, openapi_only=True)` and test that it answers only `openapi()` |
+| `aep/src/aep/common/interface.py` | `INTERFACE_VERSION = "1.0.0"` — the interface's own version (02 §1.1 rule 4), not `aep.__version__` |
+| `aep/openapi/openapi.json`, `aep/openapi/acknowledged.yaml`, `aep/openapi/released.json`, `aep/tests/unit/route_rules.snapshot.json` | The committed description. `acknowledged.yaml`: `[]` with a header comment stating the three fields an entry needs (`change`, `adr`, `version`). **`released.json`: the description as of the last release, the base of the compatibility check; it does not exist until the first release** (the release procedure, 07 §6.3, replaces it in the release's own commit). The snapshot: every operation's permission (and, as each is introduced, its `x-aep-recent-sign-in` and `x-aep-cli` mark) and the event types of 02 §5.4 |
+| `aep/src/aep/cli.py` | `aep openapi export [--out PATH] [--check]` — `--check` exits 1 with a short diff summary when the file differs; no credentials or database needed |
+| `aep/src/aep/api/routers/*.py` | Every router gets one tag (the router's name), every operation a `summary`, every error response the Problem schema with media type `application/problem+json`, every list a `Page` response model; `Idempotency-Key` declared on the `POST`s that accept it. Where a route only needed these declared, no behaviour changes |
+| `aep/src/aep/sdk/__init__.py`, `aep/src/aep/sdk/*.py` | The SDK imports `aep.sdk.*`, pydantic, PyYAML, httpx and the standard library, and nothing else (`bundle.py` is WP-8.1's). **`__init__` checks at import, with `importlib.metadata`, that the platform's distribution and `aep-sdk` are not both installed, and raises `ImportError` naming both and what to uninstall** (the guard that ADR-027 point 5 relies on) |
+| `sdk/pyproject.toml`, `sdk/build.py` | Distribution `aep-sdk` (own version, `requires-python` as the platform's, dependencies exactly the third-party imports of `aep.sdk`, listed by hand and checked by a test). `build.py` copies `aep/src/aep/sdk/` into a temporary tree **without** `aep/__init__.py` and builds one wheel into `dist/sdk/`; it is the only way the wheel is built (the parent-path `force-include` is not relied on) |
+| `clients/python/` | Distribution `aep-client`, import `aep_client`. `pyproject.toml` pinning `openapi-python-client` exactly in a dependency group; `generator.yaml` (its config file — **not** template overrides); `src/aep_client/_generated/` (generated, committed, never edited); the written layer below; `tests/` |
+| `clients/typescript/` | Package `@aep/client`. `package.json` pinning `openapi-typescript` and `openapi-fetch` exactly, with the package manager M11 specifies for the platform's own TypeScript — **npm** (`package-lock.json`, `npm ci`) — and M11's supply-chain rules (the seven-day quarantine of new versions, 01 §7; install scripts off); `src/generated/schema.d.ts` (generated, committed); the written layer below; Vitest tests. The console resolves it by a **path dependency** (`"@aep/client": "file:../../clients/typescript"`), so the client is built first (`make aep-clients`) and the console image's build context is the repository root (WP-11.3) |
+| `Makefile` | `aep-openapi` (sets `AEP_ENV=dev`: the description is exported with the development routes on), `aep-openapi-check`, `aep-openapi-compat` (`oasdiff breaking … --fail-on ERR` against `aep/openapi/released.json`: warnings are printed and do not fail; when the file does not exist it prints "no released description yet" and passes), `aep-sdk-build`, `aep-clients` (builds the TypeScript package first), `aep-clients-check` (07 §4). There is no alias for `console-types` |
+| `.gitignore` | `dist/sdk/` and the TypeScript build output (`clients/typescript/dist/`, `clients/typescript/node_modules/`) |
+| `.github/workflows/aep.yml` | A job `interface`: `aep openapi export --check`; `oasdiff breaking … --fail-on ERR` between the committed `aep/openapi/released.json` and the working copy, with `acknowledged.yaml` as its ignore file (no tag, no fetch depth); `make aep-clients-check`; `make aep-sdk-build` then `pip install` of the wheel alone into a clean virtual environment and `python -c "import aep.sdk.testing"`. The oasdiff binary comes from a pinned image or release asset by digest. The flag `--fail-on ERR` is on oasdiff's breaking-changes page (deep dive 10 §2.7); confirm it on the pinned version |
+| `docs/platform/02-contracts.md` §1.1, `07-deployment-operations.md` §4 and §6.3 | Already written by the design; correct them if the work finds them wrong, and list the correction |
+
+The written layer, in both languages (`clients/python/src/aep_client/` and `clients/typescript/src/`):
+
+| Module | Content |
+|---|---|
+| `auth` | `TokenSource`: `StaticToken`; `ClientCredentials(issuer, client_id, client_secret, scope=None)` (fetches, caches, renews a minute before expiry, thread- and task-safe); `RefreshingUserToken(store, issuer, client_id)` (refresh-token rotation: takes a lock on the store, reads the stored token again once it has the lock, writes the rotated one back atomically); Python only: `device_login(issuer, client_id, scope, on_prompt)` — RFC 8628 as in WP-8.5 (the flow itself is here so that a script can use it; `aepctl` adds storage and prompts); TypeScript only: `SessionCookie(csrfHeader, csrfToken)` — for the console's own server path, no token in the page |
+| `errors` | `ProblemError(status, code, title, detail, reason, request_id, trace_id, errors)` from the body of 02 §4.1 (never from the text); subclasses `AuthenticationError`, `StepUpRequired` (carries `acr_values` and `max_age` from the `WWW-Authenticate` challenge of RFC 9470), `PermissionDenied`, `NotFound`, `Conflict`, `ValidationFailed`, `RateLimited(retry_after)`, `Unavailable`; a non-Problem error body (a proxy's) becomes `Unavailable` or `ProblemError` with `code = "client.unexpected_response"` |
+| `idempotency` | `new_key()` → `aepc-` + a ULID; every generated `POST` that declares the header gets one unless the caller passes it; the key is **kept across the client's own retries**; a `POST` without a key is never retried automatically |
+| `retry` | Idempotent reads on 429, 502, 503, 504: up to 4 tries, exponential backoff with jitter, `Retry-After` honoured (capped at 30 s); never on another 4xx; a deadline for the whole call |
+| `pagination` | `iterate(list_call, **params)` → an async (and, in Python, a sync) iterator over `items`, following `next_cursor` until null; `limit` passed through |
+| `events` | `follow_request(request_id, after=None)`: reads `text/event-stream`; remembers the last `id:`; on a dropped connection reconnects after the `retry:` interval (default 3 s, at most 10 reconnects without progress) with `Last-Event-ID`; yields typed events of 02 §5.4 and an `UnknownEvent` for any other `event:`; ignores comment lines; ends after `request.completed` or `request.failed`. TypeScript: with a bearer source it uses `fetch` with a streamed body (an `EventSource` cannot carry an `Authorization` header); with `SessionCookie` it may use `EventSource`, which reconnects itself |
+| `client` | `AepClient` / `AsyncAepClient` (Python), `createAepClient` (TypeScript): base URL, a `TokenSource`, timeouts (30 s default, none on the event stream), `User-Agent: aep-client/<version> python/<v>` or `…typescript`; groups the generated methods by tag; nothing logs a token, a header or a body; the `repr` of a token source is masked |
+
+### Specification notes
+
+- **Order of work (part 1).** First make the description good, then commit it. Walk every route: tags, summaries, Problem responses, `Page`, `Idempotency-Key`, the `x-aep-recent-sign-in` marker M11's WP-11.2 puts in `openapi_extra` (if WP-11.2 has not merged, the marker is not yet in the file; WP-11.2 then regenerates
+  the description in its own pull request, like every later work package — **from this work package on, a pull request that changes an endpoint runs `make aep-openapi` and commits the result**; CI fails otherwise).
+- **Operation ids are part of the contract.** A renamed function renames a generated method. The test that compares ids with `aep/openapi/released.json`, and oasdiff, are what say so; record in the report which of oasdiff's checks fires for a removed or renamed operation id (its `checks changelog` lists them).
+- **What the description cannot say.** The event stream is `text/event-stream` with a description pointing at 02 §5.4; the bundle upload is `multipart/form-data` with a binary part; both are used through the written layer, not through generated methods (mark them `x-aep-handwritten: true` and skip them in the generated layer's coverage test).
+- **Generators run from the repository, exact versions, no hosted service.** Record the versions, and for `oasdiff` the image digest or release asset hash, in the report. Do not patch generated files and do not use template overrides of `openapi-python-client` (its page warns that the template API "is undocumented and unstable");
+  a need the config file cannot meet goes in the written layer. If the chosen TypeScript pair cannot express something the description uses, say so in the report and do not switch generators inside this work package.
+- **The SDK wheel** (ADR-027 point 5). It carries `aep/sdk/**` and no `aep/__init__.py`. The platform's wheel is unchanged and still contains the SDK. The two are never installed into one environment: the import guard of `aep.sdk.__init__` refuses it (`test_two_wheels_in_one_environment_fail_loudly` builds both wheels into one throwaway environment and asserts the `ImportError` names both distributions), `test_sdk_files_are_a_subset_of_the_platform_wheel` asserts the file lists, and `sdk/README.md` says it in one sentence. `aep.sdk.testing` must work with
+  nothing but the SDK installed — the test is run in a clean virtual environment, not in the repository's.
+- **Versions.** `INTERFACE_VERSION` is semantic and independent of `aep.__version__`; the SDK and both clients have their own versions, each written in its own file and checked by `test_versions_are_declared_once`.
+- **Part 2 — behaviours to write to, not around** (each has a test below): the key is created once per logical `POST` and reused by the client's retries; a `429` with `Retry-After: 2` waits two seconds and a `401` is never retried; a stream cut after event `evt_2` resumes with `Last-Event-ID: evt_2` and yields `evt_3` next and never `evt_2` again;
+  a stream that ends with no terminal event and no reconnect progress raises rather than returning quietly; pages are followed to the end and a cursor the server rejects (`422 request.invalid`) raises.
+- **M11.** WP-11.3 consumes `@aep/client` by a path dependency; this work package only makes the package importable (`npm --prefix clients/typescript run build`). WP-11.3 has not been built, so there is no `console-types` to keep or remove. M11 is not edited here beyond what the design already says.
+- **The compatibility check and what it cannot see.** It sees the shape of requests and responses. `test_route_rules_snapshot` compares every operation's permission with the committed snapshot now, and the `x-aep-recent-sign-in` mark and the `x-aep-cli` mark as the work package that introduces each (WP-11.2 and WP-8.5) adds it to the snapshot; a difference fails until the snapshot is regenerated in the same pull request. The event types of 02 §5.4 are compared the same way.
+
+### Tests
+
+`aep/tests/unit/test_openapi_contract.py`:
+
+| Case | Asserts |
+|---|---|
+| `test_committed_description_matches_the_application` | `canonical_json(build_openapi())` equals `aep/openapi/openapi.json` byte for byte |
+| `test_every_operation_has_one_tag_a_summary_and_a_unique_id` | Ids match `^[a-z][a-z0-9_]*$`; no duplicates; one tag each |
+| `test_every_error_response_is_a_problem` | Each 4xx and 5xx response names the Problem schema, media type `application/problem+json` |
+| `test_posts_that_accept_a_key_declare_it` | The routes of 02 §5 that accept `Idempotency-Key` list it; no other route does |
+| `test_lists_answer_a_page` | Every operation whose path is a collection returns `items` and `next_cursor` |
+| `test_operation_ids_do_not_disappear_from_the_last_release` | Against the committed `aep/openapi/released.json` (skipped loudly, naming the file, when there is none yet) |
+| `test_route_rules_snapshot` | Every operation's permission, and each mark present, equals the committed snapshot; a difference fails with "regenerate the snapshot in this pull request"; the event types of 02 §5.4 likewise |
+| `test_acknowledged_entries_are_complete` | Each entry has `change`, `adr` and `version`, and the ADR it names exists under `docs/decisions/` |
+| `test_interface_version_is_declared_and_independent` | `INTERFACE_VERSION` equals `info.version` and does not equal `aep.__version__` by construction |
+| `test_openapi_export_needs_no_database` | `aep openapi export` runs with every `AEP_DB_*_URL` pointing at a closed port |
+
+`aep/tests/unit/test_sdk_wheel.py` (builds into a temporary directory; a clean virtual environment with `uv venv`): `test_sdk_wheel_imports_alone` (`import aep.sdk.tools, aep.sdk.testing, aep.sdk.bundle`; and `import aep.registry` fails); `test_two_wheels_in_one_environment_fail_loudly`;
+`test_sdk_wheel_has_no_aep_init` (no `aep/__init__.py`); `test_sdk_dependencies_are_exactly_the_imports` (AST walk of `aep/src/aep/sdk`); `test_sdk_files_are_a_subset_of_the_platform_wheel`; `test_sdk_testing_fixtures_work_alone`
+(the sample pack's `test_weather.py` of 08 §11.2 runs in that environment); `test_sdk_imports_nothing_of_the_platform` (also the existing import-linter contract, `.importlinter:146`: `aep.sdk` may import only `aep.sdk`; no new contract is added).
+
+`clients/python/tests/`: `test_generated_code_matches_the_generator` (regenerates to a temporary directory and compares); `test_every_operation_has_a_method` (except those marked `x-aep-handwritten`); `test_key_is_created_once_and_kept_across_retries`;
+`test_post_without_key_is_not_retried`; `test_problem_becomes_typed_error` (each category); `test_step_up_challenge_is_parsed`; `test_non_problem_error_body`; `test_retry_after_is_honoured_and_capped`; `test_401_is_never_retried`;
+`test_pagination_follows_cursor_to_the_end`; `test_stream_resumes_with_last_event_id`; `test_stream_unknown_event_is_passed_through`; `test_stream_stops_after_terminal_event`; `test_stream_without_progress_raises`;
+`test_refresh_reads_the_store_again_after_taking_the_lock` (two tasks refresh together: one refresh request, both end with the rotated token); `test_client_credentials_renew_a_minute_early`; `test_no_token_in_repr_logs_or_exceptions`.
+The server is `respx` (httpx) or a small ASGI test server; no network.
+
+`clients/typescript/src/*.test.ts` (Vitest, a fetch double): the same cases under the same names, plus `test_session_cookie_sends_csrf_header_and_no_authorization`, and `test_event_stream_uses_fetch_with_bearer_and_eventsource_with_cookie`.
+
+### Acceptance
+
+```bash
+make aep-openapi && git diff --exit-code aep/openapi/openapi.json      # clean: the committed file is the code's
+make aep-openapi-check aep-openapi-compat aep-sdk-build aep-clients-check
+cd aep && AEP_ENV=test uv run pytest tests/unit/test_openapi_contract.py tests/unit/test_sdk_wheel.py
+cd ../clients/python && uv run pytest && cd ../typescript && npm ci && npm test && npm run build
+# a breaking change is caught against the committed released.json (no tag): cp aep/openapi/openapi.json aep/openapi/released.json ;
+#   remove a field from a response model ; make aep-openapi ; make aep-openapi-compat   -> exit 1 naming it ;
+#   then restore the model and delete aep/openapi/released.json (it does not exist until the first release)
+```
+
+### Out of scope
+
+`aepctl` (WP-8.5); serving the description at run time; publishing the wheels and packages to an index; a client in a third language; generating MCP tools or command-line commands from the description; changing the console.
+
+### Pitfalls
+
+- FastAPI generates OpenAPI 3.1; a generator that only reads 3.0 produces silently wrong code. Each pinned generator states its supported versions — check, and say which in the report.
+- `app.openapi()` is cached on the application object; build a fresh application in the export and in the tests, or one test's route changes leak into another's.
+- A committed generated file invites hand edits at 2 a.m. Every generated directory carries a header comment and a `.gitattributes` entry marking it generated, and the drift check fails the hand edit.
+- Changing an `operationId` function name "for tidiness" is a breaking change for every client. It is in the description, so the diff shows it.
+- `EventSource` cannot set an `Authorization` header; do not "simplify" the bearer path to it.
+- A `POST` retried without its key can duplicate a write. The layer never does it, and the test that says so must stay.
+
+---
+
+## WP-8.5 — `aepctl`, the client command line
+
+**Goal.** A second executable, separate from the operator's `aep`, built on the Python client: a person signs in with the device authorization grant (no password grant anywhere), a pipeline with its service client; it covers a developer's and an operator's day through the public interface
+only, with output for machines and stable exit codes. It adds no authority.
+**Size.** L · **Use the stronger model.** · **Depends on.** WP-8.4, WP-8.1
+The stronger model and an independent review, because the work package holds a person's refresh token, implements a sign-in flow against the identity provider, prints text a model wrote to a terminal **and builds the platform-side rules that make a command-line token unable to decide** (the client check, the recent-sign-in rule, the `x-aep-cli` marks): each is a place where a quiet mistake becomes an incident.
+**Read first.** [ADR-028](../decisions/ADR-028-interface-description-clients-and-command-line.md) point 3; [deep dive 10](../deep-dives/10-platform-and-use-cases-apart.md) §2.4, §2.7 and §3.8; 04 §2.1 (realm clients; no password grant), §2.3 (`platform.cli.use`), §3.8 (service clients), §5.3 (the two command lines), §12 (S91–S94); 02 §5.1, §5.4,
+§6 (recent sign-in; "The command line"; the registry and evaluation endpoints), §4.2 (the error catalogue), §13.3 rule 7; RFC 8628 (the whole of §3 and §5); 02 §5.10 and §20.2 (what a channel may do with a result; the characters the platform removes). Then the documentation of the pinned `typer` and `keyring`, and of Keycloak's device-grant endpoint for the pinned version.
+
+### Deliverables
+
+| File | Content |
+|---|---|
+| `clients/aepctl/pyproject.toml` | Distribution `aepctl`, script `aepctl = aepctl.main:app`; dependencies `aep-client`, **`aep-sdk`** (for `aepctl pack build`, which uses `aep.sdk.bundle`), `typer`, `keyring` and nothing else of note; **not** the platform's distribution `aep`, not `sqlalchemy`, not `asyncpg`. Path sources: `aep-client` from `../python`, `aep-sdk` from the built wheel (`dist/sdk/`), so `make aepctl-test` depends on `make aep-sdk-build`. The use case's `pyproject.toml` names `aep-sdk` (the built wheel), `aep-client` and `aepctl` by path the same way |
+| `clients/aepctl/src/aepctl/main.py`, `config.py`, `credentials.py`, `render.py`, `exit_codes.py` | The application; profiles (`~/.config/aepctl/config.toml`: `base_url`, `issuer`, `org`); credential storage; output; the exit-code table |
+| `clients/aepctl/src/aepctl/commands/{login,whoami,work,ask,request,workflow,capabilities,pack,release,eval,api}.py` | One module per group of commands in the table below |
+| `clients/aepctl/tests/` | Below |
+| `deploy/keycloak/aep-realm.json`, `deploy/keycloak/bootstrap.py` | The public client `aepctl` of 04 §2.1: the device grant on — the client attribute that enables it as Keycloak documents it: the device endpoint and its callers are on the OIDC layers page (<https://www.keycloak.org/securing-apps/oidc-layers>, read), the switch's label "OAuth 2.0 Device Authorization Grant Enabled" is from a search snippet of the community design document, and **the attribute key is not confirmed**: enable it in the administration console on the pinned Keycloak, export the realm and write what is found — **consent required** (not implicit), device-code lifespan 300 s, polling interval 5 s, direct access grants off, authorization code off, default scopes `openid profile aep`, optional `organization`, the audience mapper of the `aep` scope, and the client's session settings: **a client session of eight hours and an idle limit of one hour** (a test reads them from the realm file and from the running realm). Refresh-token rotation with reuse detection is the realm's own rule and already applies to every client (04 §2.1): this work package does not set it, it asserts it is on — confirm on the pinned Keycloak that it is a realm setting and say so in the report. The bootstrap applies the same idempotently |
+| `deploy/keycloak/themes/aep/login/` (`theme.properties`, `messages/messages_en.properties`), `deploy/keycloak/aep-realm.json` (`loginTheme`) | The login theme whose messages carry the text of the device verification and consent pages: "You are about to give a command-line program access to your account on <realm display name>. Continue only if you started `aepctl login` yourself, on your own computer, a moment ago." A theme is a folder under `themes/` with `theme.properties` and message bundles (<https://www.keycloak.org/ui-customization/themes>, read); that the device pages take their text from the login theme is **not confirmed** — the first step of the work package is to confirm it on the pinned version, and if they do not, put the text where they do. Mounted by the compose file (07 §2.3); the end-to-end smoke test reads the rendered page and asserts the text |
+| `aep/src/aep/auth/principal.py` (where the platform resolves a principal: 02 §13.3's caller, 05 §2 step 3), `aep/src/aep/api/deps.py`, `aep/src/aep/api/routers/*.py` | The three platform-side rules of 02 §6 "The command line": (1) a person's token whose `azp` is `aepctl` is accepted only when the subject holds `platform.cli.use` in the tenant the token names (`403 policy.denied`, reason `client.not_permitted`); (2) such a token never satisfies a recent-sign-in requirement (`401 auth.step_up_required`; also in 02 §13.3 rule 7); (3) every non-`GET` route is refused for it unless marked `x-aep-cli: true` (`403 policy.denied`, reason `client.cannot_decide`), checked by one dependency next to the recent-sign-in check. **Order (02 §6):** rule 1 when the principal is resolved; then rule 3; then rule 2 — an unmarked non-`GET` route that also needs a recent sign-in answers `403 client.cannot_decide`, never `401`. Also here: `GET /v1/me` gains `environment` (`AEP_ENV`; 02 §5.8) in `build_me`, with `test_me_reports_the_environment` — the development-only release script of WP-9.3 and `aepctl whoami` read it. The six marks are `POST /v1/requests`, `POST /v1/workflows/{workflow_id}/cancel`, `POST /v1/registry/validate`, `POST /v1/registry/releases`, and the two check-starting endpoints. The reasons are added to the catalogue's reasons (02 §4.2); the marks are exported in the description and added to the route-rules snapshot (WP-8.4) |
+| `deploy/keycloak/aep-realm.json`, `deploy/keycloak/bootstrap.py`, `aep/src/aep/policies/scopes.py` | The permission `platform.cli.use` and the role `pack_developer` (04 §2.3), bound to `pack_developer`, `platform_admin` and `tenant_admin` in the seed; the ordinary roles do not hold it. It is a **tenant** permission in `scopes.py` — a tenant's administrator may bind it within the tenant's ceiling (04 §4.7) — and binding it is not a sensitive change: what it opens is a token that cannot decide. `test_realm_file.py`'s list of person clients gains `aepctl` |
+| `aep/src/aep/common/settings.py` | `auth_allowed_clients` default gains `aepctl` (02 §19); the refusal rule for `aep-dev-cli` outside `dev` and `test` is unchanged |
+| `aep/tests/e2e/test_aepctl_smoke.py` | `test_device_grant_against_the_real_realm`: drives the device flow with a scripted browser step (the same scripted sign-in as `aep.devtools.dev_token`, extended to the device page), then `aepctl whoami --output json` |
+| `aep/tests/support/scenarios.py` | `SCENARIOS` rows S91–S94 (mapped to the tests below). The resolver of `test_scenario_index.py` learns `clients/aepctl/tests/` as it learns `console/` in WP-11.3 (04 §12 says where a scenario's test may live) |
+| `Makefile`, `.github/workflows/aep.yml` | The targets `aepctl` (runs the tool), `aepctl-lint` (ruff, mypy `--strict`), `aepctl-test` (unit tests and the scenario tests S91–S94 that live in `clients/`; depends on `aep-sdk-build`) and `aepctl-smoke` (the scripted device-grant smoke test against the running platform) — the same names as 07 §4 — and CI jobs `aepctl-lint` and `aepctl-unit` |
+| `docs/platform/04-security-governance.md` §2.1, §2.3, §5.3, §12; `02-contracts.md` §1.1, §6, §13.3, §19; `07-deployment-operations.md` §4 | Already written by the design; correct them if the work finds them wrong |
+
+### The commands
+
+Every command takes `--profile`, `--output json|text` (default: `text` when standard output is a terminal, `json` otherwise), `--no-input`, `--debug` (which never prints a secret). **No command takes `--actor`.** A machine-readable result goes to standard
+output and every message for a person to standard error.
+
+| Command | Calls | Notes |
+|---|---|---|
+| `aepctl login [--org ALIAS] [--insecure-storage]` | The device endpoint and the token endpoint of the realm named in the profile | Prints `verification_uri`, `user_code`, and the sentence "You are authorising this terminal to act as your own account on <issuer host>. If you did not start this, stop." — **which helps the person who started the flow and nobody else: the defence against a sign-in somebody else started is the identity provider's page and `platform.cli.use` (04 §2.1), and the prompt is never described as the mitigation.** It opens the address when a browser can be opened and `--no-input` is not set. Polls at the server's `interval`, adds 5 s on `slow_down`, stops on `expired_token` or `access_denied` (exit 3). Interactive sign-in is for a person; the scripted equivalent is the smoke test |
+| `aepctl login --service` | The token endpoint (client credentials) | From `AEPCTL_CLIENT_ID`, `AEPCTL_CLIENT_SECRET`; stores nothing; every invocation fetches a token (cached in process) |
+| `aepctl logout` | The realm's end-session endpoint | Deletes stored tokens first, then tells the identity provider; the command succeeds if the second step fails and says so |
+| `aepctl whoami` | `GET /v1/me` | |
+| `aepctl work` | `GET /v1/me/work` | Available when the endpoint is (WP-11.1); a `404` from a platform without it is exit 5 with the message "this platform has no /v1/me/work" |
+| `aepctl ask TEXT [-c CONVERSATION] [--async] [--no-follow] [--timeout S]` | `POST /v1/requests` (a new `Idempotency-Key`, kept across retries), then `GET …/events` | Prints the output text, citations and the interpretation line; exit 0 `completed`, 7 `refused`/`failed`/`cancelled`/`expired`, 8 `waiting_*` (prints what it waits for and the console address from the result), 9 on unavailability |
+| `aepctl invoke CAPABILITY [--arguments JSON\|@FILE]` | `POST /v1/requests` with `invoke` | |
+| `aepctl request get ID` · `request events ID [--after EVENT_ID]` | `GET /v1/requests/{id}` · `…/events` | `events` streams one JSON object per line with `--output json` |
+| `aepctl workflow get ID` · `workflow cancel ID --reason TEXT` | `GET /v1/workflows/{id}` · `POST …/cancel` | |
+| `aepctl capabilities list [--domain D] [--tag T] [--q Q]` · `capabilities get ID` | `GET /v1/capabilities[/id]` | |
+| `aepctl pack build DIR -o FILE` | none | The SDK's `build_bundle`; prints the content hash |
+| `aepctl pack validate DIR` | `POST /v1/registry/validate` | Builds the bundle, uploads it; exit 0 when the report has no error, 6 when it has (a validation failure is a conflict of content, not a usage error); warnings listed |
+| `aepctl release submit BUNDLE [--signature FILE]` | `POST /v1/registry/releases` | Prints `release_id`, `status`, and the validation report summary |
+| `aepctl release list [--pack P] [--status S]` · `release get ID [--watch]` | `GET /v1/registry/releases[/id]`; `GET …/{id}/checks` | `--watch` polls every 5 s (through `…/checks` and the release) until the status changes to one that needs a person, or to `active`, `rejected` or `retired`; exit 8 when it stops for a person. `release list` is WP-11.1's |
+| `aepctl release check ID [--wait]` · `release checks ID` | `POST /v1/registry/releases/{id}/containment-checks`; `GET …/checks` | Starts the containment check (WP-8.1); prints the run id; `--wait` polls `…/checks` and, when the rows stay `queued` for 60 s, says that no job loop is running; `release checks` lists every run of both kinds |
+| `aepctl eval run --release ID [--mode mock\|live] [--suite S …] [--wait]` | `POST /v1/registry/releases/{id}/evaluations`; `GET …/checks` | Starts the candidate evaluation (WP-8.1); prints the run ids; `--wait` polls `…/checks` |
+| `aepctl eval runs [--release ID] [--suite S] [--since D]` · `eval get RUN` · `eval compare A B` | `GET /v1/admin/evaluations/runs[/…]` | Read-only |
+| `aepctl api METHOD PATH [-d JSON\|@FILE] [-H 'K: V']` | whichever | Any `GET` under `/v1`; a non-`GET` only for an operation the committed description marks `x-aep-cli` — otherwise exit 2 "this is decided in the console" before anything is sent (the server would refuse it anyway, for a person's token). The path is normalised and refused if it contains `..`, `//`, a scheme or a host, or does not start with `/v1/`; `-H` cannot set `Authorization`, `Host`, `Cookie` or `Idempotency-Key`. Bodies and the person's own token, nothing else |
+| `aepctl config show\|set\|profile add` · `version` · `completion SHELL` | none | `config show` never prints a secret |
+
+**Deliberately absent, and refused by the platform** (ADR-028 §3, deep dive 10 §3.8): deciding an approval, confirming one's own action, a release's transition, approving a baseline, deciding a held change, a screening or review verdict, access and tenant-administration changes, the kill switch.
+They are the console's under a recent sign-in, or the operator's `aep` in an emergency. Absence from the command table is not the boundary: **the platform refuses them for a command-line token** (above, `x-aep-cli`), so `aepctl api POST …` and `curl` with the same token cannot decide either. A command `aepctl` does not have must stay absent: there is a test that lists the commands and fails for an unknown group name.
+
+**Exit codes.** 0 success; 1 other failure; 2 usage; 3 not signed in or refused (`401`; for `auth.step_up_required` the message is "this needs the console" with the console's address — never "sign in again", because a token issued to `aepctl` is not a recent sign-in whatever it holds); 4 not permitted (`403`); 5 not found (`404`); 6 conflict (`409`); 7 the request ended without an answer;
+8 the request waits for a person; 9 the platform or network unavailable after retries. Each is documented in `aepctl --help` and asserted by a test.
+
+### Specification notes
+
+- **Sign-in is the device grant and nothing else for a person.** No `--password`, no password prompt, no local-redirect flow. The realm client is `aepctl`; the scope is `openid profile aep`, and `organization` (with `--org`) for a person of several organizations — how Keycloak
+  selects the organization in a device request is not confirmed in the documentation read: test `make aep-token ORG=` behaviour against the device flow on the pinned Keycloak and report it; if the scope cannot select, the command says which organizations the token has and refuses to continue when more than one.
+- **A token issued to `aepctl` is never a recent sign-in**, whatever its `auth_time` (02 §6): nothing here depends on what the pinned Keycloak puts in a device-grant token or on whether the flow can ask for `max_age`. A `401 auth.step_up_required` is exit 3 with "this needs the console: <console address>". Record in the report what the pinned Keycloak does, for the record only.
+- **Tokens.** `keyring` service name `aepctl`, account `<profile>`. No credential store → refuse with a message naming `--insecure-storage`, which writes `~/.config/aepctl/credentials.json` with mode `0600` (created with `os.open(..., 0o600)`, never `chmod` after the fact) and prints a warning every time the file is read.
+  The stored value is the refresh token and the current access token with its expiry; the refresh runs under the file lock of WP-8.4's `RefreshingUserToken`. `AEPCTL_ACCESS_TOKEN` (no refresh) is accepted for a token minted elsewhere.
+- **Nothing secret is ever in an argument list, a log, an exception, a crash report or `--debug`.** Client secrets come from the environment or a file named by `--client-secret-file`, never from `--client-secret`. Exceptions are caught at the top and printed as a code and a message; a traceback is printed only with `--debug`, after the secret scrubber.
+- **Text the platform did not write.** A function `safe_text(s)` removes **what the platform removes everywhere** (02 §20.2, `sanitize_text`): `tag` (U+E0000–U+E007F), `bidi` (U+202A–U+202E, U+2066–U+2069), `zero_width` (U+200B–U+200F, U+2060–U+2064, U+FEFF), `variation` selectors, and the `control` class (C0 and C1 controls except tab, line feed and carriage return; U+FFF9–U+FFFB) with the escape introducer among them (so `\x1b[2J`, `\x1b]0;…\x07` and `\x9b` do not reach a terminal), and is applied to every server-supplied string printed in `text` mode — answers, titles, error details, events. **One difference from the platform's rule, because this text goes to a terminal and not into storage:** a carriage return is never printed as one — `\r\n` becomes a line feed and a bare `\r` becomes a line feed — since a bare carriage return lets the text after it overwrite the text before it on the screen ("Approved\rDenied  "). The comparison test allows exactly this difference and S92 asserts it. `aepctl` may not import `aep.common`, so the class table is copied and `aep/tests/unit/test_cli_safe_text_matches_the_platform.py` compares it with the platform's. `--output json` is not filtered: JSON escapes control characters, and it is **data for a program — an agent that reads it must treat every string in it as untrusted text, which the platform cannot enforce from the server** (the help text of `--output json` says so).
+  Links are printed as text; nothing opens a URL from a result. This is the command line's form of 02 §5.10.
+- **It adds no authority.** `aepctl` imports nothing of `aep` **except `aep.sdk`**, depends on `aep-client` and `aep-sdk` and not on the platform's distribution, reads no database URL and no deployment setting, and sends `Authorization: Bearer <the person's or service's token>` and nothing that says who the person is. `test_aepctl_imports_nothing_of_the_platform` walks the AST of every module and the distribution's declared dependencies. A service client's `azp` is its own: through `aepctl api` it can call what its registered permissions allow, exactly as through any HTTP client (04 §5.3).
+- **Machines and agents.** With `--output json` every command prints one JSON document (or one per line for a stream) and nothing else on standard output; the schemas are the generated clients' models; a field is never removed inside a major version of `aepctl`. `--no-input` makes a command that would prompt fail with exit 2 naming the missing flag.
+- **Retries** are the client layer's. `aepctl ask` gives its request one `Idempotency-Key` and, after a network error, repeats with the same key; a repeat whose first request is still running answers `202` with the same request id (02 §5.1) and `aepctl` follows it.
+- **Endpoints built by WP-11.1.** `work`, `release list` (and the `review` object of `release get`) and `eval runs|get|compare` call endpoints that WP-11.1 builds after WP-8.4; they are written against the committed description, tested against the fake platform of this work package, and on a platform without the endpoint exit 5 naming it. Their acceptance against a running platform is run once WP-11.1 has merged. **Nothing in the collections delivery (WP-9.3) needs them**: it reads its evidence through `GET …/checks` (WP-8.1), which this work package's acceptance can run against the real platform.
+- **`client.unexpected_response` is the client's own code** (WP-8.4's `errors` module, for a body that is not a Problem); it is not in 02 §4 and nobody should look for it there.
+- **The two checks of a release** need WP-8.1's endpoints. If `aepctl` runs against a platform that lacks them, `release check` and `eval run` exit 5 with "this platform cannot start that check through the interface; an operator runs `aep eval run --release`".
+
+### Tests
+
+`clients/aepctl/tests/` (a fake identity provider and a fake platform on an ASGI test server; no network, no Docker):
+
+| Case | Asserts |
+|---|---|
+| `test_device_flow_success` | Prompt printed with the code and the sentence naming the terminal; polling at the given interval; tokens stored |
+| `test_device_flow_slow_down_adds_five_seconds` · `test_device_flow_pending_then_success` | The interval after `slow_down` is 5 s longer for every later request (RFC 8628 §3.5) |
+| `test_device_flow_expired_exit_3` · `test_device_flow_denied_exit_3` · `test_device_flow_any_other_error_stops_polling` | |
+| `test_no_password_option_exists` | The application has no option or prompt named password; the help text does not contain the word |
+| `test_service_login_from_environment_stores_nothing` | No keyring call, no file |
+| `test_tokens_go_to_the_credential_store` · `test_no_store_refuses_and_names_the_flag` · `test_insecure_storage_file_is_0600_and_warns` | The file mode is checked with `stat`; created with the mode, not changed after |
+| `test_s93_no_secret_in_argv_logs_exceptions_or_debug` | A planted secret (token, refresh token, client secret) never appears in captured output of any command, including failures and `--debug` |
+| `test_s93_concurrent_refresh_presents_the_rotated_token_once` | Two commands started together: the fake provider sees one refresh request with the stored token and the second command uses the rotated one |
+| `test_s92_every_class_is_removed_in_text_output` | One case per class of 02 §20.2 — `\x1b]0;x\x07`, `\x1b[2J`, `\x9b` (control), a bidirectional override and an isolate, a tag character, a zero-width character, a variation selector: none in the output; `--output json` keeps them escaped |
+| `test_s91_aepctl_imports_nothing_of_the_platform` | AST and metadata: no `aep.*` import except `aep.sdk`; the platform's distribution is not a dependency; no SQLAlchemy, no database driver, no `AEP_DB_` |
+| `test_s91_403_is_exit_4_and_locked_subject_is_exit_4` | The fake platform answers `403 policy.denied` (with `reason` `subject.locked`, a reason and not a code, and with the role's own reason); nothing else is sent afterwards |
+| `test_exit_codes_table` | Every row of the table, from the matching fake responses |
+| `test_ask_completed_is_0_waiting_is_8_refused_is_7` | Including `waiting_approval`, with the console address printed |
+| `test_ask_repeats_with_the_same_key_after_a_network_error` | One key, two attempts; the fake platform saw the same `Idempotency-Key` |
+| `test_follow_resumes_with_last_event_id` | As the client layer's, through the command |
+| `test_pack_build_is_byte_identical_to_the_platform_bundle` | The SDK's builder and the platform's `build_bundle` (the same function) on the sample pack |
+| `test_pack_validate_exit_6_on_error` · `test_release_submit_prints_id` · `test_release_watch_stops_for_a_person` | |
+| `test_eval_and_check_commands_call_the_new_endpoints` · `test_check_against_a_platform_without_them_exits_5` | |
+| `test_api_sends_only_the_bearer` | |
+| `test_step_up_is_exit_3_and_says_this_needs_the_console` | The message holds the console address and never the words "sign in again" |
+| `test_a_fresh_aepctl_token_is_still_not_a_recent_sign_in` (client side) | Against the fake platform: after a scripted `aepctl login` the next step-up call still answers `401 auth.step_up_required`, and the client does not offer a second login |
+| `test_api_refuses_a_non_get_that_is_not_marked` | `aepctl api POST /v1/approvals/x/decisions` exits 2 with "this is decided in the console" and sends nothing; a marked `POST /v1/requests` is sent |
+| `test_api_refuses_dangerous_paths_and_headers` | `..`, `//`, a scheme, a host, a path not starting `/v1/`; `-H 'Authorization: …'`, `Host`, `Cookie`, `Idempotency-Key` |
+| `test_a_person_without_platform_cli_use_is_told` | The fake platform answers `403 policy.denied`, reason `client.not_permitted`: exit 4 with the reason |
+| `test_command_groups_are_exactly_the_documented_ones` | No `approvals`, `confirm`, `transition`, `baseline`, `admin`, `kill-switch` group exists |
+| `test_json_output_is_only_json_on_stdout` | For every command, with messages on standard error |
+
+`aep/tests/security/test_cli_token_rules.py` (the platform side; the rules are built by this work package): `test_a_fresh_aepctl_token_is_still_not_a_recent_sign_in` (a token whose `azp` is `aepctl` with an `auth_time` of now, on every route that carries the recent-sign-in requirement **when this work package is built**: a `GET` among them answers `401 auth.step_up_required`; a non-`GET` answers `403 client.cannot_decide`, because that refusal comes first — §13.3 rule 7's approval decision included. The routes that gain the requirement later are covered by the test of the work package that declares them: WP-11.2's walk asserts the same two outcomes for an `aepctl` token on each route it declares); `test_aepctl_token_needs_platform_cli_use` (S94: an ordinary user: `403 policy.denied`, reason `client.not_permitted`; a subject the fixture binds to `pack_developer`: accepted); `test_every_non_get_route_is_closed_to_the_command_line_unless_marked` (walks every non-`GET` route; the marked set is exactly `POST /v1/requests`, `POST /v1/workflows/{workflow_id}/cancel`, `POST /v1/registry/validate`, `POST /v1/registry/releases`, `…/evaluations`, `…/containment-checks`; an unmarked one answers `403 policy.denied`, reason `client.cannot_decide`); `test_a_service_client_is_not_subject_to_the_command_line_rules` (its own `azp`, bounded by its permissions); `test_the_marks_are_exported_in_the_description`. `aep/tests/unit/test_cli_safe_text_matches_the_platform.py` (above). `aep/tests/unit/test_realm_file.py` (list of person clients gains `aepctl`): `test_aepctl_client_settings` (consent required, lifespan 300 s, interval 5 s, session eight hours, idle one hour — read from the realm file, and from the running realm in the e2e file below; and the realm's rotation with reuse detection is on).
+
+`aep/tests/e2e/test_aepctl_smoke.py`: `test_device_grant_against_the_real_realm` (skips loudly, naming the missing service); `test_the_device_page_says_what_is_being_granted` (reads the rendered device page and asserts the text of the theme); `test_the_running_realm_has_the_aepctl_session_settings`; `test_whoami_and_capabilities_as_alice`; `test_whoami_as_a_service_client`. `aep/tests/unit/test_settings.py`: `test_aepctl_is_an_allowed_client_in_every_environment`.
+`aep/tests/unit/test_scenario_index.py` gains S91–S94.
+
+### Acceptance
+
+```bash
+make aep-sdk-build && make aepctl-lint aepctl-test
+make aep-up
+uv run --project clients/aepctl aepctl config profile add dev --base-url http://localhost:8100 --issuer http://localhost:8180/realms/aep   # the profile first
+uv run --project clients/aepctl aepctl login --profile dev --insecure-storage      # interactive, for a person: a code and an address; approve in the browser as `carol`, who holds `platform.cli.use` through `platform_admin` (`alice`, `bob`, `erin` and `dave` do not, and their `aepctl` tokens are refused); the scripted equivalent is `make aepctl-smoke`
+uv run --project clients/aepctl aepctl whoami --output json | python -m json.tool
+uv run --project clients/aepctl aepctl ask "What is the weather in Hanoi today?" --output json
+uv run --project clients/aepctl aepctl pack validate domain_packs/sample_pack ; echo "exit $?"
+AEPCTL_CLIENT_ID=kb-sync-acme AEPCTL_CLIENT_SECRET=kb-sync-acme-dev-secret uv run --project clients/aepctl aepctl capabilities list --output json
+stat -f '%Lp' ~/.config/aepctl/credentials.json      # 600   (Linux: stat -c '%a')
+```
+
+### Out of scope
+
+Any decision a person makes in the console; tenant and access administration; a command for the operator's break-glass (they stay in `aep`); a terminal user interface; shell completion beyond the generated one; publishing the package; storing a password; offline tokens.
+
+### Pitfalls
+
+- A refresh token that is rotated and not stored is a lost session and, with reuse detection, possibly a revoked one. Write the new token before using the new access token.
+- `keyring` on a headless Linux host has no backend; the refusal is correct behaviour, not a bug to work around by falling back to a file silently.
+- A `tty` check decides the default output format; a pipeline that sets `--output text` on purpose gets text.
+- Do not add a command "just for me". The list above is the design; a new group of commands is an ADR-028 amendment.
+- The identity provider's own page is where the password is typed. If a change makes `aepctl` ask for one, it is wrong.

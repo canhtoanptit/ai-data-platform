@@ -1,0 +1,652 @@
+{
+  "$defs": {
+    "AuthGroup": {
+      "additionalProperties": false,
+      "properties": {
+        "group": {
+          "title": "Group",
+          "type": "string"
+        },
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        }
+      },
+      "required": [
+        "group",
+        "permission"
+      ],
+      "title": "AuthGroup",
+      "type": "object"
+    },
+    "AuthGroups": {
+      "additionalProperties": false,
+      "properties": {
+        "from": {
+          "items": {
+            "$ref": "#/$defs/AuthGroup"
+          },
+          "maxItems": 20,
+          "minItems": 1,
+          "title": "From",
+          "type": "array"
+        },
+        "match": {
+          "default": "first",
+          "enum": [
+            "first",
+            "all"
+          ],
+          "title": "Match",
+          "type": "string"
+        }
+      },
+      "required": [
+        "from"
+      ],
+      "title": "AuthGroups",
+      "type": "object"
+    },
+    "Connector": {
+      "additionalProperties": false,
+      "properties": {
+        "auth": {
+          "$ref": "#/$defs/ConnectorAuth"
+        },
+        "egress": {
+          "$ref": "#/$defs/Egress"
+        },
+        "identity": {
+          "title": "Identity",
+          "type": "string"
+        }
+      },
+      "required": [
+        "identity",
+        "auth"
+      ],
+      "title": "Connector",
+      "type": "object"
+    },
+    "ConnectorAuth": {
+      "additionalProperties": false,
+      "properties": {
+        "audiences": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Audiences",
+          "type": "array"
+        },
+        "clientId": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Clientid"
+        },
+        "groups": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/AuthGroups"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "header": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Header"
+        },
+        "mode": {
+          "enum": [
+            "none",
+            "api_key",
+            "oauth_client_credentials",
+            "transaction_token",
+            "token_exchange"
+          ],
+          "title": "Mode",
+          "type": "string"
+        },
+        "scope": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Scope"
+        },
+        "secret": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Secret"
+        },
+        "sharedAccessBasis": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Sharedaccessbasis"
+        },
+        "tokenUrl": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tokenurl"
+        }
+      },
+      "required": [
+        "mode"
+      ],
+      "title": "ConnectorAuth",
+      "type": "object"
+    },
+    "Egress": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedHosts": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedhosts",
+          "type": "array"
+        }
+      },
+      "title": "Egress",
+      "type": "object"
+    },
+    "HttpImpl": {
+      "additionalProperties": false,
+      "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body"
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Headers",
+          "type": "object"
+        },
+        "method": {
+          "default": "GET",
+          "enum": [
+            "GET",
+            "POST",
+            "PUT",
+            "PATCH",
+            "DELETE"
+          ],
+          "title": "Method",
+          "type": "string"
+        },
+        "query": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Query",
+          "type": "object"
+        },
+        "responseMapping": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Responsemapping",
+          "type": "object"
+        },
+        "type": {
+          "const": "http",
+          "title": "Type",
+          "type": "string"
+        },
+        "urlTemplate": {
+          "title": "Urltemplate",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "urlTemplate"
+      ],
+      "title": "HttpImpl",
+      "type": "object"
+    },
+    "Idempotency": {
+      "additionalProperties": false,
+      "properties": {
+        "keyField": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keyfield"
+        },
+        "keyHeader": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Keyheader"
+        },
+        "natural": {
+          "default": false,
+          "title": "Natural",
+          "type": "boolean"
+        },
+        "supported": {
+          "default": false,
+          "title": "Supported",
+          "type": "boolean"
+        }
+      },
+      "title": "Idempotency",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "McpImpl": {
+      "additionalProperties": false,
+      "properties": {
+        "descriptorHash": {
+          "title": "Descriptorhash",
+          "type": "string"
+        },
+        "serverRef": {
+          "title": "Serverref",
+          "type": "string"
+        },
+        "toolName": {
+          "title": "Toolname",
+          "type": "string"
+        },
+        "type": {
+          "const": "mcp",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "serverRef",
+        "toolName",
+        "descriptorHash"
+      ],
+      "title": "McpImpl",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "PythonImpl": {
+      "additionalProperties": false,
+      "properties": {
+        "entrypoint": {
+          "title": "Entrypoint",
+          "type": "string"
+        },
+        "type": {
+          "const": "python",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "entrypoint"
+      ],
+      "title": "PythonImpl",
+      "type": "object"
+    },
+    "RateLimit": {
+      "additionalProperties": false,
+      "properties": {
+        "perSubjectPerHour": {
+          "anyOf": [
+            {
+              "maximum": 10000,
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Persubjectperhour"
+        },
+        "perTenantPerMinute": {
+          "anyOf": [
+            {
+              "minimum": 1,
+              "type": "integer"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pertenantperminute"
+        }
+      },
+      "title": "RateLimit",
+      "type": "object"
+    },
+    "Redaction": {
+      "additionalProperties": false,
+      "properties": {
+        "inputFields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Inputfields",
+          "type": "array"
+        },
+        "outputFields": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Outputfields",
+          "type": "array"
+        }
+      },
+      "title": "Redaction",
+      "type": "object"
+    },
+    "SemanticImpl": {
+      "additionalProperties": false,
+      "properties": {
+        "modelRef": {
+          "title": "Modelref",
+          "type": "string"
+        },
+        "operation": {
+          "enum": [
+            "describe",
+            "values",
+            "query"
+          ],
+          "title": "Operation",
+          "type": "string"
+        },
+        "type": {
+          "const": "semantic",
+          "title": "Type",
+          "type": "string"
+        }
+      },
+      "required": [
+        "type",
+        "modelRef",
+        "operation"
+      ],
+      "title": "SemanticImpl",
+      "type": "object"
+    },
+    "ToolSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "connector": {
+          "$ref": "#/$defs/Connector"
+        },
+        "dataClassification": {
+          "default": "internal",
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "title": "Dataclassification",
+          "type": "string"
+        },
+        "idempotency": {
+          "$ref": "#/$defs/Idempotency"
+        },
+        "idempotent": {
+          "default": false,
+          "title": "Idempotent",
+          "type": "boolean"
+        },
+        "implementation": {
+          "discriminator": {
+            "mapping": {
+              "http": "#/$defs/HttpImpl",
+              "mcp": "#/$defs/McpImpl",
+              "python": "#/$defs/PythonImpl",
+              "semantic": "#/$defs/SemanticImpl"
+            },
+            "propertyName": "type"
+          },
+          "oneOf": [
+            {
+              "$ref": "#/$defs/PythonImpl"
+            },
+            {
+              "$ref": "#/$defs/HttpImpl"
+            },
+            {
+              "$ref": "#/$defs/McpImpl"
+            },
+            {
+              "$ref": "#/$defs/SemanticImpl"
+            }
+          ],
+          "title": "Implementation"
+        },
+        "inputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inputschema"
+        },
+        "outputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outputschema"
+        },
+        "outputTrust": {
+          "default": "trusted",
+          "enum": [
+            "trusted",
+            "untrusted"
+          ],
+          "title": "Outputtrust",
+          "type": "string"
+        },
+        "permission": {
+          "title": "Permission",
+          "type": "string"
+        },
+        "rateLimit": {
+          "$ref": "#/$defs/RateLimit"
+        },
+        "redaction": {
+          "$ref": "#/$defs/Redaction"
+        },
+        "retryPolicy": {
+          "default": "transient-only",
+          "enum": [
+            "none",
+            "transient-only"
+          ],
+          "title": "Retrypolicy",
+          "type": "string"
+        },
+        "riskTier": {
+          "enum": [
+            "R0",
+            "R1",
+            "R2",
+            "R3",
+            "R4"
+          ],
+          "title": "Risktier",
+          "type": "string"
+        },
+        "secrets": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Secrets",
+          "type": "object"
+        },
+        "sideEffect": {
+          "default": false,
+          "title": "Sideeffect",
+          "type": "boolean"
+        },
+        "timeoutSeconds": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Timeoutseconds",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "implementation",
+        "permission",
+        "riskTier",
+        "connector"
+      ],
+      "title": "ToolSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "Tool",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/ToolSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "ToolManifest",
+  "type": "object"
+}

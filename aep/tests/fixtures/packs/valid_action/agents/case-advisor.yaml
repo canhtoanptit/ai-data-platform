@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: Agent
+metadata:
+  id: collections.case_advisor
+  version: 1.0.1
+  owner: platform-samples
+  title: Case advisor
+  description: Reads a case and may propose recording a promise.
+spec:
+  purpose: Explain a case and propose the next action
+  modelProfile: general-reasoning
+  prompt: prompts/advisor.md
+  allowedCapabilities:
+  - collections.case.read
+  context: []
+  mayPropose:
+  - collections.promise.record
+  inputSchema: schemas/advise-in.json
+  outputSchema: schemas/advise-out.json
+  limits:
+    maxSteps: 8
+    maxToolCalls: 10
+    maxRuntimeSeconds: 90
+  memory:
+    sessionMemory: false
+    longTermMemory: false

@@ -1,0 +1,39 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: collections_api.case_read
+  version: 1.0.0
+  owner: platform-samples
+  title: Read a case
+  description: Read a case.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: http://api:8000/api/cases/{case_id}
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/case-in.json
+  outputSchema: schemas/case-out.json
+  permission: collections.case.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: confidential
+  outputTrust: trusted
+  timeoutSeconds: 15
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.collections_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

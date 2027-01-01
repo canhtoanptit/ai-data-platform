@@ -1,0 +1,184 @@
+{
+  "$defs": {
+    "absolute": {
+      "items": {
+        "format": "date",
+        "type": "string"
+      },
+      "maxItems": 2,
+      "minItems": 2,
+      "type": "array"
+    },
+    "compare_range": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/absolute"
+        },
+        {
+          "$ref": "#/$defs/relative"
+        },
+        {
+          "enum": [
+            "previous_period",
+            "previous_year"
+          ]
+        }
+      ]
+    },
+    "member": {
+      "maxLength": 128,
+      "pattern": "^[a-z][a-z0-9_]*\\.[a-z][a-z0-9_]*$",
+      "type": "string"
+    },
+    "range": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/absolute"
+        },
+        {
+          "$ref": "#/$defs/relative"
+        }
+      ]
+    },
+    "relative": {
+      "pattern": "^(today|yesterday|(this|last) (week|month|quarter|year)|last [1-9][0-9]{0,2} (days|weeks|months|quarters|years))$",
+      "type": "string"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "additionalProperties": false,
+  "anyOf": [
+    {
+      "required": [
+        "measures"
+      ]
+    },
+    {
+      "required": [
+        "dimensions"
+      ]
+    }
+  ],
+  "properties": {
+    "dimensions": {
+      "items": {
+        "$ref": "#/$defs/member"
+      },
+      "maxItems": 6,
+      "type": "array"
+    },
+    "filters": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "member": {
+            "$ref": "#/$defs/member"
+          },
+          "operator": {
+            "enum": [
+              "equals",
+              "notEquals",
+              "contains",
+              "gt",
+              "gte",
+              "lt",
+              "lte",
+              "set",
+              "notSet",
+              "inDateRange",
+              "beforeDate",
+              "afterDate"
+            ]
+          },
+          "values": {
+            "items": {
+              "maxLength": 100,
+              "type": "string"
+            },
+            "maxItems": 20,
+            "type": "array"
+          }
+        },
+        "required": [
+          "member",
+          "operator"
+        ],
+        "type": "object"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "limit": {
+      "maximum": 100,
+      "minimum": 1,
+      "type": "integer"
+    },
+    "measures": {
+      "items": {
+        "$ref": "#/$defs/member"
+      },
+      "maxItems": 8,
+      "type": "array"
+    },
+    "order": {
+      "items": {
+        "additionalProperties": false,
+        "properties": {
+          "direction": {
+            "enum": [
+              "asc",
+              "desc"
+            ]
+          },
+          "member": {
+            "$ref": "#/$defs/member"
+          }
+        },
+        "required": [
+          "member"
+        ],
+        "type": "object"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
+    "segments": {
+      "items": {
+        "$ref": "#/$defs/member"
+      },
+      "maxItems": 4,
+      "type": "array"
+    },
+    "share_of_total": {
+      "$ref": "#/$defs/member"
+    },
+    "time_dimension": {
+      "additionalProperties": false,
+      "properties": {
+        "compare_date_range": {
+          "$ref": "#/$defs/compare_range"
+        },
+        "date_range": {
+          "$ref": "#/$defs/range"
+        },
+        "dimension": {
+          "$ref": "#/$defs/member"
+        },
+        "granularity": {
+          "enum": [
+            "day",
+            "week",
+            "month",
+            "quarter",
+            "year"
+          ]
+        }
+      },
+      "required": [
+        "dimension"
+      ],
+      "type": "object"
+    }
+  },
+  "type": "object"
+}

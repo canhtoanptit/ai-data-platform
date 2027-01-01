@@ -1,0 +1,22 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: valid_semantic
+  version: 1.0.0
+  owner: platform-samples
+  title: Valid Semantic
+  description: A fixture pack for validator tests.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: isolated_remote
+  dependsOn: []
+  permissions:
+  - id: collections.metrics.read
+    description: Read collection metrics
+  - id: collections.pii.read_all
+    description: Read every team's metrics
+    sensitive: true
+  roleBindings:
+  - principal: role:collections_analyst
+    permissions:
+    - collections.metrics.read

@@ -1,0 +1,21 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: rt.customer
+  version: 1.0.0
+  owner: platform-samples
+  title: Customer
+  description: A customer account.
+spec:
+  extractor: lookup
+  lookup:
+    capability: rt.customers.search
+    queryArgument: q
+    resultsPath: /items
+    valueField: customer_id
+    labelField: name
+    maxOptions: 5
+  mentionPatterns:
+  - \b(?:for|of)\s+(?P<value>[\w&. -]{2,60}?)(?:[?.!,]|$)
+  label:
+    en: customer

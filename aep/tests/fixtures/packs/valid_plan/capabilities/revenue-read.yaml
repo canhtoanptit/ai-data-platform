@@ -1,0 +1,27 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: sales.revenue.read
+  version: 1.0.0
+  owner: platform-samples
+  title: sales.revenue.read
+  description: Capability sales.revenue.read.
+spec:
+  domain: sales
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: sales_api.revenue@1
+  inputSchema: schemas/revenue-in.json
+  outputSchema: schemas/revenue-out.json
+  authorization:
+    permission: sales.revenue.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough

@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.kb.search
+  version: 1.0.0
+  owner: platform-samples
+  title: Company documents
+  description: Answer questions from the company's documents.
+spec:
+  domain: rt
+  executionType: retrieval
+  routable: true
+  implementation:
+    knowledgeSources:
+    - rt.kb_docs
+    topK: 8
+    verify: quotes
+  authorization:
+    permission: rt.kb.read
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough

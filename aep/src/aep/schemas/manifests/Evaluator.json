@@ -1,0 +1,182 @@
+{
+  "$defs": {
+    "EvaluatorOnline": {
+      "additionalProperties": false,
+      "properties": {
+        "sampleRate": {
+          "title": "Samplerate",
+          "type": "number"
+        }
+      },
+      "required": [
+        "sampleRate"
+      ],
+      "title": "EvaluatorOnline",
+      "type": "object"
+    },
+    "EvaluatorSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "failureMode": {
+          "title": "Failuremode",
+          "type": "string"
+        },
+        "online": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/EvaluatorOnline"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "profile": {
+          "title": "Profile",
+          "type": "string"
+        },
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "shows": {
+          "items": {
+            "enum": [
+              "question",
+              "history",
+              "answer",
+              "evidence",
+              "steps"
+            ],
+            "type": "string"
+          },
+          "title": "Shows",
+          "type": "array"
+        },
+        "target": {
+          "$ref": "#/$defs/EvaluatorTarget"
+        },
+        "validation": {
+          "$ref": "#/$defs/EvaluatorValidation"
+        }
+      },
+      "required": [
+        "target",
+        "failureMode",
+        "prompt",
+        "profile",
+        "shows",
+        "validation"
+      ],
+      "title": "EvaluatorSpec",
+      "type": "object"
+    },
+    "EvaluatorTarget": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "title": "EvaluatorTarget",
+      "type": "object"
+    },
+    "EvaluatorValidation": {
+      "additionalProperties": false,
+      "properties": {
+        "dataset": {
+          "title": "Dataset",
+          "type": "string"
+        },
+        "minTnr": {
+          "default": 0.8,
+          "title": "Mintnr",
+          "type": "number"
+        },
+        "minTpr": {
+          "default": 0.8,
+          "title": "Mintpr",
+          "type": "number"
+        }
+      },
+      "required": [
+        "dataset"
+      ],
+      "title": "EvaluatorValidation",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "Evaluator",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/EvaluatorSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "EvaluatorManifest",
+  "type": "object"
+}

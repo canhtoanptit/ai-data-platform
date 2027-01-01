@@ -28,20 +28,20 @@ runs a pipeline whose stages are ports.
 |---|---|
 | `aep/pyproject.toml` | Add `redis` (asyncio client; Valkey speaks the same protocol) |
 | `aep/migrations/versions/0003_runtime_core.py` | 03 §5, copied exactly — `requests.timezone`, `requests.run_deadline_at` and `model_calls.purpose` with its ten values, `query` included, and the two columns of deep dive 08, `model_calls.content_ref` (text, null) and `content_expires_at` (timestamptz, null), among them. Nothing writes them until WP-7.1. Use `rls()` for each table (none of them is granted to the export role, so no `auditor_read`), add each to `TENANT_DATA_MAP` (WP-0.3's `tenant_data.py`), and end with `apply_grants()` |
-| `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2). `RequestBody.channel` and `RequestContext.channel` (02 §3.3) share one type, `Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"]`, default `api`; `console` is the channel of the platform's own console (WP-11.3 sends it) |
+| `aep/src/aep/api/schemas.py` | `RequestBody`, `RequestResult`, `AcceptedResponse` and nested models (02 §5.1–§5.2). `RequestBody.channel` and `RequestContext.channel` (02 §3.3) share one type, `Literal["portal", "console", "api", "teams", "slack", "mcp", "a2a", "eval"]`, default `api`; `console` is the channel of the platform's own console (WP-11.3 sends it). The models are defined in `aep/src/aep/common/request_models.py` and re-exported here: `RequestService` (in `runtime`, below `api`) takes the body and returns the result, so it may not import them from `api`; `StrictBody` moves with them to `aep.common.types` and `aep.api.body` re-exports it, so a router still derives from `aep.api.body.StrictBody` (00-plan rule 8). `RoutingDecision`, `IntentResult` and `PendingClarification` (02 §8.1, §8.3, §8.5) are copied into `aep/src/aep/common/routing_types.py` for the same reason, and WP-2.3 and WP-2.4 re-export what they own |
 | `aep/src/aep/api/routers/requests.py` | `POST /v1/requests`, `GET /v1/requests/{id}` |
 | `aep/src/aep/api/routers/conversations.py` | The five endpoints of 02 §5.5 |
-| `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter: `counters.inc("aep_ratelimit_failopen_total")` (`aep.observability.counters`, WP-0.3) |
+| `aep/src/aep/api/ratelimit.py` | Token bucket per user and per tenant (one Lua script); fail-open with a counter: `counters.inc("aep_ratelimit_failopen_total")` (`aep.observability.counters`, WP-0.3). Applied as a dependency of `POST /v1/requests` **and `POST /v1/conversations`**, charged to the same two buckets (05 §2.1 step 4: it needs the principal and the tenant's limits, which exist only after authentication). The tenant's two settings are requests per minute, so the limit covers the routes that create something on a caller's word; reads and deletes are bounded by the deployment's ingress, not by the platform; the limiter is built by `create_app` and held in `app.state`, because the container in `runtime` may not import `api` |
 | `Makefile` | `aep-ask Q="…" USER=alice`: gets a token as `make aep-token` does, posts `{"input":{"text": Q}}` to `POST /v1/requests` and pretty-prints the result (07 §4) |
 | `aep/src/aep/locales/en.yaml` | Created here: the key `refuse.unsupported` (and whatever `NullRouter`'s refusal text needs); WP-2.4 adds the `clarify.*` and further `refuse.*` keys |
-| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key; `TenantCache.get(tenant_id, namespace, *parts)` / `.set(..., value, ttl)` — the only way to read or write a cached value in Valkey. (It is not the tenant-settings cache of WP-1.1, `TenantSettingsCache`, which is in process and holds `TenantSettings` only; the two never share a store.) A value is stored as `{"t": tenant_id, "v": value}`; `get` returns a miss, and calls `counters.inc("aep_cache_tenant_mismatch_total", namespace=…)` (WP-0.3's registry; WP-7.1 exports it) when the stored `t` is not the tenant the key was built for (04 §5). Counters and rate-limit buckets, which hold no tenant data, use `key` with the raw client. Unit tests: `test_roundtrip`; `test_value_with_another_tenant_is_a_miss_and_counted` (scenario S74 — plant `{"t": "globex", …}` under an `acme` key); `test_unreadable_value_is_a_miss`; `test_no_other_module_calls_the_client_get_or_set` (an import-and-AST check over `aep/src`) |
+| `aep/src/aep/common/cache.py` | `key(tenant_id, namespace, *parts)` — the only way to build a Valkey key; `TenantCache.get(tenant_id, namespace, *parts)` / `.set(..., value, ttl)` — the only way to read or write a cached value in Valkey. (It is not the tenant-settings cache of WP-1.1, `TenantSettingsCache`, which is in process and holds `TenantSettings` only; the two never share a store.) A value is stored as `{"t": tenant_id, "v": value}`; `get` returns a miss, and counts `aep_cache_tenant_mismatch_total{namespace=…}` (WP-0.3's registry; WP-7.1 exports it) when the stored `t` is not the tenant the key was built for (04 §5). `common` is below `observability`, so the cache takes the counting as `on_mismatch=` and the composition root passes `counters.inc` in (`aep.runtime.container.tenant_cache`). Counters and rate-limit buckets, which hold no tenant data, use `key` with the raw client. Unit tests: `test_roundtrip`; `test_value_with_another_tenant_is_a_miss_and_counted` (scenario S74 — plant `{"t": "globex", …}` under an `acme` key); `test_unreadable_value_is_a_miss`; `test_no_other_module_calls_the_client_get_or_set` (an import-and-AST check over `aep/src`) |
 | `aep/src/aep/common/budget.py` | `BudgetTracker` (per-request counters for model calls, tool calls, tokens, cost), `budget_scope(budget)` context manager, `current_budget()` accessor |
 | `aep/src/aep/common/text.py` | Add `normalise_input(text)` — NFKC, strip control and zero-width characters, collapse whitespace (the file exists from WP-1.2, which put `fold` there) |
 | `aep/src/aep/common/i18n.py` | `resolve_locale(...)`, `resolve_timezone(...)`, `t(key, locale, **vars)` reading `aep/src/aep/locales/<locale>.yaml` and falling back to `en` — the only file that ships |
 | `aep/src/aep/memory/conversations.py` | Repository: create, get (owner-checked), list, delete, append message, set/clear pending clarification |
 | `aep/src/aep/memory/context_window.py` | `ContextWindow.load` (05 §2.3). `ConversationContext` also carries `offered` — the folded text of each part of a compound request that the previous assistant turn deferred or asked about (its `content_meta.offered`, written by WP-2.4 for parts asked about one at a time and by WP-4.5 for deferred parts). Only parts: the option labels of an ordinary clarification are values, not sentences a model wrote, and are not in it — and `taint`, the union of the `content_meta.taint` of the messages and summary it returns (05 §2.3) |
 | `aep/src/aep/runtime/context.py` | `build_request_context(principal, body, …)` |
-| `aep/src/aep/runtime/ports.py` | Protocols `Understanding`, `Router`, `Executor`, `Responder` |
+| `aep/src/aep/runtime/ports.py` | Protocols `Understanding`, `Router`, `Executor`, `Responder`, and the null implementations the container wires: `NullRouter`, `NullExecutor` (a decision that reaches it ends `failed`, `internal.error`, "execution is not available in this build" — changed in WP-2.4; WP-3.3 replaces it), `TemplateResponder`. `Router.route(ctx, body, *, message, window)` takes the cleaned text and the conversation context beside the body, which 05 §4.4 writes as `route(ctx, body)`: neither is in the body or in the context. From WP-2.4 it returns `Routed` (the decision, with the origin and taint routing settled, the clarification to keep or drop, and the wording the answer offered), not the bare `RoutingDecision` |
 | `aep/src/aep/runtime/service.py` | `RequestService.handle(ctx, body) -> RequestResult` |
 | `aep/src/aep/storage/repositories/requests.py` | Insert, get (owner-checked), update status/routing/result/usage, idempotency look-up |
 
@@ -51,8 +51,15 @@ runs a pipeline whose stages are ports.
   package defines the ports and wires fail-closed placeholders. The ports go in `aep/src/aep/common/ports.py`,
   not in `runtime` — they are implemented later by `aep.approvals`, a lower layer that may not import
   `runtime`: `ConfirmationReplies.pending_for(tenant_id, conversation_id, subject_id) -> None` always (step 6
-  then never fires), and `ProposalStore.consume(...)`, which raises `resource.not_found` — so
-  `invoke.proposal_id` is accepted by the schema and answers `404` until WP-5.8 supplies the store.
+  then never fires), and `ProposalStore.consume(conn, *, tenant_id, subject_id, proposal_id, request_id) -> ConsumedProposal`, which the
+  placeholder answers with `resource.not_found` for every proposal — so `invoke.proposal_id` is accepted by the schema
+  and answers `404` until WP-5.8 supplies the store. **`RequestService` calls `consume` inside the accepting
+  transaction, on its connection, after the `requests` row is won** (the idempotency row first): a repeat of the same
+  `Idempotency-Key` and body returns the stored request and never calls it, and a refusal — or any later failure of
+  the acceptance — rolls the spending back with the row, the conversation, the message and the audit event. The
+  port's refusals follow 02 §13.7: absent or not the caller's → `resource.not_found`; the caller's own, already used
+  or expired → `conflict.state`. What it returns (the stored capability and arguments, and the proposal's taint) is
+  written to the row in the same transaction: `input_meta.invoke` and `requests.initial_taint`.
 - **Origin.** `build_request_context` sets `ctx.origin` exactly as 02 §3.3 (`service` for a service principal;
   else `proposal`, `invoke` or `text` from the body) and `ctx.confirm_requested` from `options.confirm`, and
   the repository stores `requests.origin`, `requests.confirm_requested` and `requests.initial_taint` (the
@@ -127,6 +134,10 @@ Classification, routing, execution, SSE, summarisation, preferences.
 
 - `GET /v1/requests/{id}` must not leak existence through timing or status code.
 - Build every Valkey key through `cache.key`; a test greps the source for direct `redis` key strings.
+- A NUL character (`\u0000`) in any string of a request body is refused `422 request.invalid` at ingress:
+  PostgreSQL's `text` and `jsonb` cannot store it, and the insert would fail inside the request's
+  transaction. Test: `test_nul_character_in_request_is_invalid`. The audit emitter's normalisation (WP-0.3,
+  03 §9.1) is the last line of defence, not the first.
 
 ---
 
@@ -141,7 +152,7 @@ server so the stack runs without credentials.
 
 | File | Content |
 |---|---|
-| `aep/pyproject.toml` | Add `openai` (used as an HTTP client only). **Do not add `litellm`.** Dev: `respx`. |
+| `aep/pyproject.toml` | Add `openai`, `>=2,<3` (used as an HTTP client only; 3.x moved to a second HTTP stack, `httpx2`, which `respx` cannot intercept). **Do not add `litellm`.** Dev: `respx`. |
 | `aep/src/aep/models/ports.py` | The models and `ModelGateway` protocol of 02 §15 |
 | `aep/src/aep/models/litellm_gateway.py` | `LiteLLMGateway` |
 | `aep/src/aep/models/fake.py` | `FakeModelGateway` (scripted), `hash_embedding(text, dim)`, `overlap_rerank(query, documents)` |
@@ -181,6 +192,12 @@ server so the stack runs without credentials.
 - **`mock_llm`.** Loads `**/evaluations/fixtures/llm/*.yaml` under `--fixtures`. Matching and defaults exactly as
   05 §12.4. Returns realistic `usage` (characters ÷ 4). `tool_calls` responses use the OpenAI wire shape.
   `/v1/embeddings` returns `hash_embedding` vectors of the requested or default dimension (1024).
+- **Configuration question.** `LiteLLMGateway.configured_models()` returns group → configured model from
+  `GET /v1/model/info` (02 §15); nothing calls it until WP-7.4. Tests: normal answer, a group listed twice,
+  malformed body, 401, timeout (unit); the six mock groups (e2e).
+- **Classification.** `embed` and `rerank` take a required keyword `data_classification`; a tenant whose
+  `data_residency` is `any` passes the residency part (04 §9.3). `test_unknown_model_group_is_unavailable` pins
+  the mapping of LiteLLM's `400 Invalid model name`.
 - **`mock-judge`.** `judge-default` routes to the model `mock-judge`, which the mock server answers as it
   answers any chat model: fixtures matched by the judge's prompt id — a platform judge by
   `platform.knowledge.judge`, a pack's judge by its evaluator's id, which the header comment of its prompt file
@@ -190,7 +207,10 @@ server so the stack runs without credentials.
 - **Served model.** Every chat, embeddings and rerank response of the mock server carries, as its `model`, the
   model name the request asked for (`mock-fast`, `mock-judge`, …), so the gateway reports it as the
   provider's model and `model_calls.provider_model` equals the profile's pinned `provider_model`; the
-  served-model check (WP-7.4) finds no mismatch on the local stack.
+  served-model check (WP-7.4) finds no mismatch on the local stack. **Through LiteLLM** 1.112.2 the body's `model`
+  is the model group, not the echoed name, so `LiteLLMGateway` reads the served model from the header
+  `x-litellm-model-name` (`openai/mock-fast` → `mock-fast`); a rerank response names none and its row has a null
+  `provider_model` (07 §3.2, 02 §15).
 - **`hash_embedding`.** Fold the text (`aep.common.text` + diacritic stripping); tokens are word unigrams and
   bigrams; for each, `h = sha1(token)`; index = first 4 bytes mod `dim`; sign = +1 or −1 from the next bit;
   accumulate; L2-normalise; an empty text yields a fixed unit vector.
@@ -208,7 +228,7 @@ server so the stack runs without credentials.
 ### Tests
 
 `aep/tests/unit/test_litellm_gateway.py` (with `respx`): `test_sends_profile_as_model`;
-`test_sends_attribution_headers_and_user`; `test_maps_429_to_rate_limited`; `test_maps_timeout_and_5xx_to_unavailable`;
+`test_sends_attribution_headers_and_user`; `test_maps_429_to_rate_limited`; `test_maps_timeout_and_5xx_to_unavailable`; `test_non_completion_200_is_unavailable`;
 `test_provider_message_not_exposed`; `test_structured_valid_first_time`; `test_structured_repairs_once`;
 `test_structured_fails_after_one_repair`; `test_classification_not_allowed_for_profile`;
 `test_budget_exhausted_before_call`; `test_usage_recorded_on_success_and_failure`;
@@ -253,6 +273,11 @@ Per-tenant virtual keys and gateway budgets (WP-7.3), tracing spans (WP-7.1). A 
 - An OpenAI-compatible `api_base` generally needs the `/v1` suffix.
 - The system message's header comment is how the mock identifies a prompt; keep it as the very first line.
 - Costs are `Decimal`, never `float`.
+- With `litellm_settings.drop_params: true`, LiteLLM 1.112.2 answers an upstream `422` on a chat completion with
+  HTTP `200` and the body `null` (07 §3.2 — why the mock configuration has no `drop_params`; the live one keeps
+  it). The client treats a `200` whose body is not a completion object as an upstream error, `model.unavailable`
+  (05 §12.1's "anything else"), never as an empty answer: `test_non_completion_200_is_unavailable` (bodies
+  `null`, `{}` and a list).
 
 ---
 
@@ -270,11 +295,11 @@ similarity to examples, then a small model choosing among retrieved candidates.
 | File | Content |
 |---|---|
 | `aep/pyproject.toml` | Add `numpy` |
-| `aep/src/aep/intent/ports.py` | `IntentClassifier` protocol; `IntentResult` and friends (02 §8.1) |
+| `aep/src/aep/intent/ports.py` | `IntentClassifier` protocol. `IntentResult` and its nested types (`EntityValue`, `EntityOption`, `IntentCandidate`, `RequestPart`; 02 §8.1) already exist in `aep/src/aep/common/routing_types.py` (WP-2.1 put them there because they cross the `runtime` ports); this module imports and re-exports them, and extends them there if 02 §8.1 needs more — it does not define them again |
 | `aep/src/aep/intent/text.py` | Re-export of `aep.common.text.fold` |
-| `aep/src/aep/intent/entities.py` | Extractors: gazetteer, regex, enum, number, quantity; mention capture; `extract(text, specs) -> (entities, unresolved)` |
+| `aep/src/aep/intent/entities.py` | Extractors: gazetteer, regex, enum, number, quantity; mention capture. A `regex` extractor's pattern and every `mentionPatterns` entry are compiled with `aep.common.patterns.compile_pattern`, never with `re`; test `test_pack_pattern_cannot_stall_the_classifier` covers the extractors too; `extract(text, specs) -> (entities, unresolved)` |
 | `aep/src/aep/intent/dates.py` | `parse_date_expression(text, now, tz, locale)` |
-| `aep/src/aep/intent/rules.py` | `RuleClassifier` — patterns and exact examples |
+| `aep/src/aep/intent/rules.py` | `RuleClassifier` — patterns and exact examples. Pack-supplied patterns are compiled with `aep.common.patterns.compile_pattern` (RE2, linear time; WP-1.2) and never with `re`; test `test_pack_pattern_cannot_stall_the_classifier` (a pattern like `(a+)+$` against 5,000 `a` and a `b` returns at once) |
 | `aep/src/aep/models/embedding_index.py` | `EmbeddingIndex` — generic: embeds `(key, text)` pairs, caches vectors, answers `nearest(text, k)` (05 §3.6) |
 | `aep/src/aep/intent/examples.py` | `ExampleIndex`, `Neighbour`, `NearestResult` — intent ids and polarity on top of `EmbeddingIndex` |
 | `aep/src/aep/intent/model_classifier.py` | `ModelClassifier` |
@@ -285,6 +310,10 @@ similarity to examples, then a small model choosing among retrieved candidates.
 | `aep/src/aep/common/budget.py` | Add `BudgetTracker.system(max_model_calls=1000)` — a tracker for platform-initiated work |
 | `aep/src/aep/models/prompt_files/intent_classify.md` | Prompt `platform.intent.classify@2` (05 §3.4) |
 | `aep/src/aep/runtime/service.py` | Wire the classifier as the `Understanding` port |
+| `aep/src/aep/runtime/understanding.py`, `aep/src/aep/runtime/ports.py`, `aep/src/aep/runtime/container.py` | **As built.** `ClassifierUnderstanding` implements the `Understanding` port over the cascade: it reads the registry snapshot being served, passes the tenant's intents, entity types and capabilities and the last two turns of the window, counts `aep_intent_classifications_total` and writes one `request.understood` log line (ids, labels and counts only). `RequestService` does not classify (05 §4.4: routing does); `NullRouter(understanding)` classifies a text request exactly as the real router will, then refuses as before, so a request is understood while nothing can act on it. The container builds it (`build_understanding`); under `AEP_MODEL_GATEWAY=fake` the gateway answers the classifier prompt with "no intent" |
+| `aep/src/aep/registry/views.py`, `snapshot.py`, `installer.py` | **As built.** `IntentView` gains `not_for`, `negative_examples`, `patterns`, `exclude_patterns` and `entities`; `EntityTypeView` and `RegistrySnapshot.entity_types_for(tenant_id)` are new. A gazetteer's file is not in the registry, so the installer stores its entries in the item's manifest as `spec.values` (the contract hash is unchanged); an item installed before this change has no entries and its gazetteer matches nothing until the pack is released again |
+| `aep/src/aep/intent/calls.py`, `aep/src/aep/intent/text.py` | The `ModelCallContext` of a call on a request's behalf; `Folded`, a folded text that maps a span back to the original spelling (`raw`) |
+| `aep/src/aep/models/fake.py`, `aep/src/aep/devtools/mock_llm.py`, `aep/src/aep/common/patterns.py` | `NO_INTENT_REPLY` and `is_intent_prompt`; the mock's default reply for the classifier prompt gains `language`; `CompiledPattern.finditer` and `PatternMatch.span(group)` |
 
 ### Specification notes
 
@@ -453,14 +482,14 @@ entities that live in a system of record, and ask one targeted question when inp
 |---|---|
 | `aep/src/aep/routing/thresholds.py` | `T_HIGH`, `T_LOW`, `MARGIN`, `DECISION_TABLE_VERSION` |
 | `aep/src/aep/routing/discovery.py` | `discover(intent_result | invoke, ctx) -> list[CandidateCapability]` |
-| `aep/src/aep/common/ports.py` | Add `EntityResolver`, `Resolved`, `Ambiguous`, `NotFound` (02 §8.6); create the file if WP-3.2 has not merged yet |
+| `aep/src/aep/common/ports.py` | Add `EntityResolver`, `Resolved`, `Ambiguous`, `NotFound` (02 §8.6); create the file if WP-3.2 has not merged yet. The resolver takes a `LookupEntitySpec` (`aep/src/aep/common/entities.py`), not the registry's `EntityTypeSpec`: `common` may not import `registry` |
 | `aep/src/aep/common/entities.py` | `match_rows(rows, raw, lookup_spec) -> Resolved \| Ambiguous \| NotFound` — the row-count table of 05 §4.5 as a pure function, used by the real resolver in WP-3.3 |
 | `aep/src/aep/routing/entity_resolution.py` | `resolve_lookups(intent, intent_spec, resolver, ctx) -> IntentResult`; `NullEntityResolver` |
 | `aep/src/aep/routing/plan_values.py` | `collect_plan_values(intent_spec, message_entities, user_turns) -> dict[str, EntityValue]` (05 §5.1) — pure given the extractors |
 | `aep/tests/support/entities.py` | `FakeEntityResolver` |
 | `aep/src/aep/routing/decision_table.py` | `select_execution_mode(signals) -> RoutingDecision` — pure |
-| `aep/src/aep/routing/clarification.py` | Renders the question and options; reads and writes `PendingClarification` |
-| `aep/src/aep/routing/service.py` | `RoutingService.route(ctx, body) -> RoutingDecision` |
+| `aep/src/aep/routing/clarification.py` | Renders the question and options; reads and writes `PendingClarification` (defined in `aep/src/aep/common/routing_types.py` with `RoutingDecision`, `Clarification`, `CandidateCapability` and `PartRouting` by WP-2.1; `routing/decision_table.py` and the rest import them, and extend them there if 02 §8.3 or §8.5 needs more) |
+| `aep/src/aep/routing/service.py` | `RoutingService.route(ctx, body, *, message, window) -> Routed` — the `Router` port of WP-2.1. `message` is the request's normalised text (`normalise_input`; `None` for an `invoke`); `window` is the conversation's `ConversationContext`, which never contains the message being handled |
 | `aep/src/aep/locales/en.yaml` | Add (the file exists from WP-2.1) the keys `clarify.*` (including `clarify.ambiguous_entity` and `clarify.one_at_a_time`) and the remaining `refuse.*` (05 §4.3) |
 | `aep/src/aep/runtime/service.py` | Wire the router; implement `clarify`, `refuse_or_escalate` and `route_only` outcomes |
 | `aep/src/aep/runtime/container.py` | Pass `T_HIGH` and `T_LOW` to `CompositeClassifier`; register `NullEntityResolver` as the `EntityResolver` |
@@ -487,9 +516,18 @@ entities that live in a system of record, and ask one targeted question when inp
   empty here (the parts are not routed yet). That is the platform's `ask` behaviour and the permanent
   fallback; WP-4.5 adds routing the parts, fills `parts` in both outcomes, and runs what can run. Until
   then nothing is silently dropped, which is the point.
-- Policy pre-check (discovery step 4) calls the decision point with action `capability.invoke`. For a
-  `workflow` capability, also pre-check each step's capability and set `approval_required` if any step carries
-  the obligation.
+- Policy pre-check (discovery step 4) asks the policy service about `capability.invoke` for each candidate
+  with **`PolicyService.check`** (02 §12.5): the same input and rules as a decision, nothing stored, nothing
+  audited — a candidate the user never named is not an access attempt. Build the resource with
+  `capability_resource(view, enabled=…, reaches_outside=False)` (discovery has no tool to ask about its
+  egress; the invoker and the gateway pass the real value). For a `workflow` capability, also check each
+  step's capability and set `approval_required` if any step carries the obligation. Add `routing/discovery.py`
+  to the allow-list of `tests/unit/test_policy_check_guard.py` — it is one of the modules that test's
+  docstring names.
+- **A refusal is a decision.** When row 5 refuses because no candidate is authorised, call
+  `PolicyService.authorize` once, on the primary candidate, before answering: the refusal then has a stored
+  decision and a `policy.evaluated` audit event behind it, with the request's id. Nothing else in routing
+  stores a decision; a candidate that is selected is decided again, and recorded, by the invoker (WP-3.3).
 - `invoke` requests: no classification. Unknown or non-discoverable capability → `404 capability.not_found`.
   Arguments failing the input schema → `422 request.invalid` with the validation errors. Then the table applies
   from row 5.
@@ -522,8 +560,9 @@ entities that live in a system of record, and ask one targeted question when inp
   folded — and for no other clarification; WP-4.5 writes it for the parts it defers.
 - **What routing decides is stored before anything runs** (05 §2.3). `RoutingService.route` returns, with
   the decision, the origin and the taint the request now has — changed by the rule above, or by a
-  stand-alone wording or parts written from a tainted window (WP-2.3) — and the request handler writes
-  `origin` and `initial_taint` to the `requests` row in the transaction that stores `routing`. A context
+  stand-alone wording or parts written from a tainted window (WP-2.3) — as `Routed`, and the request handler
+  writes `origin` and `initial_taint` to the `requests` row in the transaction that stores `routing` (the
+  pending clarification to keep or drop, and the audit event `routing.decided`, go in the same one). A context
   rebuilt on the durable path reads them from there.
 - **Fallback intent.** When `IntentResult.fallback` is true, append `fallback_intent` to the reason codes. No
   other special handling: the fallback is routed like any accepted intent, so an unauthorised caller is refused
@@ -537,6 +576,21 @@ entities that live in a system of record, and ask one targeted question when inp
   disappears with WP-3.3.
 - Refusal text never names a capability the caller cannot use. The "unsupported" text lists up to five titles
   from the caller's own discovery list.
+- **As built** (decisions the text above left open).
+  - `plan_only` stops where `route_only` does until the planner builds plans (WP-4.3). A `clarify` decision is
+    answered `waiting_input` and a refusal `refused` even under `route_only`: the question or the refusal *is*
+    the routing outcome, and the clarification is stored so a reply can be tried.
+  - The blocking safety flag of row 1 is `blocked` (`aep/src/aep/routing/thresholds.py`); WP-6.4's guard sets it.
+    `suspected_injection` is advisory and never blocks.
+  - A refusal by row 4 or 5 answers without the intent that matched and the values taken for it
+    (`aep/src/aep/runtime/results.py`); the stored decision keeps them.
+  - Options for an enum or short gazetteer (at most eight values) are offered alphabetically by label: the
+    registry stores the values in a JSON object whose key order is the database's, and "the second option" must
+    mean one thing.
+  - `aep/src/aep/registry/rules/contracts.py`, rule C7, now treats a retrieval capability's `question` as
+    covered, as 08 §4.1 and §12 say and the routing fixture pack needs; the implementation had left it out.
+  - The views gained what routing reads from the stored manifest: `CapabilityView.input_defaults` and
+    `.channels`, `EntityTypeView.lookup`, and a new `WorkflowView` (`RegistrySnapshot.workflow(id, major)`).
 
 ### Tests
 
@@ -579,7 +633,8 @@ Also `test_selection_is_pure` (no I/O — the function is called with plain data
 | `test_expired_clarification_is_ignored` | |
 | `test_unresolved_location_clarifies_with_options` | T06 routing half |
 | `test_unknown_domain_refused` | T04 routing half: `capability.not_found`; text lists only real capabilities |
-| `test_unauthorised_capability_refused_without_naming_it` | |
+| `test_unauthorised_capability_refused_without_naming_it` | The refusal text does not name it; exactly one row of `runtime.policy_decisions` for the request (`capability.invoke`, `allow = false`, the primary candidate) and its `policy.evaluated` event |
+| `test_routing_checks_store_no_decision` | A routed request (`route_only`) with three candidates leaves no row in `runtime.policy_decisions` and no `policy.evaluated` event; its `requests.routing` holds `authorized` and `deny_reasons` per candidate |
 | `test_ambiguous_intent_asks_which` | Model returns two candidates 0.55 and 0.50 |
 | `test_invoke_unknown_capability_404`, `test_invoke_invalid_arguments_422` | |
 | `test_routing_is_persisted_and_audited` | `requests.routing`, audit `routing.decided` |
@@ -599,7 +654,7 @@ Also `test_selection_is_pure` (no I/O — the function is called with plain data
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_decision_table.py tests/unit/test_discovery.py \
   tests/unit/test_match_rows.py tests/integration/test_routing.py
-uv run aep registry validate tests/fixtures/routing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/routing_pack
 make aep-up
 curl -fsS -X POST localhost:8100/v1/requests -H "Authorization: Bearer $(make -s aep-token USER=alice)" \
   -H 'Content-Type: application/json' \

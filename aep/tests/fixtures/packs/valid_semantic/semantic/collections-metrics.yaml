@@ -1,0 +1,56 @@
+apiVersion: aep.platform/v1
+kind: SemanticModel
+metadata:
+  id: collections.metrics
+  version: 1.0.0
+  owner: platform-samples
+  title: Collections performance
+  description: Case volumes and cure rates by team, bucket and month.
+spec:
+  provider: cube
+  connection:
+    baseUrl: http://cube:4000
+    view: collections
+    audience: cube
+  classification: confidential
+  callerAttributes:
+  - team
+  measures:
+  - name: case_count
+    additive: true
+    synonyms:
+    - number of cases
+    - volume
+  - name: cure_rate
+    synonyms:
+    - cured share
+    - recovery rate
+  dimensions:
+  - name: team
+    values: enumerate
+    synonyms:
+    - squad
+  - name: delinquency_bucket
+    values: enumerate
+    synonyms:
+    - DPD bucket
+    valueAliases:
+      90+ dpd:
+      - over 90 days
+      - 90 plus
+      current:
+      - not overdue
+  - name: opened_date
+  segments:
+  - name: open_cases
+    visibleTo:
+    - collections_manager
+    - collections_analyst
+  defaults:
+    timeDimension: opened_date
+    dateRange: null
+    limit: 50
+  limits:
+    maxRows: 100
+    enumerateMaxValues: 50
+  verifiedQueries: semantic/collections-verified.yaml

@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.note_write
+  version: 1.0.0
+  owner: platform-samples
+  title: Write a note
+  description: The user asks to save a note.
+spec:
+  strategy: single
+  capabilities:
+  - rt.note.write
+  examples:
+  - 'Add a note: call the supplier on Monday'
+  - Write a note saying the shipment is late
+  - Note down that the customer asked for a callback
+  - 'Save a note: invoice sent'
+  - Leave a note that the meeting moved to Friday
+  - Add a note that the price was agreed
+  - 'Jot down a note: check stock levels'
+  - 'Write this down as a note: renew the contract'
+  negativeExamples: []
+  patterns: []
+  excludePatterns: []
+  entities: []

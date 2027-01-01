@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: EvaluationSuite
+metadata:
+  id: kb.collections_retrieval
+  version: 1.0.0
+  owner: platform-samples
+  title: Collections retrieval
+  description: Collections retrieval for kb.collections.search.
+spec:
+  type: retrieval
+  dataset: evaluations/datasets/retrieval-collections.jsonl
+  modes:
+  - mock
+  profiles:
+  - fast-classifier
+  repeat: 1
+  gates:
+  - metric: acl_leakage
+    op: ==
+    threshold: 0
+  - metric: recall_at_k
+    op: '>='
+    threshold: 0.9
+    minCases: 20
+  target:
+    capability: kb.collections.search

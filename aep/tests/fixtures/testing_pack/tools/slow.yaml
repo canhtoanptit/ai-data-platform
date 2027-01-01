@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.slow
+  version: 1.0.0
+  owner: platform-tests
+  title: Slow
+  description: Sleeps for the seconds it is given.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.slow:slow
+  inputSchema: schemas/slow-in.json
+  outputSchema: schemas/slow-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 1
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

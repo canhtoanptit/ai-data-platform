@@ -1,6 +1,6 @@
 # ADR-014 — Repository layout and package naming
 
-**Status:** Accepted · 2026-12-06
+**Status:** Accepted · 2026-12-06 · amended 2027-01-01 by [ADR-027](./ADR-027-platform-and-use-cases-apart.md) (see the note at the end)
 
 ## Context
 
@@ -56,3 +56,22 @@ platform internals and keeps the domain API from acquiring platform credentials 
 
 - A second team owns packs and needs its own release pipeline and repository.
 - The platform is to be reused by another product.
+
+## Note of 2027-01-01 (ADR-027)
+
+What this record decided stands: `aep/`, the package `aep`, no package named `platform`, `deploy/`, `docs/`, and the import rules. Two lines of its layout
+are superseded. **Use cases are not in `domain_packs/`**: that directory keeps only `sample_pack`, the platform's conformance sample; a use case lives in
+`usecases/<name>/` (for the collections use case, its pack is `usecases/collections/pack/`, still the pack `collections_pack`) and reaches a platform as a release. And
+the platform's local runtime is its own compose project, `deploy/compose/aep.yml`, no longer merged over the root `docker-compose.yml`. The revisit condition "a second team owns packs and needs
+its own release pipeline and repository" is now the conditions listed in ADR-027 point 6. The layout as of ADR-027:
+
+```
+aep/                 the platform
+console/             the console (ADR-026)
+sdk/  clients/       the SDK wheel's build, and the generated clients and `aepctl` (ADR-028)
+domain_packs/        sample_pack/ only
+usecases/            collections/ (pack/, compose.yml, tests/), and any other use case
+deploy/              compose/, postgres/, keycloak/, litellm/, otel/, grafana/, k8s/, console/
+docs/                platform/, usecases/, decisions/, implementation/, runbooks/
+api/  web/  airflow/  anz_banking/  cube/  snowflake/     the demonstration application; changed only where a work package says so
+```

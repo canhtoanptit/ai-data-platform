@@ -1,0 +1,34 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.malformed.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Malformed
+  description: Run the malformed testing tool.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.malformed@1
+  inputSchema: schemas/malformed-in.json
+  outputSchema: schemas/malformed-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

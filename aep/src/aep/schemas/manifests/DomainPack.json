@@ -1,0 +1,379 @@
+{
+  "$defs": {
+    "DataProtection": {
+      "additionalProperties": false,
+      "properties": {
+        "identifiers": {
+          "items": {
+            "$ref": "#/$defs/Identifier"
+          },
+          "title": "Identifiers",
+          "type": "array"
+        }
+      },
+      "title": "DataProtection",
+      "type": "object"
+    },
+    "DomainPackSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "dataProtection": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/DataProtection"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "dependsOn": {
+          "items": {
+            "$ref": "#/$defs/PackDependency"
+          },
+          "title": "Dependson",
+          "type": "array"
+        },
+        "permissions": {
+          "items": {
+            "$ref": "#/$defs/PermissionDecl"
+          },
+          "title": "Permissions",
+          "type": "array"
+        },
+        "platformCompat": {
+          "title": "Platformcompat",
+          "type": "string"
+        },
+        "pythonPackage": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pythonpackage"
+        },
+        "quality": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/QualitySpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "roleBindings": {
+          "items": {
+            "$ref": "#/$defs/RoleBinding"
+          },
+          "title": "Rolebindings",
+          "type": "array"
+        },
+        "tenantConfigSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Tenantconfigschema"
+        },
+        "trustTier": {
+          "default": "isolated_remote",
+          "enum": [
+            "trusted_in_process",
+            "isolated_remote"
+          ],
+          "title": "Trusttier",
+          "type": "string"
+        }
+      },
+      "required": [
+        "platformCompat"
+      ],
+      "title": "DomainPackSpec",
+      "type": "object"
+    },
+    "FailureMode": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "title": {
+          "default": "",
+          "title": "Title",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "FailureMode",
+      "type": "object"
+    },
+    "Identifier": {
+      "additionalProperties": false,
+      "properties": {
+        "examples": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Examples",
+          "type": "array"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "label": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Label"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "pattern": {
+          "title": "Pattern",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "pattern"
+      ],
+      "title": "Identifier",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "Objective": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        },
+        "minPassShare": {
+          "title": "Minpassshare",
+          "type": "number"
+        }
+      },
+      "required": [
+        "capability",
+        "minPassShare"
+      ],
+      "title": "Objective",
+      "type": "object"
+    },
+    "PackDependency": {
+      "additionalProperties": false,
+      "properties": {
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version"
+      ],
+      "title": "PackDependency",
+      "type": "object"
+    },
+    "PermissionDecl": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "default": "",
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "sensitive": {
+          "default": false,
+          "title": "Sensitive",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "title": "PermissionDecl",
+      "type": "object"
+    },
+    "QualitySpec": {
+      "additionalProperties": false,
+      "properties": {
+        "failureModes": {
+          "items": {
+            "$ref": "#/$defs/FailureMode"
+          },
+          "title": "Failuremodes",
+          "type": "array"
+        },
+        "objectives": {
+          "items": {
+            "$ref": "#/$defs/Objective"
+          },
+          "title": "Objectives",
+          "type": "array"
+        },
+        "owner": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Owner"
+        },
+        "reviewPermission": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Reviewpermission"
+        }
+      },
+      "title": "QualitySpec",
+      "type": "object"
+    },
+    "RoleBinding": {
+      "additionalProperties": false,
+      "properties": {
+        "permissions": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Permissions",
+          "type": "array"
+        },
+        "principal": {
+          "title": "Principal",
+          "type": "string"
+        }
+      },
+      "required": [
+        "principal",
+        "permissions"
+      ],
+      "title": "RoleBinding",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "DomainPack",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/DomainPackSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "DomainPackManifest",
+  "type": "object"
+}

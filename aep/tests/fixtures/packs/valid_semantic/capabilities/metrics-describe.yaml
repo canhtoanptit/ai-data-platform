@@ -1,0 +1,25 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.metrics.describe
+  version: 1.0.0
+  owner: platform-samples
+  title: Metrics describe
+  description: The describe operation of the metrics model.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_metrics.describe@1
+  authorization:
+    permission: collections.metrics.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

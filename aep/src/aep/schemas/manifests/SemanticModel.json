@@ -1,0 +1,342 @@
+{
+  "$defs": {
+    "Dimension": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Synonyms",
+          "type": "array"
+        },
+        "untrusted": {
+          "default": false,
+          "title": "Untrusted",
+          "type": "boolean"
+        },
+        "valueAliases": {
+          "additionalProperties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "title": "Valuealiases",
+          "type": "object"
+        },
+        "values": {
+          "default": "search",
+          "enum": [
+            "enumerate",
+            "search",
+            "none"
+          ],
+          "title": "Values",
+          "type": "string"
+        },
+        "visibleTo": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Visibleto",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Dimension",
+      "type": "object"
+    },
+    "Measure": {
+      "additionalProperties": false,
+      "properties": {
+        "additive": {
+          "default": false,
+          "title": "Additive",
+          "type": "boolean"
+        },
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Synonyms",
+          "type": "array"
+        },
+        "visibleTo": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Visibleto",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Measure",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    },
+    "Segment": {
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "title": "Name",
+          "type": "string"
+        },
+        "synonyms": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 8,
+          "title": "Synonyms",
+          "type": "array"
+        },
+        "visibleTo": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Visibleto",
+          "type": "array"
+        }
+      },
+      "required": [
+        "name"
+      ],
+      "title": "Segment",
+      "type": "object"
+    },
+    "SemConnection": {
+      "additionalProperties": false,
+      "properties": {
+        "audience": {
+          "title": "Audience",
+          "type": "string"
+        },
+        "baseUrl": {
+          "title": "Baseurl",
+          "type": "string"
+        },
+        "view": {
+          "title": "View",
+          "type": "string"
+        }
+      },
+      "required": [
+        "baseUrl",
+        "view",
+        "audience"
+      ],
+      "title": "SemConnection",
+      "type": "object"
+    },
+    "SemDefaults": {
+      "additionalProperties": false,
+      "properties": {
+        "dateRange": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Daterange"
+        },
+        "limit": {
+          "default": 50,
+          "title": "Limit",
+          "type": "integer"
+        },
+        "timeDimension": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Timedimension"
+        }
+      },
+      "title": "SemDefaults",
+      "type": "object"
+    },
+    "SemLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "enumerateMaxValues": {
+          "default": 50,
+          "title": "Enumeratemaxvalues",
+          "type": "integer"
+        },
+        "maxRows": {
+          "default": 100,
+          "title": "Maxrows",
+          "type": "integer"
+        }
+      },
+      "title": "SemLimits",
+      "type": "object"
+    },
+    "SemanticModelSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "callerAttributes": {
+          "items": {
+            "type": "string"
+          },
+          "maxItems": 5,
+          "title": "Callerattributes",
+          "type": "array"
+        },
+        "classification": {
+          "enum": [
+            "public",
+            "internal",
+            "confidential",
+            "restricted"
+          ],
+          "title": "Classification",
+          "type": "string"
+        },
+        "connection": {
+          "$ref": "#/$defs/SemConnection"
+        },
+        "defaults": {
+          "$ref": "#/$defs/SemDefaults"
+        },
+        "dimensions": {
+          "items": {
+            "$ref": "#/$defs/Dimension"
+          },
+          "title": "Dimensions",
+          "type": "array"
+        },
+        "limits": {
+          "$ref": "#/$defs/SemLimits"
+        },
+        "measures": {
+          "items": {
+            "$ref": "#/$defs/Measure"
+          },
+          "title": "Measures",
+          "type": "array"
+        },
+        "provider": {
+          "title": "Provider",
+          "type": "string"
+        },
+        "segments": {
+          "items": {
+            "$ref": "#/$defs/Segment"
+          },
+          "title": "Segments",
+          "type": "array"
+        },
+        "verifiedQueries": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Verifiedqueries"
+        }
+      },
+      "required": [
+        "provider",
+        "connection",
+        "classification"
+      ],
+      "title": "SemanticModelSpec",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "SemanticModel",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/SemanticModelSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "SemanticModelManifest",
+  "type": "object"
+}

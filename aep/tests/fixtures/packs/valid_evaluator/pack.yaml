@@ -1,0 +1,30 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: valid_evaluator
+  version: 1.0.0
+  owner: platform-samples
+  title: Valid Evaluator
+  description: A fixture pack for validator tests.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: isolated_remote
+  dependsOn: []
+  permissions:
+  - id: weather.read
+    description: Read weather observations
+  roleBindings:
+  - principal: role:employee
+    permissions:
+    - weather.read
+  quality:
+    owner: weather-owners
+    reviewPermission: null
+    failureModes:
+    - id: unsupported_statement
+      title: Unsupported statement
+      description: The answer states something its quoted passages do not say.
+    - id: wrong_figure
+      title: Wrong figure
+      description: The number shown is not the one the system of record gives for what was asked.
+    objectives: []

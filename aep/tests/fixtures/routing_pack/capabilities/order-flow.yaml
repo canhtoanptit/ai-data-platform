@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.order.create
+  version: 1.0.0
+  owner: platform-samples
+  title: Place an order
+  description: Place an order for a catalogue item.
+spec:
+  domain: rt
+  executionType: workflow
+  routable: true
+  implementation:
+    workflowRef: rt.order_flow@1
+  inputSchema: schemas/order-flow-in.json
+  outputSchema: schemas/order-flow-out.json
+  authorization:
+    permission: rt.orders.create
+    policyArguments: []
+  risk:
+    tier: R3
+    sideEffect: false
+    reversible: true
+    idempotent: false
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/order-flow-summary.md.j2
+  data:
+    classification: internal
+  response:
+    mode: passthrough

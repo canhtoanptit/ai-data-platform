@@ -1,0 +1,50 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.http_post
+  version: 1.0.0
+  owner: platform-tests
+  title: HTTP post
+  description: Creates an order in a test HTTP service.
+spec:
+  implementation:
+    type: http
+    method: POST
+    urlTemplate: https://api.testing.example/orders
+    headers:
+      Accept: application/json
+    body:
+      item: '{item_id}'
+      quantity: '{quantity}'
+    responseMapping:
+      order_id: /order/id
+  inputSchema: schemas/http-post-in.json
+  outputSchema: schemas/http-post-out.json
+  permission: testing.use
+  sideEffect: true
+  idempotent: true
+  riskTier: R2
+  dataClassification: internal
+  outputTrust: untrusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: true
+  connector:
+    identity: connector.testing
+    auth:
+      mode: api_key
+      header: X-Api-Key
+      secret: api_key
+      sharedAccessBasis: 'Test service: every caller may create test orders, so one shared
+        key is enough.'
+    egress:
+      allowedHosts:
+      - api.testing.example
+  secrets:
+    api_key: secret://pack.testing_pack/api_key
+  redaction:
+    inputFields: []
+    outputFields: []

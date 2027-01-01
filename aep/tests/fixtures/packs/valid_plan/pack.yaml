@@ -1,0 +1,22 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: valid_plan
+  version: 1.0.0
+  owner: platform-samples
+  title: Valid Plan
+  description: A fixture pack for validator tests.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: isolated_remote
+  dependsOn: []
+  permissions:
+  - id: sales.revenue.read
+    description: Read revenue aggregates
+  - id: analytics.compare
+    description: Compare two metric sets
+  roleBindings:
+  - principal: role:employee
+    permissions:
+    - sales.revenue.read
+    - analytics.compare

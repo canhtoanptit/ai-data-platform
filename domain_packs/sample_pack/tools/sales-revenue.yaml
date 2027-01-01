@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: sales_api.revenue
+  version: 1.5.0
+  owner: platform-samples
+  title: Sales API - revenue by quarter
+  description: Returns the fixed sample revenue of a fiscal quarter, with a breakdown by region.
+spec:
+  implementation:
+    type: python
+    entrypoint: sample_pack.tools.sales:revenue
+  inputSchema: schemas/sales-revenue-input.json
+  outputSchema: schemas/sales-revenue-output.json
+  permission: sales.revenue.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R1
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.sales
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

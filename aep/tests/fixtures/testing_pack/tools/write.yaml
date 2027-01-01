@@ -1,0 +1,37 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.write
+  version: 1.0.0
+  owner: platform-tests
+  title: Write
+  description: Records a write in a list a test can inspect.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.write:write
+  inputSchema: schemas/write-in.json
+  outputSchema: schemas/write-out.json
+  permission: testing.use
+  sideEffect: true
+  idempotent: true
+  riskTier: R2
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+    perSubjectPerHour: 1000
+  idempotency:
+    supported: true
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

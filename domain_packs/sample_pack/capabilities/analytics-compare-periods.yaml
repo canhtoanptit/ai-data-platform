@@ -1,0 +1,50 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: analytics.compare_periods
+  version: 2.3.0
+  owner: platform-samples
+  title: Compare two periods
+  description: The change in sales revenue from one period's result to another's, in total and by region.
+  tags: [sales, analytics]
+spec:
+  domain: analytics
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: analytics.compare@2
+  inputSchema: schemas/compare-periods-input.json
+  outputSchema: schemas/compare-periods-output.json
+  inputDefaults: {}
+  authorization:
+    permission: analytics.compare
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+    boundedOutput: false
+    undoes: []
+  approval:
+    mode: none
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    residency: any
+    maxInputClassification: internal
+    redactInputFields: []
+    redactOutputFields: []
+  availability:
+    channels: ["*"]
+  limits:
+    timeoutSeconds: 10
+    retryPolicy: transient-only
+  response:
+    mode: template
+    template: templates/compare-periods.md.j2
+  planning:
+    freeTextInputs: []
+    boundInputs: [previous, current]

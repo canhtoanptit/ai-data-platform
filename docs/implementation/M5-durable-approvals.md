@@ -28,7 +28,7 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
 
 **Goal.** Authorization records — with routes, evidence and acknowledgements — the approval decision rules,
 the API, and verification at the tool gateway.
-**Size.** L · **Use the stronger model.** · **Depends on.** WP-4.2
+**Size.** L · **Use the stronger model.** · **Depends on.** WP-4.2, WP-4.6
 **Read first.** 02 §13.1–§13.3, §13.5, §13.6 (the `Notification` model only), §5.7, §11.4 (steps 3–5), §12.1
 (`context.approval`, `context.confirmation`); 04 §6.1–§6.2, §4.3 (the approval and confirmation rules); 03 §8;
 08 §4.2–§4.3 (the `approval.*` fields); 05 §6.7; usecases/01 §2 (T14).
@@ -82,7 +82,8 @@ the API, and verification at the tool gateway.
 - **Evidence.** `render_evidence` loads each bound output, takes the value at the path, and renders a scalar
   as text cut at 200 characters or an array of scalars joined with `", "` cut at 500; `untrusted` is the
   producing output's `tainted` flag. Never rendered through a template engine: evidence values are data.
-- **Rendering** uses the capability's `approval.summaryTemplate` (a file) and `approval.consequences`
+- **Rendering** uses the capability's `approval.summaryTemplate` (a file: its text is in the capability's stored
+  `files`, `CapabilityView.files`, 08 §2.1 — never read from the pack directory) and `approval.consequences`
   (template strings) in a `SandboxedEnvironment` with `StrictUndefined`, variables = the resolved arguments.
   No model is involved. `display_payload` applies the capability's `redactInputFields`; the **hash is over the
   unredacted arguments** and was computed by the invoker.
@@ -220,6 +221,12 @@ decision and the typed reply (WP-5.5), delivering notifications, reminders and e
 
 ### Pitfalls
 
+- **A run that ends while a task waits for a person leaves a record behind.** The core (WP-4.2) cancels a
+  `waiting_approval` task when its run fails, is cancelled or expires; it knows nothing of the approval
+  record. Whoever performs `CompleteWorkflow` for such a run cancels the open records of its tasks
+  (`cancelled`, reason `run_ended`), in the same place the run's end is audited — else an approver decides
+  on an action that can no longer run. Test it for a failed sibling, a cancel and a deadline.
+
 - The summary an approver reads must come from the template and the stored arguments — never from the request
   text, the plan's `reasoning_summary` or a model.
 - Compare hashes with `hmac.compare_digest`.
@@ -254,7 +261,8 @@ pinned version — workflows, activities, updates, signals, testing.
 | `aep/src/aep/worker/scheduler.py` | Runs every `JOBS` entry on its interval; one Postgres advisory lock per job so two workers never run the same job at once |
 | `aep/src/aep/worker/__main__.py` | Builds the container, starts the Temporal worker (when configured) and the scheduler; graceful shutdown |
 | `aep/src/aep/api/routers/requests.py`, `workflows.py` | `202 Accepted` for durable executions; the cancel endpoint signals |
-| `deploy/compose/aep.yml` | Services `temporal` and `aep-worker`, profile `durable` (07 §2.3) |
+| `deploy/compose/aep.yml` | Services `temporal` and `aep-worker`, profile `durable` (07 §2.3). **`aep-worker` joins the network `usecases` (`aep-usecases`) and carries the same environment as `aep-api` through the `x-aep-env` anchor — in particular `AEP_INTERNAL_HOSTS` and `AEP_FIRST_PARTY_HOSTS` — because a durable tool call is made from the worker and must reach a use case's systems by the names its manifest lists.** The Temporal web UI signs in against the realm: `TEMPORAL_AUTH_ENABLED=true`, `TEMPORAL_AUTH_TYPE=oidc`, `TEMPORAL_AUTH_PROVIDER_URL`, `TEMPORAL_AUTH_CLIENT_ID=temporal-ui`, `TEMPORAL_AUTH_CLIENT_SECRET`, `TEMPORAL_AUTH_CALLBACK_URL`, `TEMPORAL_AUTH_SCOPES` (07 §2.7; the page does not say which edition, so the acceptance signs in and a refusal leaves the link with a second sign-in) |
+| `deploy/keycloak/aep-realm.json`, `deploy/keycloak/bootstrap.py` | The confidential client `temporal-ui` (code flow with PKCE), its redirect URI, and access for the operator's roles (how a client is limited to roles in Keycloak is not confirmed; locally any signed-in development user may open it) |
 | `Makefile` | `aep-durable-up` |
 | `.github/workflows/aep.yml` | Cache the Temporal test-server binary |
 
@@ -276,7 +284,7 @@ pinned version — workflows, activities, updates, signals, testing.
   | Effect | Action |
   |---|---|
   | `PreflightTask` | Activity `preflight_task` → `PreflightPassed / Skipped / NeedsApproval / Failed` |
-  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated` — the activity also moves the run's `deadline_at` to the approval's `expires_at` + 1 h when it was earlier, and does so again on an escalation that extends the approval (02 §10.3), so a run never expires under an approval it is waiting for; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
+  | `RequestApproval` | Activity `create_approval` → `ApprovalCreated(task_id, approval_id, expires_at)` — on that event the **core** moves the run's `deadline_at` to the approval's `expires_at` + 1 h when it was earlier, and again on `ApprovalEscalated(task_id, expires_at)` when an escalation extends the approval (02 §10.3, §10.4; built in WP-4.2), so a run never expires under an approval it is waiting for and the activity moves nothing itself; then wait for the update or `workflow.sleep(backstop)` → activity `expire_approval` → `ApprovalExpired`. `create_approval` returns `backstop_seconds` — the longest the record can live: the confirmation lifetime when one is required, plus the approval lifetime, plus 60. The sweeper (WP-5.1) expires each stage on time; this timer only guarantees the workflow cannot wait for ever |
   | `ExecuteTask` | Activity `execute_task` → `TaskSucceeded / TaskFailed` |
   | `ScheduleRetry` | `workflow.sleep(delay)` → `RetryDue` |
   | `CancelTask` | Cancel the activity handle → `TaskCancelled` |
@@ -405,6 +413,8 @@ was filled is seen by the very next preflight); `test_unreadable_lock_fails_the_
 | `test_tenant_workflow_ceiling` | S80: with a ceiling of 2, the third concurrent start is `429 rate_limit.exceeded`; another tenant starts one; ten starts fired at once against a ceiling of 2 leave exactly two runs |
 | `test_approval_expiry` | Marker `needs_time_skipping`; uses `start_time_skipping()`; skipped where the binary is unavailable |
 
+`aep/tests/unit/test_compose_worker.py`: `test_worker_is_on_the_usecases_network_with_the_same_environment` (the parsed compose file: `aep-worker` lists `usecases`, and its `environment` equals `aep-api`'s on `AEP_INTERNAL_HOSTS` and `AEP_FIRST_PARTY_HOSTS`).
+
 `aep/tests/integration/test_scheduler.py`: `test_job_runs_on_interval`; `test_two_schedulers_do_not_double_run`;
 `test_job_failure_is_logged_and_does_not_stop_the_loop`.
 
@@ -417,7 +427,7 @@ was filled is seen by the very next preflight); `test_unreadable_lock_fails_the_
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_durable_context.py \
   tests/integration/test_temporal_engine.py tests/integration/test_scheduler.py tests/integration/test_async_api.py
 make aep-durable-up
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml --profile aep --profile durable ps   # temporal, aep-worker running
+docker compose --project-directory . -f deploy/compose/aep.yml --profile durable ps   # temporal, aep-worker running
 curl -fsS localhost:8233 >/dev/null && echo "temporal ui ok"
 ```
 
@@ -438,6 +448,11 @@ deployment (WP-10.2), continue-as-new (plans are bounded: at most 8 tasks and 50
 - Never put a `RequestContext`, a `Principal`, arguments or outputs in an activity argument or return value.
   Identifiers and the small state object only.
 - Confirm the image tag for `temporalio/temporal` by pulling it, then pin it by digest (07 §2.1).
+- A planned request (WP-4.3) is run inline today and `RequestService._planned` refuses any other handle
+  *after* `ExecutionService.start` returned it (`internal.error`, `planned_run_not_inline`), because no
+  durable engine existed; it also refuses `mode: "async"` before planning while none is configured. With a
+  durable engine both branches are yours: a planned request started on it leaves the request `running`
+  (answered `202`) and is finished by the durable run's own ending — never failed after its run has started.
 
 ---
 
@@ -552,7 +567,7 @@ End to end: `test_governed_write_from_a_form` against the stack with the `durabl
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_workflow_compiler.py \
   tests/unit/test_core_compensation.py tests/integration/test_workflows.py ../domain_packs/sample_pack/tests
-uv run aep registry validate ../domain_packs/sample_pack
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack
 make aep-durable-up && cd aep && uv run pytest -m "e2e and durable" tests/e2e/test_scenarios.py -k governed_write_from_a_form
 ```
 
@@ -562,6 +577,14 @@ Loops, sub-workflows, parallel-for-each, human tasks other than approval, workfl
 (a run keeps the plan it was compiled to).
 
 ### Pitfalls
+
+- **An inline run that meets an obligation nobody predicted.** The report predicts approvals only from what
+  a plan already fixes (02 §9.3 check 5). When a task of an inline run first needs a confirmation or an
+  approval at its preflight, WP-4.2's inline task runner refuses it with
+  `workflow.durable_engine_unavailable` (`details.needs`; the seam is named in WP-4.2's "As built"). With a
+  durable engine configured, replace that refusal with a hand-over: the run continues on the durable engine
+  from its stored state — the tasks that succeeded keep their outputs, the task that needs a person waits
+  there. Without one, the refusal stays.
 
 - A reference is the **whole** string or it is not a reference. `"PO for ${input.sku}"` is a literal — do not
   interpolate.
@@ -675,6 +698,12 @@ the collections API (WP-9.1, WP-9.2).
 - A transaction token is for first-party services. The validator rejects `mode: transaction_token` on a tool
   whose `allowedHosts` are not all listed in `AEP_FIRST_PARTY_HOSTS` (02 §19) — implement that check as part
   of rule SF8 in this work package.
+- The signing key file is mode `0600`, owned by whoever ran `make aep-dev-keys`, and bind-mounted read-only into
+  `aep-api` and `aep-worker` (07 §2.3). On Linux a container user whose uid differs from the file's owner cannot
+  read it — the service then fails at start-up; Docker Desktop on macOS hides this (WP-0.2 did not see it). Make
+  the key readable without widening the mode — for example, run those services under the host's uid in Compose
+  (`user: "${AEP_UID:-1000}:${AEP_GID:-1000}"`, set by the Makefile from `id -u`/`id -g`) — and prove it in CI on
+  Linux: the end-to-end job mints a transaction token through the running `aep-api`.
 
 ---
 
@@ -908,6 +937,7 @@ three capabilities under test) so the `bare` variant satisfies rule SF1; it neve
 | `test_lookup_denied_at_preflight_still_counts` | The requester loses the look-up's permission after the first attempt → attempts 2 and 3 are still numbered 2 and 3; the task ends `tool.outcome_unknown` with the refusal in `details.blocked_by` and no compensation (02 §10.2) |
 | `test_reconcile_when_the_late_answer_settled_the_row_first` | The late answer of the first attempt completes the `unknown` row (`succeeded`) while a look-up is running and finds `found: true` → the look-up's conditional update changes nothing, the stored output of the row is returned, one `succeeded` row, no error; a person's `resolve … done` on that row is `409 conflict.state` |
 | `test_stale_running_write_row_becomes_unknown` | A `running` row of a side-effecting tool past timeout + 30 s → `unknown` after the job; listed and counted |
+| `test_stale_running_read_row_becomes_failed` | A `running` row of a read past timeout + 30 s — left by a process that died mid-call; nothing else ends it (WP-4.2's janitor ends the run and its tasks, not the execution row) → `failed` with `internal.error` after the same job; not listed as unknown |
 | `test_optional_step_unknown_outcome_warns_and_continues` | An optional, non-idempotent step → workflow `completed`; warning `outcome_unknown`; the row is open |
 | `test_failed_lookup_counts_as_an_attempt` | The look-up capability raising → still three attempts, then `tool.outcome_unknown` and no compensation |
 | `test_bare_write_stops_without_compensation` | Task `failed` with `tool.outcome_unknown`; workflow `failed`; no `undo_` task; row `unknown`; `error.details.unknown_outcome` set |
@@ -936,6 +966,12 @@ Resuming or compensating a workflow after a manual resolution; a paused "awaitin
 reconciling reads (a read is simply retried); alert rules and the dashboard panel (WP-7.1).
 
 ### Pitfalls
+
+- **The core already keeps an unanswered write unanswered** (02 §10.2, built in WP-4.2): once an attempt
+  ended `tool.outcome_unknown`, the task's error stays that until an attempt settles it. A look-up that
+  finds the action reports success; one that finds nothing reports `TaskFailed(…, settles_unknown=True)`
+  with the error the task should end with; a look-up that could not look (the system of record down) is an
+  ordinary failure and settles nothing. Do not add a second rule in the engine.
 
 - A reconcile attempt never calls the write tool. If a test's spy shows a second write, the attempt took the
   wrong branch.
@@ -1054,7 +1090,7 @@ approvals are being read.
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_notification_body.py \
   tests/integration/test_notifications.py tests/integration/test_approvals_report.py
-uv run aep approvals report --tenant acme --since 30d        # prints the six sections, zeros on a fresh stack
+AEP_ENV=dev uv run aep approvals report --tenant acme --since 30d        # prints the six sections, zeros on a fresh stack
 ```
 
 ### Out of scope
@@ -1124,7 +1160,8 @@ as their own request. Scenario T19.
   run of tokens. Mark `# metric: aep_proposals_total` for `offered` and for `dropped` with the reason.
 - **Storing.** One `proposed_actions` row per kept candidate: `subject_id` from `ctx`, `arguments`,
   `arguments_hash = sha256_hex(canonical_json(arguments))`, `summary` rendered from the capability's
-  `proposal.summaryTemplate` in the sandboxed environment with `StrictUndefined`, `tainted` and
+  `proposal.summaryTemplate` (when it names a file, the text is in the capability's stored `files`, 08 §2.1, not
+  read from the pack directory) in the sandboxed environment with `StrictUndefined`, `tainted` and
   `taint_sources` as passed to `offer`, `expires_at = now + AEP_PROPOSAL_TTL_S`. Audit `proposal.offered`
   (capability, argument hash, taint).
 - **Where proposals surface.** `CapabilityResult` carries them from the agent to the caller. The response
@@ -1132,7 +1169,7 @@ as their own request. Scenario T19.
   compound request. For an agent run as a task of a planner plan they are discarded and counted as `dropped`
   with reason `not_top_level`. `arguments` in the response are display-redacted with the capability's
   `redactInputFields`.
-- **`consume(proposal_id, ctx, request_id)`** — step 7 of the handler: `update … set status = 'used',
+- **`consume(conn, *, tenant_id, subject_id, proposal_id, request_id)`** — the `ProposalStore` port of WP-2.1, which already calls it inside the accepting transaction (on that transaction's connection, after the idempotency row is won; a repeat of the same key never calls it, and a refusal rolls the whole acceptance back). This work package supplies the implementation, which must therefore run on the `conn` it is given and open no session of its own. It is step 7 of the handler: `update … set status = 'used',
   used_request_id = … where proposal_id = … and tenant_id = … and subject_id = … and status = 'offered' and
   expires_at > now returning …`. No row: distinguish by a second read — not the caller's or absent →
   `resource.not_found`; otherwise `conflict.state`. Recompute the argument hash and compare
@@ -1180,7 +1217,7 @@ only `1042` does not ground `SKU-1042`; one containing `SKU-1042` does); `test_f
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_proposal_validation.py \
   tests/unit/test_agent_proposals.py tests/unit/test_plan_grounding.py tests/integration/test_proposals.py \
   tests/security/test_proposals.py
-uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
+AEP_ENV=dev uv run aep registry validate ../domain_packs/sample_pack                     # 0 errors, 0 warnings
 make aep-durable-up && cd aep && uv run pytest -m "e2e and durable" tests/e2e/test_scenarios.py -k t19
 ```
 

@@ -1,0 +1,39 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: rt_api.analytics_compare
+  version: 1.0.0
+  owner: platform-samples
+  title: Compare two figures
+  description: Compare two figures.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: http://api:8000/api/compare
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/compare-in.json
+  outputSchema: schemas/compare-out.json
+  permission: rt.analytics.compare
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.rt_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

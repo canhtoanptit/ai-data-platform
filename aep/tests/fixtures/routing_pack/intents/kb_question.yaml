@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.kb_question
+  version: 1.0.0
+  owner: platform-samples
+  title: Company documents
+  description: The user asks what the company's documents say.
+spec:
+  strategy: single
+  capabilities:
+  - rt.kb.search
+  examples:
+  - What is our refund policy?
+  - How long do I have to return a damaged item?
+  - Tell me about the leave policy
+  - How many days of annual leave do I get?
+  - What does the policy say about refunds?
+  - Is a damaged item refunded in full?
+  - Where can I read the leave policy?
+  - What is the policy on returns?
+  negativeExamples: []
+  patterns:
+  - \b(policy|policies|refund|refunds)\b
+  excludePatterns: []
+  entities: []

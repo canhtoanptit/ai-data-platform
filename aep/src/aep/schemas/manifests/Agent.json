@@ -1,0 +1,211 @@
+{
+  "$defs": {
+    "AgentLimits": {
+      "additionalProperties": false,
+      "properties": {
+        "maxRuntimeSeconds": {
+          "default": 90,
+          "minimum": 1,
+          "title": "Maxruntimeseconds",
+          "type": "integer"
+        },
+        "maxSteps": {
+          "default": 8,
+          "minimum": 1,
+          "title": "Maxsteps",
+          "type": "integer"
+        },
+        "maxToolCalls": {
+          "default": 10,
+          "minimum": 1,
+          "title": "Maxtoolcalls",
+          "type": "integer"
+        }
+      },
+      "title": "AgentLimits",
+      "type": "object"
+    },
+    "AgentMemory": {
+      "additionalProperties": false,
+      "properties": {
+        "longTermMemory": {
+          "default": false,
+          "title": "Longtermmemory",
+          "type": "boolean"
+        },
+        "sessionMemory": {
+          "default": false,
+          "title": "Sessionmemory",
+          "type": "boolean"
+        }
+      },
+      "title": "AgentMemory",
+      "type": "object"
+    },
+    "AgentSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "allowedCapabilities": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Allowedcapabilities",
+          "type": "array"
+        },
+        "context": {
+          "items": {
+            "$ref": "#/$defs/ContextCall"
+          },
+          "title": "Context",
+          "type": "array"
+        },
+        "inputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Inputschema"
+        },
+        "limits": {
+          "$ref": "#/$defs/AgentLimits"
+        },
+        "mayPropose": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Maypropose",
+          "type": "array"
+        },
+        "memory": {
+          "$ref": "#/$defs/AgentMemory"
+        },
+        "modelProfile": {
+          "title": "Modelprofile",
+          "type": "string"
+        },
+        "outputSchema": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Outputschema"
+        },
+        "prompt": {
+          "title": "Prompt",
+          "type": "string"
+        },
+        "purpose": {
+          "title": "Purpose",
+          "type": "string"
+        }
+      },
+      "required": [
+        "purpose",
+        "modelProfile",
+        "prompt"
+      ],
+      "title": "AgentSpec",
+      "type": "object"
+    },
+    "ContextCall": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          },
+          "title": "Arguments",
+          "type": "object"
+        },
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability"
+      ],
+      "title": "ContextCall",
+      "type": "object"
+    },
+    "JsonValue": {},
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "Agent",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/AgentSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "AgentManifest",
+  "type": "object"
+}

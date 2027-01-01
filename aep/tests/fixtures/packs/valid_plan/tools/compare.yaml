@@ -1,0 +1,38 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: analytics_api.compare
+  version: 1.0.0
+  owner: platform-samples
+  title: analytics_api.compare
+  description: Tool analytics_api.compare.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: http://api:8000/api/compare
+    headers: {}
+    responseMapping: {}
+  inputSchema: schemas/compare-in.json
+  outputSchema: schemas/compare-out.json
+  permission: analytics.compare
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.sales
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

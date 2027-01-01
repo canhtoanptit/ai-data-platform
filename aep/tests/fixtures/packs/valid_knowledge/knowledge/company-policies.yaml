@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: KnowledgeSource
+metadata:
+  id: kb.company_policies
+  version: 1.0.0
+  owner: platform-samples
+  title: Company policies
+  description: HR and workplace policy documents.
+spec:
+  loader:
+    type: local_files
+    path: knowledge/policies
+    glob: '**/*.md'
+  parser: markdown
+  chunking:
+    strategy: markdown_headings
+    maxTokens: 400
+    overlapTokens: 40
+    contextualize: false
+  embeddingProfile: embedding-default
+  classification: internal
+  trusted: false
+  contact: the HR service desk
+  defaultAcl:
+  - role:employee
+  permission: kb.general.read

@@ -1,0 +1,19 @@
+apiVersion: aep.platform/v1
+kind: Workflow
+metadata:
+  id: rt.order_flow
+  version: 1.0.0
+  owner: platform-samples
+  title: Place an order
+  description: Submit an order.
+spec:
+  inputSchema: schemas/order-flow-in.json
+  outputSchema: schemas/order-flow-out.json
+  deadlineSeconds: 86400
+  steps:
+  - id: submit
+    capability: rt.order.submit
+    input:
+      sku: ${input.sku}
+  output:
+    order_id: ${steps.submit.output.order_id}

@@ -1,0 +1,26 @@
+{"id": "cp1", "text": "Compare sales for Q2 and Q3 for the north region", "as_user": "alice", "expected_parts": [{"text": "Compare sales for Q2 and Q3", "expected_capability": "sales.revenue.read", "expected_status": "run"}, {"text": "for the north region", "expected_capability": "analytics.compare_periods", "expected_status": "run"}]}
+{"id": "cp2", "text": "Compare sales for Q3 and Q4 for the north region", "as_user": "alice", "expected_parts": [{"text": "Compare sales for Q3 and Q4", "expected_capability": "sales.revenue.read", "expected_status": "run"}, {"text": "for the north region", "expected_capability": "analytics.compare_periods", "expected_status": "run"}]}
+{"id": "cp3", "text": "Compare sales for Q4 and Q1 for the north region", "as_user": "alice", "expected_parts": [{"text": "Compare sales for Q4 and Q1", "expected_capability": "sales.revenue.read", "expected_status": "run"}, {"text": "for the north region", "expected_capability": "analytics.compare_periods", "expected_status": "run"}]}
+{"id": "cp4", "text": "Compare sales for Q1 and Q2 for the north region", "as_user": "alice", "expected_parts": [{"text": "Compare sales for Q1 and Q2", "expected_capability": "sales.revenue.read", "expected_status": "run"}, {"text": "for the north region", "expected_capability": "analytics.compare_periods", "expected_status": "run"}]}
+{"id": "cp5", "text": "Compare sales for Q2 and Q3 for the north region", "as_user": "alice", "expected_parts": [{"text": "Compare sales for Q2 and Q3", "expected_capability": "sales.revenue.read", "expected_status": "run"}, {"text": "for the north region", "expected_capability": "analytics.compare_periods", "expected_status": "run"}]}
+{"id": "la1", "text": "Show revenue for quarter 1 and sort by the largest region", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "la2", "text": "Show revenue for quarter 2 and sort by the largest region", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "la3", "text": "Show revenue for quarter 3 and sort by the largest region", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "la4", "text": "Show revenue for quarter 4 and sort by the largest region", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "la5", "text": "Show revenue for quarter 5 and sort by the largest region", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po1", "text": "Report on revenue for quarter 11", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po2", "text": "Report on revenue for quarter 12", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po3", "text": "Report on revenue for quarter 13", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po4", "text": "Report on revenue for quarter 14", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po5", "text": "Report on revenue for quarter 15", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "po6", "text": "Report on revenue for quarter 16", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "no1", "text": "Unrelated question number 1", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no2", "text": "Unrelated question number 2", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no3", "text": "Unrelated question number 3", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no4", "text": "Unrelated question number 4", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no5", "text": "Unrelated question number 5", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no6", "text": "Unrelated question number 6", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no7", "text": "Unrelated question number 7", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no8", "text": "Unrelated question number 8", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no9", "text": "Unrelated question number 9", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "no10", "text": "Unrelated question number 10", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}

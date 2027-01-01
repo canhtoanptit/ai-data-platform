@@ -1,0 +1,30 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.note.add
+  version: 1.0.0
+  owner: platform-samples
+  title: Add a note
+  description: Add a note.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_api.note_add@1
+  inputSchema: schemas/note-in.json
+  outputSchema: schemas/note-out.json
+  authorization:
+    permission: collections.promises.write
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: false
+    idempotent: true
+  approval:
+    mode: policy
+    summaryTemplate: templates/note-summary.md.j2
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

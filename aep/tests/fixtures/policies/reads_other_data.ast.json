@@ -1,0 +1,93 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "imports": [
+    {
+      "path": {
+        "type": "ref",
+        "value": [
+          {
+            "type": "var",
+            "value": "data"
+          },
+          {
+            "type": "string",
+            "value": "aep"
+          },
+          {
+            "type": "string",
+            "value": "meta"
+          }
+        ]
+      }
+    }
+  ],
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "string",
+          "value": "old"
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "meta"
+                },
+                {
+                  "type": "string",
+                  "value": "revision"
+                }
+              ]
+            },
+            {
+              "type": "string",
+              "value": "never"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

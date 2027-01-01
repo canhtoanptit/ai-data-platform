@@ -1,0 +1,26 @@
+apiVersion: aep.platform/v1
+kind: Agent
+metadata:
+  id: sample.briefing_agent
+  version: 2.1.0
+  owner: platform-samples
+  title: Briefing agent
+  description: Writes a short briefing for a location from its current weather and the latest sales revenue.
+spec:
+  purpose: Brief a person on one location's current weather and the latest quarter's sales revenue
+  modelProfile: general-reasoning
+  prompt: prompts/briefing-agent.md
+  allowedCapabilities:
+    - weather.current.read
+    - sales.revenue.read
+  context: []
+  mayPropose: []
+  inputSchema: schemas/briefing-input.json
+  outputSchema: schemas/briefing-output.json
+  limits:
+    maxSteps: 4
+    maxToolCalls: 4
+    maxRuntimeSeconds: 30
+  memory:
+    sessionMemory: false
+    longTermMemory: false

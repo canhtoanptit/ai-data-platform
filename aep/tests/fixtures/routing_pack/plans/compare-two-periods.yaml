@@ -1,0 +1,23 @@
+request: Compare sales for Q2 and Q3
+entities:
+  periods:
+  - 2026-Q2
+  - 2026-Q3
+tasks:
+- task_id: first
+  capability_id: rt.sales.read
+  input:
+    period: 2026-Q2
+- task_id: second
+  capability_id: rt.sales.read
+  input:
+    period: 2026-Q3
+- task_id: compare
+  capability_id: rt.analytics.compare
+  input_bindings:
+    previous:
+      task_id: first
+      path: $.revenue
+    current:
+      task_id: second
+      path: $.revenue

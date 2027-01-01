@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: rt.compare_periods
+  version: 1.0.0
+  owner: platform-samples
+  title: Compare periods
+  description: The user compares a figure between periods.
+spec:
+  strategy: plan
+  capabilities:
+  - rt.sales.read
+  - rt.analytics.compare
+  examples:
+  - Compare sales for Q2 and Q3
+  - How did Q1 revenue differ from Q2
+  - Compare revenue between Q3 and Q4
+  - Show me Q2 versus Q3 sales
+  - Revenue Q1 against Q4
+  - Compare the Q2 and the Q4 revenue figures
+  - Difference in sales between Q1 and Q3
+  - Q3 revenue compared with Q2
+  negativeExamples: []
+  patterns:
+  - \b(compare|compared|versus|against|difference)\b
+  excludePatterns: []
+  entities:
+  - name: periods
+    type: rt.quarter
+    required: true
+    many: true
+    prompt:
+      en: Which periods?
+  planExamples:
+  - plans/compare-two-periods.yaml

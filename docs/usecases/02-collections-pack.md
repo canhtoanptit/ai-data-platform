@@ -1,8 +1,9 @@
 # Use Case 02 — Collections Intelligence
 
 The first business use case on the platform, and the one that turns this repository's existing data platform
-into a governed assistant. It is delivered entirely as a domain pack, `domain_packs/collections_pack`, plus
-changes to three existing components that the pack depends on (Cube, the collections API, the portal).
+into a governed assistant. It is delivered entirely as a domain pack, `usecases/collections/pack` (pack id `collections_pack`), outside the platform's tree, plus
+changes to three existing components that the pack depends on (Cube, the collections API, the portal). It reaches a running platform as a release, and its systems over the network
+by the names its manifests list ([ADR-027](../decisions/ADR-027-platform-and-use-cases-apart.md); §2.1).
 
 Platform references: [01-architecture](../platform/01-architecture.md),
 [08-domain-pack-sdk](../platform/08-domain-pack-sdk.md), [04-security-governance](../platform/04-security-governance.md).
@@ -96,6 +97,28 @@ screens, and routing them through an assistant would add latency for nothing. Th
 calls. Everything conversational goes through the platform.
 
 ---
+
+
+### 2.1 Where the use case lives, and how it reaches a platform
+
+```
+usecases/collections/
+  pack/                    the domain pack (pack.yaml, intents/, capabilities/, semantic/, tools/, …), pack id collections_pack
+  compose.yml              the systems it needs — cube, and a setup for the warehouse role Cube reads with — merged over the demonstration application's compose file
+  tests/unit/              the pack's own tests, with aep.sdk.testing; only aep-sdk installed
+  tests/e2e/               end-to-end tests through aep-client against a running platform, as alice, bob, erin and dave (the personas of §1; `olga`, the use case's owner, appears only on the console's Quality page)
+  README.md
+.github/workflows/collections.yml
+api/  cube/  anz_banking/  web/      the demonstration application's parts that this use case changes (unchanged locations; M9 work packages)
+```
+
+- **Delivery.** `make collections-release`: `aepctl pack build`, `aepctl release submit`, then the evaluation and containment checks (`aepctl eval run --release … --wait`, `aepctl release check … --wait`), then review and activation by people in the console, then the pack is enabled for the tenant. In development `make collections-release-dev` does the same with a development version and takes the release through review and activation as the seeded `carol` and `frank`, and only where the platform reports `dev`. A release carries the manifests; the pack's policy reaches the policy engine through the deployment's bundle build (`make aep-policies`, with this pack named in `AEP_EXTRA_PACK_DIRS`), and the pack has no Python. The
+  platform's autoloader never loads this pack. The pack is manifest-only (no `pythonPackage`), so a release is all it needs.
+- **Its systems.** `make collections-up` starts the demonstration application's `postgres`, `api` and `web` with `usecases/collections/compose.yml` merged over them: `cube` is added, and `api`, `cube` and `web` join the platform's network
+  `aep-usecases` under the aliases `collections-api`, `collections-cube` and `collections-web`. The manifests list `collections-api:8000` and `collections-cube:4000`; the operator admits both names in `AEP_INTERNAL_HOSTS` (may be called) and in `AEP_FIRST_PARTY_HOSTS` (may be sent the platform's transaction token: the semantic model's `baseUrl` and the Cube tools' `transaction_token` validate only against it)
+  (`.env` locally). The API and Cube verify the platform's transaction tokens against `http://aep-api:8100/v1/.well-known/jwks.json` and Keycloak's tokens against `http://keycloak:8080/realms/aep/protocol/openid-connect/certs`, both on that network.
+- **Its dependencies on the platform** are the SDK wheel (`aep-sdk`) and the public interface (through `aep-client` and `aepctl`). Its CI runs its own tests (the pack's unit tests, `opa test`, the bundle build) without the platform's tree; the end-to-end tests run on a developer's machine against the local stack.
+- **Its warehouse role.** The role Cube reads the marts with (`cube_reader`), its grants and the dbt hook that keeps them are this use case's (WP-9.1); the platform's `init-aep.sh` no longer creates them.
 
 ## 3. Capability catalogue
 
@@ -288,7 +311,9 @@ curation in §4.4.
 
 ### 4.2 Local configuration
 
-Cube runs in the `aep` Compose profile against the local Postgres with a read-only role (`cube_reader`), dev
+Cube runs in the use case's own compose file (`usecases/collections/compose.yml`, merged over the
+demonstration application's; WP-9.1, 07 §2.6) against that application's Postgres with a read-only role
+(`cube_reader`) the use case creates there, dev
 mode **off**, and verifies platform transaction tokens (07 §2.3). Its two existing models are updated and a
 view and a configuration file are added:
 
@@ -467,7 +492,7 @@ assistant works in — and three declarative tools on it. Everything that makes 
 platform's semantic query service (02 §11.6, 05 §9.1).
 
 ```yaml
-# domain_packs/collections_pack/semantic/metrics.yaml
+# usecases/collections/pack/semantic/metrics.yaml
 apiVersion: aep.platform/v1
 kind: SemanticModel
 metadata:
@@ -478,7 +503,7 @@ metadata:
   description: Case volumes, delinquent amounts, cure, promise-to-pay and contact rates by team, bucket, product, status and opening date.
 spec:
   provider: cube
-  connection: { baseUrl: "http://cube:4000", view: collections, audience: cube }
+  connection: { baseUrl: "http://collections-cube:4000", view: collections, audience: cube }
   classification: confidential
   callerAttributes: [team]
   measures:
@@ -564,7 +589,7 @@ wording, so "Which team has the highest cure rate?" — a benchmark question —
 **The three tools** are manifests only. One in full:
 
 ```yaml
-# domain_packs/collections_pack/tools/cube_query.yaml
+# usecases/collections/pack/tools/cube_query.yaml
 apiVersion: aep.platform/v1
 kind: Tool
 metadata:
@@ -596,7 +621,7 @@ spec:
           - { group: collections_manager,   permission: collections.pii.read_all }
           - { group: collections_team_lead, permission: collections.pii.read }
           - { group: collections_analyst,   permission: collections.metrics.read }
-    egress: { allowedHosts: [cube] }
+    egress: { allowedHosts: ["collections-cube:4000"] }   # the port of the model's baseUrl (05 §9)
 ```
 
 | Tool | Operation | `outputTrust` | Timeout | Capability |
@@ -640,7 +665,7 @@ a second tenant is given the pack.
 ## 5. The analyst agent
 
 ```yaml
-# domain_packs/collections_pack/agents/analyst.yaml
+# usecases/collections/pack/agents/analyst.yaml
 apiVersion: aep.platform/v1
 kind: Agent
 metadata:
@@ -738,7 +763,7 @@ resolves periods), do arithmetic (the tool returns differences and shares), or d
 ## 6. Collections API tools
 
 Declarative `http` tools — no Python — against the existing service, all with
-`auth: { mode: transaction_token, audiences: [collections-api] }` and `egress.allowedHosts: [api]`. Their
+`auth: { mode: transaction_token, audiences: [collections-api] }` and `egress.allowedHosts: ["collections-api:8000"]`. Their
 `auth.groups` map is the same three levels as the semantic tools' plus
 `{ group: data_steward, permission: collections.ingest.request }`, with `match: all`: the API, unlike Cube,
 takes the highest level present and treats `data_steward` separately (§10).
@@ -961,7 +986,7 @@ next to the data, where they apply to every caller — the assistant, the dashbo
 | Ingest split | `POST /api/ingest/stage` (validate + stage → `staged_file_id`, row count, columns, SHA-256 checksum); `GET /api/ingest/staged/{id}`; `POST /api/ingest/runs` (body `{table, staged_file_id, checksum}`, header `Idempotency-Key`; verifies the checksum; triggers the DAG). The existing `GET /api/ingest/runs/{id}` gains `terminal: bool` and a `dbt` summary. The old one-shot `POST /api/ingest` is removed. |
 | Per-user rate limit | `slowapi` key function changes from client IP to the token subject. |
 | `/api/chat` | Marked deprecated in step 1; removed in step 3 of §13. |
-| Open development mode | `AUTH_MODE=disabled` keeps the zero-credential quick start working when the `aep` profile is not running. Refused unless `APP_ENV=dev`. |
+| Open development mode | `AUTH_MODE=disabled` keeps the zero-credential quick start working when the platform is not running. Refused unless `APP_ENV=dev`. |
 
 The API stays synchronous and keeps its own dependency set. It verifies tokens with PyJWT directly; it does not
 import anything from `aep`.

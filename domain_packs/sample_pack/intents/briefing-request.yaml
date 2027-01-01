@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: sample.briefing_request
+  version: 1.5.0
+  owner: platform-samples
+  title: Location briefing
+  description: The user asks for a short briefing on one location, its weather and the latest sales revenue.
+spec:
+  strategy: single
+  capabilities:
+    - sample.briefing.create
+  notFor: A weather question alone, a comparison of sales between quarters, or a briefing on a topic that is not a place.
+  examples:
+    - Give me a briefing for Hanoi
+    - Brief me on Da Nang
+    - I need a briefing on Saigon
+    - Prepare a short briefing for Hanoi
+    - Can I get a morning briefing for Da Nang?
+    - Briefing for Ho Chi Minh City please
+    - Brief me on Hanoi before my meeting
+    - Put together a location briefing for Danang
+  negativeExamples:
+    - Brief me on the new expense policy
+  patterns:
+    - \bbriefing\b
+    - \bbrief me\b
+  excludePatterns: []
+  entities:
+    - name: location
+      type: sample.location
+      required: true
+      mapsTo: location
+      prompt:
+        en: Which location should the briefing cover?

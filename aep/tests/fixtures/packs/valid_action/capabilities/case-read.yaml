@@ -1,0 +1,27 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.case.read
+  version: 1.0.0
+  owner: platform-samples
+  title: Read a case
+  description: Read a case.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_api.case_read@1
+  inputSchema: schemas/case-in.json
+  outputSchema: schemas/case-out.json
+  authorization:
+    permission: collections.case.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

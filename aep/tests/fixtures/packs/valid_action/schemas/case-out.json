@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "case_id": {
+      "type": "string"
+    },
+    "case_version": {
+      "type": "integer"
+    },
+    "status": {
+      "type": "string"
+    },
+    "open": {
+      "type": "boolean"
+    }
+  },
+  "required": [
+    "case_id",
+    "case_version",
+    "status",
+    "open"
+  ]
+}

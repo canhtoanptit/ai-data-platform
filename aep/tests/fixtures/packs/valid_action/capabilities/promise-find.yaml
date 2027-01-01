@@ -1,0 +1,27 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: collections.promise.find
+  version: 1.0.0
+  owner: platform-samples
+  title: Find a promise
+  description: Find a promise.
+spec:
+  domain: collections
+  executionType: tool
+  routable: false
+  implementation:
+    toolRef: collections_api.promise_find@1
+  inputSchema: schemas/promise-find-input.json
+  outputSchema: schemas/promise-find-output.json
+  authorization:
+    permission: collections.case.read
+  risk:
+    tier: R0
+    idempotent: true
+  approval:
+    mode: none
+  data:
+    classification: confidential
+  response:
+    mode: passthrough

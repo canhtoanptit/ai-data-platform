@@ -1,0 +1,56 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "default": true,
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "value": {
+          "type": "set",
+          "value": [
+            {
+              "type": "string",
+              "value": "always"
+            }
+          ]
+        },
+        "assign": true
+      },
+      "body": [
+        {
+          "index": 0,
+          "generated": true,
+          "terms": {
+            "type": "boolean",
+            "value": true
+          }
+        }
+      ]
+    }
+  ]
+}

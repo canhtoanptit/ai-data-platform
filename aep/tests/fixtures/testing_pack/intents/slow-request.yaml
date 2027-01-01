@@ -1,0 +1,32 @@
+apiVersion: aep.platform/v1
+kind: Intent
+metadata:
+  id: testing.slow_request
+  version: 1.0.0
+  owner: platform-tests
+  title: Run the slow tool
+  description: The user asks the slow testing tool to wait for a number of seconds.
+spec:
+  strategy: single
+  capabilities:
+  - testing.slow.run
+  examples:
+  - slow 1
+  - slow 0.5 please
+  - run slow for 2 seconds
+  - go slow 0.25
+  - slow for 0.1
+  - please be slow 3
+  - slow it down by 0.75
+  - take it slow 1.5
+  negativeExamples: []
+  patterns:
+  - \bslow\b
+  excludePatterns: []
+  entities:
+  - name: seconds
+    type: platform.number
+    required: true
+    mapsTo: seconds
+    prompt:
+      en: For how many seconds?

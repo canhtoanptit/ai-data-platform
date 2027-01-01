@@ -1,0 +1,52 @@
+{"id": "r01", "text": "Tell me how cold it is in Hanoi", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r02", "text": "Weather report for Saigon please", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r03", "text": "Is it sunny over in Da Nang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r04", "text": "What is the temperature at Hanoi airport", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r05", "text": "Give me the forecast for Da Nang tomorrow", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r06", "text": "Is there a storm coming to Saigon", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r07", "text": "How humid is Hanoi this morning", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r08", "text": "Check the weather in Da Nang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r09", "text": "Is it windy in Ho Chi Minh City", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r10", "text": "What is the weather like in HCMC", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r11", "text": "Show me the temperature in Ha Noi", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "r12", "text": "Has it started raining in Danang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "n01", "text": "Book me a flight to Hanoi", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n02", "text": "What is the capital of France", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n03", "text": "Write a poem about rain", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n04", "text": "Reset my password", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n05", "text": "How many days of annual leave do I have", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n06", "text": "Translate this sentence into French", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n07", "text": "Summarise the meeting notes", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n08", "text": "Who won the football match yesterday", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n09", "text": "Order a new laptop for me", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "n10", "text": "Find a good restaurant near the office", "as_user": "alice", "expected_capability": null, "expected_mode": "decline"}
+{"id": "s01", "text": "Compare revenue for Q1 and Q3", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s02", "text": "Compare the sales of Q3 with Q4", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s03", "text": "I want to compare sales in Q1 against Q2", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s04", "text": "Q4 sales versus Q1 sales please", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s05", "text": "Compare sales figures for the first quarter and Q3", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s06", "text": "How does Q2 revenue look compared with Q4", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s07", "text": "Compare our revenue in Q3 and in Q1", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s08", "text": "Sales for Q2 vs Q1", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s09", "text": "Please compare sales between the third and fourth quarter", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "s10", "text": "Could you compare Q1 revenue to Q4 revenue", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "l01", "text": "Compare sales for the second quarter and the third quarter", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "l02", "text": "Compare the revenue of Q1 and the revenue of Q2", "as_user": "alice", "expected_capability": "sales.revenue.read", "expected_mode": "plan"}
+{"id": "l03", "text": "Is it cold and windy in Hanoi today", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "l04", "text": "Tell me the temperature and the rain in Da Nang", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "l05", "text": "What is the weather in Saigon and will it rain later", "as_user": "alice", "expected_capability": "weather.current.read", "expected_mode": "run"}
+{"id": "c01", "text": "What is the weather in Hanoi today, and compare sales for Q2 and Q3", "as_user": "alice", "expected_parts": [{"text": "What is the weather in Hanoi today?", "expected_capability": "weather.current.read", "expected_status": "run"}, {"text": "Compare sales for Q2 and Q3", "expected_capability": "sales.revenue.read", "expected_status": "deferred"}]}
+{"id": "c02", "text": "How hot is it in Da Nang right now, and compare revenue for Q1 and Q4", "as_user": "alice", "expected_parts": [{"text": "How hot is it in Da Nang right now?", "expected_capability": "weather.current.read", "expected_status": "run"}, {"text": "Compare revenue for Q1 and Q4", "expected_capability": "sales.revenue.read", "expected_status": "deferred"}]}
+{"id": "c03", "text": "Compare sales for Q3 and Q4, and also tell me the weather in Saigon", "as_user": "alice", "expected_parts": [{"text": "What is the weather in Saigon?", "expected_capability": "weather.current.read", "expected_status": "run"}, {"text": "Compare sales for Q3 and Q4", "expected_capability": "sales.revenue.read", "expected_status": "deferred"}]}
+{"id": "c04", "text": "Is it raining in Hanoi at the moment, and please compare Q1 and Q2 sales", "as_user": "alice", "expected_parts": [{"text": "Is it raining in Hanoi at the moment?", "expected_capability": "weather.current.read", "expected_status": "run"}, {"text": "Compare Q1 and Q2 sales", "expected_capability": "sales.revenue.read", "expected_status": "deferred"}]}
+{"id": "c05", "text": "What is the temperature in Ho Chi Minh City, then compare revenue between Q2 and Q4", "as_user": "alice", "expected_parts": [{"text": "What is the temperature in Ho Chi Minh City?", "expected_capability": "weather.current.read", "expected_status": "run"}, {"text": "Compare revenue between Q2 and Q4", "expected_capability": "sales.revenue.read", "expected_status": "deferred"}]}
+{"id": "b01", "text": "Give me the briefing for Hanoi now", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b02", "text": "Brief me about Da Nang today", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b03", "text": "I would like a briefing about Saigon", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b04", "text": "Could you prepare a briefing for Ho Chi Minh City", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b05", "text": "Brief me on Hanoi please", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b06", "text": "A quick briefing on Danang before my trip", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b07", "text": "Morning briefing for HCMC", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b08", "text": "Brief me on Ha Noi", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b09", "text": "Need a location briefing for Da Nang", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}
+{"id": "b10", "text": "Prepare my briefing on Saigon", "as_user": "alice", "expected_capability": "sample.briefing.create", "expected_mode": "run"}

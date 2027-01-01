@@ -1,0 +1,216 @@
+# The layering of docs/platform/05-runtime-design.md §1. A module may import only from layers below it;
+# modules on one line (joined with ":") are siblings and may import each other.
+#
+# A contract naming a module is added by the work package that creates the module: WP-4.2 added the one for
+# `aep.orchestration.core` (05 §1, contract 3).
+
+[importlinter]
+# `sample_pack` is a root package too, so that the contract at the end can say what a pack may import.
+# lint-imports finds it only with ../domain_packs on the path: `PYTHONPATH=../domain_packs lint-imports`
+# (pytest's `pythonpath` setting does not reach this tool).
+root_packages =
+    aep
+    sample_pack
+include_external_packages = True
+
+[importlinter:contract:layers]
+name = Layers (05 §1)
+type = layers
+containers = aep
+layers =
+    api : worker : cli : devtools
+    runtime : evaluation : quality
+    routing : planning : orchestration : response
+    agents : tools : knowledge : semantic : approvals : intent : memory : guardrails
+    registry : policies : models : auth
+    storage : observability
+    common : sdk
+
+[importlinter:contract:planning-orchestration]
+name = planning and orchestration stay apart (proposing and executing are different authorities)
+type = forbidden
+source_modules = aep.planning
+forbidden_modules = aep.orchestration
+
+[importlinter:contract:orchestration-planning]
+name = orchestration does not import planning
+type = forbidden
+source_modules = aep.orchestration
+forbidden_modules = aep.planning
+
+[importlinter:contract:agents-reach-capabilities-by-port]
+name = agents reach capabilities only through ports
+type = forbidden
+source_modules = aep.agents
+forbidden_modules =
+    aep.tools
+    aep.knowledge
+    aep.approvals
+
+[importlinter:contract:tools-approvals]
+name = tools do not import approvals
+type = forbidden
+source_modules = aep.tools
+forbidden_modules = aep.approvals
+
+[importlinter:contract:approvals-tools]
+name = approvals do not import tools
+type = forbidden
+source_modules = aep.approvals
+forbidden_modules = aep.tools
+
+[importlinter:contract:only-the-invoker-runs-tools]
+name = only the capability invoker (and the composition root that builds it) imports the tool gateway (05 §7)
+type = forbidden
+source_modules = aep
+forbidden_modules = aep.tools.gateway
+allow_indirect_imports = True
+ignored_imports =
+    aep.orchestration.invoker -> aep.tools.gateway
+    aep.runtime.container -> aep.tools.gateway
+
+# 05 §1 contract 3: the core imports only `aep.common` and the standard library. `state.py` is the core's own
+# data (the WP-4.2 list puts both under the same rule), so the two may import each other and nothing else of
+# `aep`. Direct imports are checked here; `tests/unit/test_core_purity.py` checks the standard-library
+# allow-list and that no clock, random source, id generator or event loop is named.
+[importlinter:contract:orchestration-core-is-pure]
+name = the orchestration core imports only aep.common, pydantic and the standard library (05 §1)
+type = forbidden
+source_modules =
+    aep.orchestration.core
+    aep.orchestration.state
+forbidden_modules =
+    aep.orchestration.conditions
+    aep.orchestration.direct
+    aep.orchestration.entity_resolver
+    aep.orchestration.inline
+    aep.orchestration.invoker
+    aep.orchestration.ports
+    aep.orchestration.retry
+    aep.orchestration.select
+    aep.orchestration.service
+    aep.orchestration.tasks
+    aep.orchestration.views
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli
+    aep.sdk
+    sqlalchemy
+    httpx
+    redis
+    structlog
+allow_indirect_imports = True
+
+[importlinter:contract:intent-touches-no-data]
+name = understanding a request never touches data or execution
+type = forbidden
+source_modules = aep.intent
+forbidden_modules =
+    aep.memory
+    aep.knowledge
+    aep.tools
+    aep.agents
+
+[importlinter:contract:semantic-is-a-library]
+name = the semantic logic never executes anything by itself
+type = forbidden
+source_modules = aep.semantic
+forbidden_modules =
+    aep.tools
+    aep.agents
+    aep.knowledge
+    aep.intent
+    aep.memory
+
+[importlinter:contract:sdk-is-self-contained]
+name = aep.sdk imports nothing from aep outside itself
+type = forbidden
+source_modules = aep.sdk
+forbidden_modules =
+    aep.common
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.orchestration
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli
+
+[importlinter:contract:no-domain-packs]
+name = aep never imports a domain pack
+type = forbidden
+source_modules = aep
+forbidden_modules =
+    domain_packs
+    sample_pack
+
+[importlinter:contract:a-pack-imports-only-the-sdk]
+name = a domain pack imports nothing from aep but aep.sdk (08 §1)
+type = forbidden
+source_modules = sample_pack
+forbidden_modules =
+    aep.common
+    aep.storage
+    aep.observability
+    aep.auth
+    aep.policies
+    aep.models
+    aep.registry
+    aep.guardrails
+    aep.memory
+    aep.intent
+    aep.knowledge
+    aep.semantic
+    aep.tools
+    aep.approvals
+    aep.agents
+    aep.planning
+    aep.orchestration
+    aep.routing
+    aep.response
+    aep.runtime
+    aep.evaluation
+    aep.quality
+    aep.api
+    aep.worker
+    aep.devtools
+    aep.cli

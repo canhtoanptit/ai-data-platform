@@ -1,0 +1,39 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: rt_api.order_submit
+  version: 1.0.0
+  owner: platform-samples
+  title: Submit an order
+  description: Submit an order.
+spec:
+  implementation:
+    type: http
+    method: POST
+    urlTemplate: http://api:8000/api/order
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/order-in.json
+  outputSchema: schemas/order-out.json
+  permission: rt.orders.submit
+  sideEffect: true
+  idempotent: true
+  riskTier: R3
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 10
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 120
+  idempotency:
+    supported: true
+  connector:
+    identity: connector.rt_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

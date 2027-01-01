@@ -20,7 +20,7 @@ steps belong to it.
 
 | Work package | Builds | Size | Depends on |
 |---|---|---|---|
-| WP-11.1 | What a console needs from the interface: the caller's work, lists, reports, a search for a request, and the policy and permission the owner's reads need | L, three parts | WP-8.2 |
+| WP-11.1 | What a console needs from the interface: the caller's work, lists, reports, a search for a request, and the policy and permission the owner's reads need | L, three parts | WP-8.2, WP-8.4 |
 | WP-11.2 | Decisions under a sign-in — baseline approval and the rule on the release transition, the two exports (audited, and not on the table) — the one table of calls that need a recent sign-in, three kinds of notice | M, two parts | WP-11.1 |
 | WP-11.3 | The console's server (sessions, the proxy, the headers), the web application's shell, the renderer, *My work* | L, two parts | WP-11.1 |
 | WP-11.4 | *Ask* and *Approvals* | L | WP-11.3 |
@@ -29,8 +29,8 @@ steps belong to it.
 | WP-11.7 | *Access*, *Settings*, *Changes*, *Outcomes* | L, two parts | WP-11.3, WP-11.2 |
 | WP-11.8 | *Operations*: releases, evaluation, models, tenants, tools | M | WP-11.3, WP-11.2 |
 
-M11 is numbered last and stands directly on the complete platform (WP-8.2). WP-11.1 to WP-11.5 are built
-before the collections portal (WP-9.6), which hands over to these pages. WP-11.4 to WP-11.8 do not depend
+M11 is numbered last and stands directly on the complete platform (WP-8.2) and on the committed interface description and the generated TypeScript client (WP-8.4). WP-11.1 to WP-11.5 are built
+before the collections portal (WP-9.6), which hands over to these pages. Nothing of M11 is needed by WP-9.3: a submitter reads its release's evidence through WP-8.1's `GET /v1/registry/releases/{id}/checks`. WP-11.4 to WP-11.8 do not depend
 on one another. No work package of this milestone carries a database migration.
 
 **Exit criteria**
@@ -84,7 +84,8 @@ reports (approvals, cost, guards) and the quality evidence, the packs of a tenan
 lists and documents that were reachable only from the command line, and the policy and the permission
 `platform.insights.read` that the owner's reads need. Every endpoint returns counts,
 identifiers and labels, never text, and each is the same service function the matching command already calls.
-**Size.** L, three parts · **Use the stronger model.** · **Depends on.** WP-8.2
+**Size.** L, three parts · **Use the stronger model.** · **Depends on.** WP-8.2, WP-8.4
+From its first endpoint on, every change to the interface regenerates the committed description (`make aep-openapi`) and the clients (`make aep-clients`) in the same pull request; the contract checks of 02 §1.1 apply to everything this work package adds (WP-8.4).
 **Read first.** 02 §5.8 (`/v1/me`, `/v1/me/work`), §5.11 (finding a request), §6 (the rows listed below), §12.3, §13.6, §15,
 §21.1–§21.3; 03 §4 (`domain_pack_releases`, `registry_transitions`, `model_profiles`, `tenant_packs`,
 `tenant_capability_overrides`), §8, §11 (`evaluation_runs`,
@@ -239,7 +240,7 @@ the test (so a new key fails the test until someone decides it carries no text).
 
 | Case | Asserts |
 |---|---|
-| `test_me_has_the_new_members` | `tenant`, `plane`, `auth_time`, `recent_sign_in`, `features` present with the values of the token and settings |
+| `test_me_has_the_new_members` | `tenant`, `plane`, `auth_time`, `recent_sign_in`, `features` present with the values of the token and settings; `environment` (built by WP-8.5) is still there |
 | `test_plane_is_operator_for_the_operator_tenant` | `carol` (operator permissions): `plane = "operator"`; `alice`: `tenant`; `grace` (`platform_admin` in `globex`, whose permission does not take effect): `tenant` |
 | `test_auth_time_is_null_without_one` | A token with no `auth_time` → `null`, not now |
 | `test_features_follow_the_tenant_settings` | Flipping `quality.review_enabled`, `guards.review_enabled` and `understanding.review_enabled` changes the matching member of `features` |
@@ -362,8 +363,8 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_release_changes
   tests/integration/test_insights_policy.py tests/integration/test_changes_visibility.py tests/integration/test_request_routing_title.py
 make aep-policies                                                                    # opa check --strict and opa test (part A)
 make aep-lint && make aep-test
-make aep-up && uv run aep dev seed
-uv run aep eval run --suite sample.routing --mode mock                               # creates one evaluation run (WP-7.2)
+make aep-up && AEP_ENV=dev uv run aep dev seed
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock                               # creates one evaluation run (WP-7.2)
 ALICE=$(make -s aep-token USER=alice); OLGA=$(make -s aep-token USER=olga); CAROL=$(make -s aep-token USER=carol)
 # part A
 curl -fsS localhost:8100/v1/me -H "Authorization: Bearer $ALICE" | python -m json.tool        # tenant, plane "tenant", features with understanding_review
@@ -439,7 +440,7 @@ trust tier), WP-11.1 (the policy, `ReleaseReview`, `caller_approved_a_baseline`)
 
 | File | Content |
 |---|---|
-| `aep/src/aep/api/deps.py` | WP-1.5's `require_recent_sign_in` stays. Add `AepRouter(APIRouter)`: its `get/post/put/patch/delete` take `recent_sign_in: bool \| tuple[str, str] = False` and `recent_sign_in_exempt: str \| None = None`. `True` adds `Depends(require_recent_sign_in)` and passes `openapi_extra={"x-aep-recent-sign-in": True}` to the route; `("include", "content")` adds a dependency that applies it only when that query parameter has that value and passes `{"x-aep-recent-sign-in": "when:include=content"}`; an exempt route passes `{"x-aep-recent-sign-in-exempt": <reason>}`. The marker is kept in `openapi_extra` because FastAPI copies it when `include_router` re-creates a route, while an attribute set on the route object is lost there. `recent_sign_in_of(route) -> str \| bool \| None` reads `route.openapi_extra`, and the walking test reads it from `app.routes` |
+| `aep/src/aep/api/deps.py` | WP-1.5's `require_recent_sign_in` stays, **with the refusal WP-8.5 adds to it: a person's token whose `azp` is `aepctl` is never a recent sign-in** (`AepRouter`'s dependency is that same function, so WP-8.5's `test_a_fresh_aepctl_token_is_still_not_a_recent_sign_in` must stay green). Add `AepRouter(APIRouter)`: its `get/post/put/patch/delete` take `recent_sign_in: bool \| tuple[str, str] = False` and `recent_sign_in_exempt: str \| None = None`. `True` adds `Depends(require_recent_sign_in)` and passes `openapi_extra={"x-aep-recent-sign-in": True}` to the route; `("include", "content")` adds a dependency that applies it only when that query parameter has that value and passes `{"x-aep-recent-sign-in": "when:include=content"}`; an exempt route passes `{"x-aep-recent-sign-in-exempt": <reason>}`. The marker is kept in `openapi_extra` because FastAPI copies it when `include_router` re-creates a route, while an attribute set on the route object is lost there. `recent_sign_in_of(route) -> str \| bool \| None` reads `route.openapi_extra`, and the walking test reads it from `app.routes` |
 | `aep/src/aep/api/routers/admin.py`, `admin_outcomes.py`, `guards.py`, `quality.py`, `operations.py`, `reports.py`, `aep/src/aep/knowledge/api.py`, `aep/src/aep/api/routers/registry.py` | Every router that has a route under `/v1/admin` or the release transition is built with `AepRouter`. The explicit `Depends(require_recent_sign_in)` WP-1.5 put on each write route is **removed** and replaced by `recent_sign_in=True`. The four exceptions carry `recent_sign_in_exempt="records a reviewer's own judgement"` or `="asks a question"`: `POST …/quality/reviews/{review_id}/verdict`, `POST …/understanding/reviews/{review_id}/label`, `POST …/guard-findings/{id}/verdict`, `POST /v1/admin/access/explain`. `POST /v1/registry/releases/{release_id}/transitions` gets `True`; `GET …/requests/{request_id}/record` gets `("include", "content")` — the one read; the two exports declare nothing (04 §4.7) |
 | `aep/src/aep/evaluation/baseline.py` | `approve_baseline(run_id, *, approved_by: str, reason: str, actor: ActorChain, check_submitter: Callable[[Release \| None], None]) -> BaselineResult` — the one function behind both callers: gates must have passed (`409 conflict.state` otherwise), computes `baseline_counts` with `compare` against the baseline it replaces, sets the three `baseline_*` columns, and audits `evaluation.baseline_approved` under `_platform` through `emit_platform` (run, pack, suites, `approved_by`, reason, the two counts). WP-7.2 built this module and the function; this work package adds the `check_submitter` argument (the command passes its check of the typed name, the route its check of the caller's subject id) and the route as the second caller |
 | `aep/src/aep/registry/lifecycle.py` | The lifecycle check of WP-8.1 gains one clause on `security_review → approved`: refuse with `403 policy.denied`, reason `baseline.self_approval`, when `caller_approved_a_baseline(release_id, caller.subject_id)` (WP-11.1; the baselines are those of `baselines_to_name(release_id)`). Nothing is written on a refusal |
@@ -545,7 +546,7 @@ trust tier), WP-11.1 (the policy, `ReleaseReview`, `caller_approved_a_baseline`)
 
 ### Tests
 
-`aep/tests/unit/test_recent_sign_in_table.py`: `test_every_route_matches_the_table`; `test_exempt_routes_are_exactly_the_four`;
+`aep/tests/unit/test_recent_sign_in_table.py`: `test_recent_sign_in_marker_is_exported` (moved here from WP-8.4, which cannot see a marker this work package builds: a route on the list of 02 §6 carries `x-aep-recent-sign-in` in the committed description, the description is regenerated in this pull request, and WP-8.4's route-rules snapshot gains the mark); `test_every_route_matches_the_table`; `test_a_command_line_token_fails_on_every_declared_route` (02 §6, "The command line": with a fresh `aepctl` token each declared route answers `403 client.cannot_decide` when it is not a `GET`, `401 auth.step_up_required` when it is); `test_exempt_routes_are_exactly_the_four`;
 `test_conditional_declaration_applies_only_with_include_content`; `test_a_new_admin_write_without_a_declaration_fails`
 (adds a throw-away route to a copy of the app and expects the walking test's function to fail); `test_marker_survives_include_router`.
 
@@ -636,16 +637,16 @@ cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_rec
   tests/integration/test_registry_waiting_check.py tests/security/test_insights_access.py tests/security/test_baseline_self_approval.py
 make aep-policies                      # opa check --strict and opa test: every test above passes
 make aep-lint && make aep-test
-make aep-up && uv run aep dev seed
+make aep-up && AEP_ENV=dev uv run aep dev seed
 OLGA=$(make -s aep-token USER=olga); CAROL=$(make -s aep-token USER=carol)
 # part A
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8100/v1/admin/quality/summary -H "Authorization: Bearer $OLGA"   # 200
 curl -s -o /dev/null -w '%{http_code}\n' localhost:8100/v1/admin/quality/reviews -H "Authorization: Bearer $OLGA"   # 403
-uv run aep eval run --suite sample.routing --mode mock                      # a run with no release (WP-7.2); note its run id
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock                      # a run with no release (WP-7.2); note its run id
 curl -fsS -X POST localhost:8100/v1/admin/evaluations/runs/<run id>/baseline -H "Authorization: Bearer $CAROL" \
   -H 'Content-Type: application/json' -d '{"reason":"first baseline of the mock routing suite"}'   # 200 with a fresh token; baseline_approved_by is "sub:…"
 # part B
-uv run aep jobs run registry_waiting_check                                  # "registry_waiting_check: ok"
+AEP_ENV=dev uv run aep jobs run registry_waiting_check                                  # "registry_waiting_check: ok"
 curl -fsS -X PATCH "localhost:8100/v1/admin/tenants/acme/settings" -H "Authorization: Bearer $CAROL" -H "If-Match: 1" \
   -H 'Content-Type: application/json' -d '{"guards":{"review_enabled":true}}'   # 202: held; GET /v1/admin/changes lists it for carol
 ```
@@ -702,7 +703,7 @@ Browser-Based Applications" §6.1 (backend for frontend). Check the library vers
 - **Part B** — the web shell: everything under `console/web/` (the router and the per-area stub files, the API client, session, `useMe`,
   the renderer, `Refusal`, `Share`, *My work*, the messages, the accessibility harness, `e2e_stack`, `/__render`), the scenario row S87.
   Tests: every Vitest file and Playwright spec listed below (`test_s87_…`, `session.spec.ts` and `guard.spec.ts` included). Acceptance: the
-  `console/web` commands, the `make console-types` step, and the browser steps.
+  `console/web` commands, the `make aep-clients-check` step, and the browser steps.
 
 ### Deliverables
 
@@ -725,7 +726,7 @@ Server, `console/server/` (package `aep_console` under `src/`; Starlette, `uvico
 | `src/aep_console/metrics.py`, `src/aep_console/routes_misc.py` | The five metrics; `POST /csp-report` on the public app; `GET /healthz` and `GET /metrics` on the internal app |
 | `src/aep_console/static.py` | The built application: the file rule, the index fallback and the cache rules (notes) |
 | `src/aep_console/app.py`, `main.py` | `build_app(settings, *, valkey=None, http_transport=None, web_dir=Path("/srv/aep-console/web"), clock=None) -> ASGIApp` (the injection points the tests use); `build_internal_app(settings, metrics) -> ASGIApp` serves `/healthz` and `/metrics` only; `main.py` builds both from the environment (`python -m aep_console.main` starts the public app on 3100 and the internal one on `AEP_CONSOLE_INTERNAL_PORT`, which is never published) |
-| `deploy/console/links.yaml` | The development links: Keycloak's administration console (`http://localhost:8180/admin/master/console/#/aep`, `permission: platform.tenants.manage`), Grafana, Temporal, LiteLLM (`permission: platform.tenants.manage`) and the collections portal (`id: collections-portal`, `context: none`, `permission: null`, `tenants: [acme]`), in the file format of the *Config and links* note below. This work package creates the file with that entry; WP-9.6 does not edit it |
+| `deploy/console/links.yaml` | The development links (each entry has a field `sign_in` (`shared` or `own`), which the console shows beside the link: `shared` where the tool signs in against the realm — Grafana, Temporal's web UI and Langfuse, where each deploying work package has configured it and its acceptance has signed in (07 §2.7) — and `own` where a second sign-in follows; the file's description says so): Keycloak's administration console (`http://localhost:8180/admin/master/console/#/aep`, `permission: platform.tenants.manage`), Grafana, Temporal, LiteLLM (`permission: platform.tenants.manage`) and the collections portal (`id: collections-portal`, `context: none`, `permission: null`, `tenants: [acme]`), in the file format of the *Config and links* note below. This work package creates the file with that entry; WP-9.6 does not edit it |
 | `console/server/tests/support/fake_idp.py` | `FakeIdP` — see notes |
 | `console/server/tests/support/fake_api.py` | `FakeApi` — see notes |
 | `console/server/tests/support/clients.py`, `console/server/tests/conftest.py` | `ConsoleClient` (an `httpx.AsyncClient` on the app through `ASGITransport`, with a cookie jar and a `signed_in(user="alice", auth_time=…)` helper that runs the real login), `HostTransport` (routes `idp.test`, `api.test` to the fakes), fixtures `idp`, `api`, `valkey` (`fakeredis`), `clock`, `app_settings`, and the autouse fixture `no_token_in_any_body` |
@@ -733,7 +734,7 @@ Server, `console/server/` (package `aep_console` under `src/`; Starlette, `uvico
 | `console/server/tests/support/e2e_stack.py` | `python -m tests.support.e2e_stack`: the real app with `APP_ENV=test`, public URL `http://localhost:3110` (the origin Playwright opens as `baseURL`, so the Origin check passes), internal port 9110, `AEP_CONSOLE_SESSION_IDLE_S=300` (the minimum of its range) and an injectable clock; a `FakeIdP` on port 3111; a `FakeApi` with the `/__e2e/*` control routes (notes) on port 3112; an in-process `fakeredis` standing in for `console-valkey`; serving `console/web/dist`. Playwright's `webServer` starts it (`command: "uv run --project ../server python -m tests.support.e2e_stack"`, `url: "http://127.0.0.1:9110/healthz"`) after `npm run test:e2e` has run `vite build --mode e2e` |
 
 Web application, `console/web/` (React 19, TypeScript, Vite, TanStack Query, React Router, PatternFly 6, Vitest and Testing
-Library, Playwright with `@axe-core/playwright`, `react-markdown`, `openapi-typescript`).
+Library, Playwright with `@axe-core/playwright`, `react-markdown`; the API client is the workspace package `@aep/client` of WP-8.4, generated from the committed interface description).
 
 | File | Content |
 |---|---|
@@ -741,7 +742,7 @@ Library, Playwright with `@axe-core/playwright`, `react-markdown`, `openapi-type
 | `src/app/routes.tsx`, `src/app/AppShell.tsx`, `src/app/navigation.ts`, `src/app/links.ts` | Router and the shell (skip link, header with the tenant name or "Operator", navigation, `<main id="main">`); the navigation table (notes) as data — **every** address of it, so a page work package adds its route components to its own `src/app/routes/<area>.tsx` and no row to `navigation.ts` and no line to `routes.tsx` (which collects the eleven area files); link expansion (notes) |
 | `src/app/routes/<area>.tsx`, `src/api/<area>.ts`, `src/messages/<area>.ts`, `e2e/fixtures/<area>.ts`, for the areas `ask`, `approvals`, `review`, `quality`, `requests`, `audit`, `access`, `settings`, `changes`, `outcomes`, `operations` | Created here so that WP-11.4 to WP-11.8, which are built in parallel, never edit the same file. `routes/<area>.tsx` exports `ROUTES: RouteObject[]` holding the `Placeholder` element of each address of the area; `api/<area>.ts` is `export {}`; `messages/<area>.ts` exports one `as const` object under the area's key and `en.ts` re-exports each; `fixtures/<area>.ts` is `export const FIXTURES: Fixture[] = []` and `fixtures/index.ts` concatenates the eleven and `my-work.ts`. A page work package fills its own area's files and no other |
 | `src/auth/useSession.ts`, `src/auth/useMe.ts`, `src/auth/permissions.ts`, `src/auth/StepUpGate.tsx`, `src/auth/stepUp.ts` | Session state; `GET /api/v1/me`; `can(me, permission)`; the gate; the pure function `needsStepUp(authTime, maxAgeSeconds, now)` |
-| `src/api/client.ts`, `src/api/errors.ts`, `src/api/schema.d.ts` (generated), `src/api/types.ts` | The API client (`apiCall`, `apiFetch`, `apiBlob`; the option `background` sets `X-AEP-Background: 1`), `ApiError`, `parseError`, re-exported schema types |
+| `src/api/client.ts`, `src/api/errors.ts`, `src/api/types.ts` | The console's call helpers (`apiCall`, `apiFetch`, `apiBlob`; the option `background` sets `X-AEP-Background: 1`) over `createAepClient` of `@aep/client` with its `SessionCookie` token source (cookie, `X-AEP-CSRF` header, no token in the page, base path `/api`), `ApiError` as the console's name for the client's `ProblemError`, and the schema types re-exported from `@aep/client`. There is **no** `schema.d.ts` and no `openapi.json` in `console/web`: they are `clients/typescript/`'s, generated by `make aep-clients` |
 | `src/render/Markdown.tsx`, `PlainText.tsx`, `csv.ts`, `citationMarkers.ts`, `RemovedNotice.tsx`, `UntrustedLabel.tsx`, `index.ts` | The renderer of 04 §9.9 (rules in notes) |
 | `src/lib/download.ts` | `saveBlob(blob, filename)`: an object URL, a click on an `<a download>`, then `URL.revokeObjectURL`; `csvDownload` and the export pages of WP-11.5 and WP-11.6 use it |
 | `src/components/Refusal.tsx`, `Share.tsx`, `Age.tsx` | The refusal component; the interval display (`Share`: a share with its interval, never a bare percentage); the age display |
@@ -751,8 +752,9 @@ Library, Playwright with `@axe-core/playwright`, `react-markdown`, `openapi-type
 | `src/pages/MyWork.tsx`, `src/pages/Placeholder.tsx` | *My work*; the placeholder every not-yet-built route renders (an `h1` and one sentence) so that the accessibility check covers every route now |
 | `e2e/a11y.spec.ts`, `e2e/renderer.spec.ts`, `e2e/my-work.keyboard.spec.ts`, `e2e/session.spec.ts`, `e2e/guard.spec.ts`, `e2e/support/test.ts`, `e2e/support/stack.ts`, `e2e/support/api.ts`, `e2e/support/users.ts`, `e2e/support/keyboard.ts`, `e2e/fixtures/index.ts`, `e2e/fixtures/my-work.ts`, `playwright.config.ts` | The harness: signing in as a development user, the fake API's fixtures, the keyboard helper (notes). Each page work package fills its own `e2e/fixtures/<area>.ts`, created here empty. `e2e/support/test.ts` exports `test` — Playwright's, extended with an automatic fixture that records every `securitypolicyviolation` event (an `addInitScript` listener) and fails the test if one was seen; every journey and `a11y.spec.ts` imports `test` from it |
 | `eslint.config.js` rules, `src/render/source-rules.test.ts` | The renderer's bans |
-| `console/Dockerfile`, `console/.dockerignore` | One image — see notes |
-| `deploy/compose/aep.yml`, `.env.example`, `Makefile` | The service `aep-console`; `CONSOLE_PORT`; `console-dev`, `console-test`, `console-build`, `console-types` |
+| `console/Dockerfile`, `console/.dockerignore` | One image — see notes. **The build context is the repository root**, because `console/web/package.json` names `@aep/client` as a path dependency (`"@aep/client": "file:../../clients/typescript"`, the package manager being npm, M11's and WP-8.4's one): the Dockerfile copies `clients/typescript` and builds it first, then `console/web`; a root `.dockerignore` keeps everything else out |
+| `deploy/compose/aep.yml`, `.env.example`, `Makefile` | The services `aep-console` and `console-valkey` (WP-0.2 left both out of the file); `CONSOLE_PORT`; `console-dev`, `console-test`, `console-build` (which depends on `make aep-clients`: the client is built first, WP-8.4) |
+| `console/web/src/__tests__/test_pages_use_only_v1.test.ts` | `test_every_page_is_built_only_on_v1`: no page or component imports anything but `@aep/client` and the console's own helpers, and none calls another tool's address; the rule of deep dive 10 §3.10 — nothing a person who asks, approves, reviews, owns or administers needs is in another tool's console |
 | `aep/tests/support/scenarios.py` | `SCENARIOS` rows S86 and S87, each naming its test (`console/server/tests/unit/test_csrf_origin.py::test_s86_…`, `console/web/e2e/renderer.spec.ts::test_s87_…`). The unit test that checks every entry exists accepts a path under `console/`: it resolves the file part against the repository root, and for a `.py` file looks the function up by name in the file's text, for a `.ts` file looks for the title string in the spec |
 | `deploy/alerts/alerts.yaml`, and the scrape list where `aep-api:8100` is a target (`grep -rn 8100 deploy/otel`) | Rule `ConsoleCspViolation`: `increase(aep_console_csp_violations_total{session="yes"}[1h]) > 0`, `receiver: security`, ticket; the console's `/metrics` on the internal port (`aep-console:9100`) as a scrape target |
 
@@ -860,10 +862,10 @@ the rest; `api.expect_bearer(token)` makes any other `Authorization` a `401`. Wi
 entry of `dev_users.json` for the user whose access token it is given (`FakeApi(users, idp)`; an unknown token is `401`). Its `auth_time` is that of the login that issued the token (`idp.next_login(auth_time=)`), its `recent_sign_in` is `{ admin_max_age_seconds: 900, approval_max_age_seconds: 900 }`, and its `subject_id` is the user's `subject_id` in `dev_users.json`.
 
 **The development users and signing in as one.** `dev_users.json` is a list of the nine users of 04 §2.4 — `alice`, `bob`,
-`carol`, `erin`, `frank`, `dave`, `grace`, `olga`, `heidi` — each with `username`, `sub` and `subject_id` (both `u-<username>`: `subject_id` is what `GET /v1/me` returns), `tenant_id`
+`carol`, `erin`, `frank`, `dave`, `grace`, `olga`, `heidi` — each with `username`, `sub` and `subject_id` (both the user's id in `deploy/keycloak/aep-realm.json` — a UUID, stable across `make aep-reset-identity` because the export carries it; `subject_id` is what `GET /v1/me` returns), `tenant_id`
 (`acme`, `globex`; `heidi` signs in under `acme`), `tenant_display_name` (`Acme Finance`, `Globex`), `roles`, `permissions`
 (what the role bindings of 04 §2.3 give those roles in that tenant, written out), `plane`, `features` (`quality_review`, `guards_review`, `understanding_review`: true for `acme`,
-false for `globex`) and `team`. `plane` is `operator` for `carol` and `frank`, who hold operator permissions (`platform.registry.*`, `platform.killswitch`, `platform.tenants.manage`), and `tenant` for everyone else, as the platform computes it (02 §5.8). `test_dev_users_match_the_realm_and_the_documents` reads `deploy/keycloak/aep-realm.json` and fails when a username, tenant or realm role differs from
+false for `globex`) and `team`. `plane` is `operator` for `carol` and `frank`, who hold operator permissions (`platform.registry.*`, `platform.killswitch`, `platform.tenants.manage`), and `tenant` for everyone else, as the platform computes it (02 §5.8). `test_dev_users_match_the_realm_and_the_documents` reads `deploy/keycloak/aep-realm.json` and fails when a username, subject id, tenant or realm role differs from
 this file. The server tests use `idp.next_login(user="alice")` and `ConsoleClient.signed_in(user="alice")`. A Playwright journey signs in with
 `login(page, "alice")` (below).
 
@@ -930,9 +932,8 @@ and `maxAge` read from `WWW-Authenticate` (`max_age="…"`), and the step-up sto
 any other non-2xx → `ApiError { status, code, detail, requestId, errors, details, retryAfterSeconds }` from `parseError`
 (`details` is the body's `details` member, such as `{ "reason": "stale" }`; `retryAfterSeconds` is read from `Retry-After`), which accepts both the
 Problem Details body and the console's `{ "error": "…" }`. Nothing is replayed automatically. `403 csrf.failed` is an
-`ApiError`. `make console-types` runs `uv run --project ../aep python -c 'import json; from aep.api.main import app;
-print(json.dumps(app.openapi()))' > console/web/openapi.json` and `openapi-typescript openapi.json -o src/api/schema.d.ts`;
-both files are committed and CI fails when regenerating changes them. `schema.d.ts` is never edited by hand: a work package regenerates it when it starts, and a merge conflict in it is resolved by regenerating.
+`ApiError`. The generated types and methods come from `@aep/client` (WP-8.4), which is built from the committed description `aep/openapi/openapi.json`; `make aep-clients` regenerates them and CI fails when regenerating changes them. The console adds no
+generator of its own, and has no `openapi.json` or `schema.d.ts` of its own to delete: this work package has not been built before, so there is nothing to alias or remove. A work package of this milestone that adds an endpoint regenerates the description and the clients in the same pull request. The console resolves `@aep/client` by a path dependency and the client is built first (WP-8.4).
 
 **Web — session.** `useSession()` (TanStack Query key `["session"]`, `staleTime` 30 s, `retry: false`) reads
 `GET /auth/session`: `200` → `signedIn` with `csrf`, `authTime`, `idleExpiresAt`, `expiresAt`; `401` → `signedOut` and the
@@ -1013,7 +1014,6 @@ fixtures of their own area and, where they must show that something was not sent
 ```yaml
   console-valkey:                       # the console's own session store, not the platform's valkey
     image: <the image and tag of the valkey service>
-    profiles: ["aep"]
     command: ["valkey-server", "--save", "", "--appendonly", "no"]   # no persistence; no ports: entry
     healthcheck:
       test: ["CMD", "valkey-cli", "ping"]
@@ -1022,8 +1022,7 @@ fixtures of their own area and, where they must show that something was not sent
       retries: 12
 
   aep-console:
-    build: ./console
-    profiles: ["aep"]
+    build: { context: ., dockerfile: console/Dockerfile }   # the repository root: the client is a path dependency (below)
     environment:
       APP_ENV: dev
       AEP_CONSOLE_PUBLIC_URL: http://localhost:${CONSOLE_PORT:-3100}
@@ -1146,7 +1145,7 @@ forwarded with the new token; the IdP delays 200 ms so the second waits on the l
 `/console/config`, errors; no response body or header — `Set-Cookie` apart — contains the access token's or the refresh
 token's value, and the ID token appears only in the `redirect` field of `POST /auth/logout`); the autouse
 `no_token_in_any_body` fixture repeats the grep over every response body recorded in **every** test of the suite;
-`test_tokens_never_appear_in_logs` (capture the log records of a whole login, call and logout);
+`test_tokens_never_appear_in_logs` (capture the log records of a whole login, call and logout); `test_access_log_never_carries_the_query_string`;
 `test_dev_secret_matches_the_realm`; `test_aep_console_does_not_import_or_depend_on_aep`; `test_dev_users_match_the_realm_and_the_documents`;
 `test_fake_api_answers_me_for_the_user_of_the_token`; `test_fake_idp_signs_the_same_user_in_again_with_fresh_auth_time_on_max_age`;
 `test_fake_api_without_a_fixture_is_404_not_found` (in `console/server/tests/unit/test_fakes.py`).
@@ -1199,12 +1198,12 @@ later (WP-9.6); no step opens it. Part A is accepted with the first command and 
 cd console/server && uv sync && uv run pytest && uv run lint-imports && uv run mypy --strict src               # part A
 cd ../web && npm ci && npm run lint && npm run typecheck && npm test -- --run && npm run build                  # part B
 npx playwright install chromium && npm run test:e2e                      # a11y, keyboard, S87, session, guard
-make console-types && git diff --exit-code console/web/openapi.json console/web/src/api/schema.d.ts
+make aep-clients-check                                                   # the generated client equals what the committed description produces
 make aep-up && make console-build
 open http://localhost:3100                                               # redirected to Keycloak; sign in as alice / password; My work lists her queues
 curl -sI http://localhost:3100/ | grep -i -E 'content-security-policy|x-frame-options|referrer-policy'   # referrer-policy: same-origin
 curl -s -o /dev/null -w '%{http_code}\n' -X POST http://localhost:3100/api/v1/requests   # 401 (no session); with a session and no header, 403
-docker compose --profile aep -f deploy/compose/aep.yml exec aep-console python -c \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-console python -c \
   "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:9100/metrics').read().decode())" | grep aep_console_logins_total   # ok counted; the public port serves no /metrics
 # in the browser: press Sign out; the page returns to the sign-in. A page left open for the idle limit (1800 s by default) is signed out: proved by session.spec.ts with the limit at 300 s.
 ```
@@ -1228,6 +1227,11 @@ layout; refusing decisions from tokens issued to a browser-only client; anything
   no proxy in front (the Vite development proxy and a production ingress) that buffers `text/event-stream`.
 - Never log a token, a cookie or an authorization header, not even at `DEBUG`; log the session's hash prefix and the
   subject. The `Authorization` header you build must not reach an exception message.
+- Never log a query string. The sign-in callback carries the authorization `code` and `state` in its query, and a
+  call a client gets wrong can carry a token there: the server's own access log is off (`--no-access-log`, or
+  `access_log=False` where the server is started from Python) and the one access line the console writes holds the
+  method, the path without its query, the status and the duration — the rule the platform's API follows since
+  WP-1.1 (02 §5). `test_access_log_never_carries_the_query_string` covers a login, a callback and a proxied call.
 - The policy has no `'unsafe-inline'` and no `'unsafe-eval'`. A component that writes a `<style>` element or a `style="…"`
   string, or uses `eval`, is replaced. React's `style={{ … }}` prop sets properties through the CSSOM and is allowed.
   With `require-trusted-types-for 'script'`, any library that assigns a string to `innerHTML` fails in the browser, which
@@ -1252,7 +1256,7 @@ layout; refusing decisions from tokens issued to a browser-only client; anything
 - A static file is decided by its place (`/assets/`) or a listed extension, not by "has a dot": capability ids contain dots.
 - Substitute link placeholders in the browser with `encodeURIComponent`; the server returns templates and never
   builds a URL from a value it did not validate.
-- The generated `schema.d.ts` is committed. Do not edit it by hand and do not import types from `aep`.
+- The generated client (`clients/typescript`, WP-8.4) is committed. Do not edit it by hand and do not import types from `aep`.
 - `plane` is `operator` only for a caller whose effective permissions include an operator permission, so in the local stack `alice` is on the tenant plane and `carol` and `frank` on the operator's, though all are members of `acme`. The header says "Operator" when `plane` is `operator` and shows the tenant's name otherwise; do not derive it from the tenant id.
 
 ---
@@ -1483,7 +1487,7 @@ its own state by sending the sentence. The journey that crosses the collections 
 
 ```bash
 make console-test
-make stack-up && make local-build && make aep-durable-up
+make aep-up && make aep-durable-up
 # then, in a browser at http://localhost:3100 (each step by keyboard):
 #   alice: open /ask, ask "What is the weather in Hanoi today?" (T01) — the answer, "Understood as" the weather intent, no model note; open
 #          "How this was answered" and follow the link to the capability's card, which says whether the capability changes anything and
@@ -1520,7 +1524,7 @@ on a decision.
 - The answer text may hold a raw tag, an image link or a bare URL. Only `Markdown` may render it, and nothing in the page may build HTML from a
   string; a marker `[n]` that has no citation stays as text.
 - A decision that arrives as `auth.step_up_required` was not recorded. Do not replay it; show the gate and let the person press the button again.
-- `console/web/src/api/schema.d.ts` is generated: run `make console-types` when the work package starts, never edit the file by hand, and resolve a merge conflict in it by regenerating.
+- `clients/typescript/src/generated/schema.d.ts` is generated: run `make aep-clients` when the work package starts and again after any endpoint change, never edit the file by hand, and resolve a merge conflict in it by regenerating.
 - Do not show `missing` or a reason a request was declined: the platform withholds them on purpose (02 §14.3); show only what the result carries.
 
 ---
@@ -1716,15 +1720,15 @@ or reasons, press `f`, choose a mode, Enter, read "After this you cannot change 
 ### Acceptance
 
 Automated proof is `make console-test`. The real-stack steps use `sample_pack` and the seeded users: `kb.policies.search` answers use no tool and are reviewable by `bob`
-(usecases/01, T25). The Answers steps create their own state — alice's answer and feedback through the console's *Ask*, then `uv run aep jobs run quality_review_collect`
+(usecases/01, T25). The Answers steps create their own state — alice's answer and feedback through the console's *Ask*, then `AEP_ENV=dev uv run aep jobs run quality_review_collect`
 (WP-7.9). *Questions*, *Documents* and *Findings* are proved on fixtures only (the journeys of `review.spec.ts` and the Vitest pages): no command of this milestone leaves a
 question to label, a held document or a guard finding on the real stack.
 
 ```bash
 make console-test
-make stack-up && make local-build && make aep-durable-up
+make aep-up && make aep-durable-up
 # then, in a browser at http://localhost:3100:
-#   alice: ask "What is our annual leave policy?" in /ask and press thumbs down with a reason; then run:  uv run aep jobs run quality_review_collect
+#   alice: ask "What is our annual leave policy?" in /ask and press thumbs down with a reason; then run:  AEP_ENV=dev uv run aep jobs run quality_review_collect
 #   bob:   /review/answers lists alice's answer with no text, no stratum and no reasons; open it — question, answer, evidence, no name; no rating
 #          and no reasons are shown; press f, choose a failure mode, Enter; the verdict is recorded and the panel is not shown;
 #          read "After this you cannot change your verdict", press "Show why this was in my queue": the panel appears and the form is gone;
@@ -1759,7 +1763,7 @@ data pages; a keyboard shortcut for anything but the three verdicts; auto-advanc
 - The export is a deliberate act: it is said to be recorded, it holds only the reviewer's own verdicts, and its lines are never rendered. It needs no recent sign-in (04 §4.7). Never build a file name
   from platform text other than the chosen pack id.
 - Release and Quarantine are decisions about what users may find: no default choice, a reason of at least ten characters, the recent sign-in first.
-- `console/web/src/api/schema.d.ts` is generated: run `make console-types` when the work package starts, never edit the file by hand, and resolve a merge conflict in it by regenerating.
+- `clients/typescript/src/generated/schema.d.ts` is generated: run `make aep-clients` when the work package starts and again after any endpoint change, never edit the file by hand, and resolve a merge conflict in it by regenerating.
 
 ---
 
@@ -1949,7 +1953,7 @@ and the Vitest pages). On a fresh stack the Quality pages show their empty state
 
 ```bash
 make console-test
-make stack-up && make local-build && make aep-durable-up
+make aep-up && make aep-durable-up
 # then, in a browser at http://localhost:3100:
 #   alice: ask "What is the weather in Hanoi today?" in /ask (state for the steps below)
 #   olga:  /quality — the empty state ("No quality figures yet …") or, if WP-11.5's steps were run, the figure with its interval; /quality/cost,
@@ -1982,7 +1986,7 @@ translating the console.
   an owner who types such an address sees a refusal.
 - The print stylesheet must not rely on a web font or an external file; hide controls with a class, not by removing the nodes.
 - The evidence report is the auditor's: `platform.insights.read` does not open it. The approvals report's `by_approver` is `null` for an owner; say so in words and never fill it from another call.
-- `console/web/src/api/schema.d.ts` is generated: run `make console-types` when the work package starts, never edit the file by hand, and resolve a merge conflict in it by regenerating.
+- `clients/typescript/src/generated/schema.d.ts` is generated: run `make aep-clients` when the work package starts and again after any endpoint change, never edit the file by hand, and resolve a merge conflict in it by regenerating.
 
 ---
 
@@ -2092,7 +2096,9 @@ Every file named `<area>` below was created empty by WP-11.3 (`src/api/<area>.ts
   `obligations` as key-values, `granted_by` and `would_be_granted_by` as lists of `principal`, `source`, `status` ("Binding <principal> would grant
   it"). No step-up is needed (an exempt call). `404 resource.not_found` for an unknown capability or subject: "Nothing found".
 - **Settings** (`/settings`). `getSettings` once: the body is `{ "settings", "settings_version" }` (02 §21.3); `settings_version` is held and sent back as
-  `If-Match` exactly as received. The page shows `settings` as the platform returns it, one section per member (`default_locale`, `default_timezone`,
+  `If-Match` exactly as received. The page shows `settings` as the platform returns it — `notifications.webhook_url` arrives masked
+  (`scheme://host sha256:<16 hex>`, 02 §21.3) and is shown as such with a "Replace" action that asks for a new address; the page never
+  sends the masked value back (the platform refuses it, `422 invalid`), and a patch that does not replace it leaves the key out — one section per member (`default_locale`, `default_timezone`,
   `budget`, `rate_limits`, `retention`, `approvals`, `notifications`, `planning`, `content_capture`, `model_policy`, `guards`, `routing`,
   `understanding`, `quality`, `access`), each leaf with its label and current value and a control of the kind its value has. The page holds no copy of the
   platform's rules: no class of a setting, no range, no ceiling, no list of tightenings. It does not say which keys wait for a second person (the dry
@@ -2215,7 +2221,7 @@ not producible on the stack — no command leaves a write unknown, and usecases/
 
 ```bash
 make console-test
-make stack-up && make local-build && make aep-durable-up
+make aep-up && make aep-durable-up
 # then, in a browser at http://localhost:3100, carol (and frank as the second person), each step by keyboard:
 #   carol: /access — "What nobody has decided" is the first section; open /access/bindings, add a binding of
 #          platform.approvals.decide to a group; the preview says it will wait for a second person; Send; follow the link          (part A; the change page is part B)
@@ -2250,7 +2256,7 @@ held change; the `aep` break-glass commands.
 - Arguments in an unknown outcome are redacted but are platform text: render them as text, and never offer to retry the write; the only actions are
   *Done* and *Not done* after the person has looked.
 - Nothing is pre-selected in a form that decides something, and no control decides several rows at once.
-- `console/web/src/api/schema.d.ts` is generated: run `make console-types` when the work package starts, never edit the file by hand, and resolve a merge conflict in it by regenerating.
+- `clients/typescript/src/generated/schema.d.ts` is generated: run `make aep-clients` when the work package starts and again after any endpoint change, never edit the file by hand, and resolve a merge conflict in it by regenerating.
 
 ---
 
@@ -2326,10 +2332,10 @@ Every file named `<area>` below was created empty by WP-11.3 (`src/api/<area>.ts
 - **Releases — transitions.** `TransitionButtons` shows only the moves the caller's permissions allow from the release's status, each a button:
   `draft`→`validated` is automatic (no button); `validated`→`security_review` ("Submit for review", `platform.registry.submit`, only for the
   submitter); `security_review`→`approved` and →`rejected` (the composer above; `platform.registry.review`); `approved`→`active`,
-  `active`→`deprecated`, `deprecated`→`retired`, `suspended`→`active` (`platform.registry.activate`; the person who suspended may not lift it: the
+  `active`→`deprecated`, `deprecated`→`retired`, `suspended`→`active`, `deprecated`→`active` ("Reinstate", offered only when the release's pack has no active release; comment required; the same recent-sign-in rule as any transition) (`platform.registry.activate`; the person who suspended may not lift it: the
   platform says so and the page shows it); `active` or `deprecated`→`suspended` (`platform.killswitch`, reason required). A move that exists but is
   not allowed to this caller is shown disabled with the reason ("You need platform.registry.activate"). A button posts `{ "to", "comment" }`, and for `to: "approved"` also `"trust_tier"` — the tier the reviewer chose in the composer (the body of the approving transition, M8 WP-8.1 "Trust tier"; the comment still carries the line `Trust tier decided: <tier>`); moves
-  other than approve and reject take a comment field (required for `rejected`, `suspended`, `retired`, `suspended`→`active`). The `approved`→`active`
+  other than approve and reject take a comment field (required for `rejected`, `suspended`, `retired`, `suspended`→`active`, `deprecated`→`active`). The `approved`→`active`
   button states the platform's preconditions in a sentence (signature, a passing run recorded for this release, a stored containment report with no
   failed check, no collision, the policy file); the platform checks them and the page shows what it answers. Errors: `409 conflict.state` (`details`
   in words), `403 policy.denied` ("You submitted this release", "You set this stop"), `403 permission.missing`, `422 request.invalid`,
@@ -2455,8 +2461,8 @@ and says "No evaluation run is recorded for this release."
 
 ```bash
 make console-test
-make stack-up && make local-build && make aep-durable-up
-uv run aep eval run --suite sample.routing --mode mock        # a run for the evaluation pages (WP-7.2)
+make aep-up && make aep-durable-up
+AEP_ENV=dev uv run aep eval run --suite sample.routing --mode mock        # a run for the evaluation pages (WP-7.2)
 # then, in a browser at http://localhost:3100 (carol and frank are operators of the local stack), each step by keyboard:
 #   carol: every page says "Operator" above its heading; /operations/releases lists releases; open the one in security_review
 #   frank: open it — the validation report and its warnings; tick the warning, choose a tier, write the review; the comment block reads
@@ -2486,7 +2492,7 @@ confirming a purge (WP-11.7's change page) and carrying it out (the command); ed
 - The baseline's approver is `sub:<id>` for a person and `cli:<name>` for the command; say which, in words.
 - A run's cases are ids and outcomes only; do not look for a case's text or try to fetch it.
 - A model retirement within 60 days and a served mismatch are said in words, not only coloured or iconised.
-- `console/web/src/api/schema.d.ts` is generated: run `make console-types` when the work package starts, never edit the file by hand, and resolve a merge conflict in it by regenerating.
+- `clients/typescript/src/generated/schema.d.ts` is generated: run `make aep-clients` when the work package starts and again after any endpoint change, never edit the file by hand, and resolve a merge conflict in it by regenerating.
 - A purge is requested here and confirmed by a different operator elsewhere; never offer the requester a confirm control, and never claim a purge was
   carried out: the command does that.
 - Transitions and every form here need a recent sign-in: wrap them in `StepUpGate`, and never replay a refused call.

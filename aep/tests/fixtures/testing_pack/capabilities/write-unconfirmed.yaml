@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.write.unconfirmed
+  version: 1.0.0
+  owner: platform-tests
+  title: Write without confirmation
+  description: Record a testing write; never asks for a confirmation.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.write@1
+  inputSchema: schemas/write-in.json
+  outputSchema: schemas/write-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/write-summary.md.j2
+  confirmation:
+    mode: never
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

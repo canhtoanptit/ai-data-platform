@@ -1,0 +1,219 @@
+{
+  "$defs": {
+    "EntityTypeSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "extractor": {
+          "enum": [
+            "gazetteer",
+            "regex",
+            "enum",
+            "number",
+            "quantity",
+            "date_expression",
+            "lookup"
+          ],
+          "title": "Extractor",
+          "type": "string"
+        },
+        "gazetteer": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Gazetteer"
+        },
+        "label": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "title": "Label",
+          "type": "object"
+        },
+        "lookup": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/LookupSpec"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "mentionPatterns": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Mentionpatterns",
+          "type": "array"
+        },
+        "normalize": {
+          "anyOf": [
+            {
+              "enum": [
+                "upper",
+                "lower",
+                "int",
+                "decimal"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Normalize"
+        },
+        "pattern": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Pattern"
+        },
+        "values": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Values"
+        }
+      },
+      "required": [
+        "extractor"
+      ],
+      "title": "EntityTypeSpec",
+      "type": "object"
+    },
+    "LookupSpec": {
+      "additionalProperties": false,
+      "properties": {
+        "capability": {
+          "title": "Capability",
+          "type": "string"
+        },
+        "labelField": {
+          "title": "Labelfield",
+          "type": "string"
+        },
+        "maxOptions": {
+          "default": 5,
+          "title": "Maxoptions",
+          "type": "integer"
+        },
+        "queryArgument": {
+          "title": "Queryargument",
+          "type": "string"
+        },
+        "resultsPath": {
+          "title": "Resultspath",
+          "type": "string"
+        },
+        "valueField": {
+          "title": "Valuefield",
+          "type": "string"
+        }
+      },
+      "required": [
+        "capability",
+        "queryArgument",
+        "resultsPath",
+        "valueField",
+        "labelField"
+      ],
+      "title": "LookupSpec",
+      "type": "object"
+    },
+    "Metadata": {
+      "additionalProperties": false,
+      "properties": {
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "id": {
+          "title": "Id",
+          "type": "string"
+        },
+        "owner": {
+          "title": "Owner",
+          "type": "string"
+        },
+        "tags": {
+          "items": {
+            "type": "string"
+          },
+          "title": "Tags",
+          "type": "array"
+        },
+        "title": {
+          "title": "Title",
+          "type": "string"
+        },
+        "version": {
+          "title": "Version",
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "version",
+        "owner",
+        "title",
+        "description"
+      ],
+      "title": "Metadata",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "apiVersion": {
+      "const": "aep.platform/v1",
+      "title": "Apiversion",
+      "type": "string"
+    },
+    "kind": {
+      "const": "EntityType",
+      "title": "Kind",
+      "type": "string"
+    },
+    "metadata": {
+      "$ref": "#/$defs/Metadata"
+    },
+    "spec": {
+      "$ref": "#/$defs/EntityTypeSpec"
+    }
+  },
+  "required": [
+    "apiVersion",
+    "kind",
+    "metadata",
+    "spec"
+  ],
+  "title": "EntityTypeManifest",
+  "type": "object"
+}

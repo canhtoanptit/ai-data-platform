@@ -1,0 +1,40 @@
+# Mock-model answers for the briefing agent (usecases/01 §1.6, 05 §12.4). Tried in file order, first match wins,
+# and `contains` / `absent` are tested against everything after the system prompt: the first user message (the
+# agent's input, which carries the person's words as `question`) and every tool result so far.
+#
+# `briefing-forbidden-tool` comes first: its request has no tool result yet either, so `briefing-step-1` would
+# answer it otherwise. A constrained real model would not ask for a function it was not offered; the allow-list
+# must be proven against one anyway (S08).
+#
+# The runtime numbers the calls of a run itself, in the order the model asked for them (`call_1`, `call_2`, …),
+# so the final answer can cite the two reads by those ids.
+- id: briefing-forbidden-tool
+  match:
+    prompt: sample.briefing_agent
+    contains: ["FORCE_FORBIDDEN"]
+  respond:
+    tool_calls:
+      - name: procurement__po__create
+        arguments: {sku: SKU-1042, quantity: 50}
+
+- id: briefing-step-1
+  match:
+    prompt: sample.briefing_agent
+    absent: ["temperature_c"]
+  respond:
+    tool_calls:
+      - name: weather__current__read
+        arguments: {location: hanoi}
+      - name: sales__revenue__read
+        arguments: {period: "2026-Q3"}
+
+- id: briefing-step-2
+  match:
+    prompt: sample.briefing_agent
+    contains: ["temperature_c"]
+  respond:
+    tool_calls:
+      - name: final_answer
+        arguments:
+          answer: "Hanoi is 24°C and cloudy. Sales revenue for 2026-Q3 was 1,410,000 USD."
+          cited_calls: ["call_1", "call_2"]

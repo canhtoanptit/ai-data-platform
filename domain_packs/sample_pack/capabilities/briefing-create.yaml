@@ -1,0 +1,54 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: sample.briefing.create
+  version: 2.1.0
+  owner: platform-samples
+  title: Location briefing
+  description: A short briefing on one location - its current weather and the latest quarter's sales revenue.
+  tags: [weather, sales]
+spec:
+  domain: sample
+  executionType: agent
+  routable: true
+  implementation:
+    agentRef: sample.briefing_agent@2
+  inputSchema: schemas/briefing-input.json
+  outputSchema: schemas/briefing-output.json
+  # The user's own words reach the agent as its `question` (05 §4.1, 08 §4.2): the agent is told what was
+  # asked, not only the location routing found.
+  inputDefaults:
+    question: $ctx.message
+  authorization:
+    permission: sample.briefing.read
+    policyArguments: []
+  risk:
+    tier: R1
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+    boundedOutput: false
+    undoes: []
+  approval:
+    mode: none
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    residency: any
+    maxInputClassification: restricted
+    redactInputFields: []
+    redactOutputFields: []
+  availability:
+    channels: ["*"]
+  limits:
+    timeoutSeconds: 30
+    # A failed run is not started again from scratch: each run spends model calls of the request's budget.
+    retryPolicy: none
+  # The agent's `answer` is the reply's text (05 §13); each figure in it must be in a result the agent cites.
+  response:
+    mode: passthrough
+    numericGrounding: true
+  planning:
+    freeTextInputs: []

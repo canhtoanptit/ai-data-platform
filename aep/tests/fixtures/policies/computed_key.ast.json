@@ -1,0 +1,140 @@
+{
+  "package": {
+    "path": [
+      {
+        "type": "var",
+        "value": "data"
+      },
+      {
+        "type": "string",
+        "value": "aep"
+      },
+      {
+        "type": "string",
+        "value": "packs"
+      },
+      {
+        "type": "string",
+        "value": "p1"
+      }
+    ]
+  },
+  "rules": [
+    {
+      "head": {
+        "name": "deny",
+        "ref": [
+          {
+            "type": "var",
+            "value": "deny"
+          }
+        ],
+        "key": {
+          "type": "string",
+          "value": "never"
+        }
+      },
+      "body": [
+        {
+          "index": 0,
+          "terms": {
+            "symbols": [
+              {
+                "type": "var",
+                "value": "k"
+              }
+            ]
+          }
+        },
+        {
+          "index": 1,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "var",
+              "value": "k"
+            },
+            {
+              "type": "call",
+              "value": [
+                {
+                  "type": "ref",
+                  "value": [
+                    {
+                      "type": "var",
+                      "value": "concat"
+                    }
+                  ]
+                },
+                {
+                  "type": "string",
+                  "value": ""
+                },
+                {
+                  "type": "array",
+                  "value": [
+                    {
+                      "type": "string",
+                      "value": "auth"
+                    },
+                    {
+                      "type": "string",
+                      "value": "z"
+                    }
+                  ]
+                }
+              ]
+            }
+          ]
+        },
+        {
+          "index": 2,
+          "terms": [
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "equal"
+                }
+              ]
+            },
+            {
+              "type": "ref",
+              "value": [
+                {
+                  "type": "var",
+                  "value": "data"
+                },
+                {
+                  "type": "string",
+                  "value": "aep"
+                },
+                {
+                  "type": "var",
+                  "value": "k"
+                },
+                {
+                  "type": "string",
+                  "value": "allow"
+                }
+              ]
+            },
+            {
+              "type": "boolean",
+              "value": false
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

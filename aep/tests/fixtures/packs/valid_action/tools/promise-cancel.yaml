@@ -1,0 +1,40 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: collections_api.promise_cancel
+  version: 1.0.0
+  owner: platform-samples
+  title: Cancel a promise
+  description: Cancel a promise.
+spec:
+  implementation:
+    type: http
+    method: POST
+    urlTemplate: http://api:8000/api/promises/cancel
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/promise-cancel-input.json
+  outputSchema: schemas/promise-cancel-output.json
+  permission: collections.promises.write
+  sideEffect: true
+  idempotent: true
+  riskTier: R2
+  dataClassification: confidential
+  outputTrust: trusted
+  timeoutSeconds: 15
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 60
+    perSubjectPerHour: 100
+  idempotency:
+    natural: true
+  connector:
+    identity: connector.collections_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

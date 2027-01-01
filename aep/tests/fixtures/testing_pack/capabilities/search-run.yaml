@@ -1,0 +1,34 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.search.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Search people
+  description: Search a fixed list of people by name.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.search@1
+  inputSchema: schemas/search-in.json
+  outputSchema: schemas/search-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R1
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

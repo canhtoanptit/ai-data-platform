@@ -1,0 +1,31 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: rt.account.read
+  version: 1.0.0
+  owner: platform-samples
+  title: Account summary
+  description: Read the summary of a customer's account.
+spec:
+  domain: rt
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: rt_api.account_read@1
+  inputSchema: schemas/account-in.json
+  outputSchema: schemas/account-out.json
+  authorization:
+    permission: rt.accounts.read
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: none
+  data:
+    classification: internal
+  response:
+    mode: passthrough

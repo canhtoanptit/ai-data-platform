@@ -1,0 +1,39 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: collections_metrics.values
+  version: 1.0.0
+  owner: platform-samples
+  title: Metrics values
+  description: The values operation of the metrics model.
+spec:
+  implementation:
+    type: semantic
+    modelRef: collections.metrics@1
+    operation: values
+  permission: collections.metrics.read
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: confidential
+  outputTrust: trusted
+  timeoutSeconds: 20
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 60
+  connector:
+    identity: connector.collections_metrics
+    auth:
+      mode: transaction_token
+      audiences:
+      - cube
+      groups:
+        match: first
+        from:
+        - group: collections_manager
+          permission: collections.pii.read_all
+        - group: collections_analyst
+          permission: collections.metrics.read
+    egress:
+      allowedHosts:
+      - cube:4000

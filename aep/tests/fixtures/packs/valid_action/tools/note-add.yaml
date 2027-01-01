@@ -1,0 +1,40 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: collections_api.note_add
+  version: 1.0.0
+  owner: platform-samples
+  title: Add a note
+  description: Add a note.
+spec:
+  implementation:
+    type: http
+    method: POST
+    urlTemplate: http://api:8000/api/notes
+    headers:
+      Accept: application/json
+    responseMapping: {}
+  inputSchema: schemas/note-in.json
+  outputSchema: schemas/note-out.json
+  permission: collections.promises.write
+  sideEffect: true
+  idempotent: true
+  riskTier: R2
+  dataClassification: confidential
+  outputTrust: trusted
+  timeoutSeconds: 15
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 60
+    perSubjectPerHour: 100
+  idempotency:
+    supported: true
+  connector:
+    identity: connector.collections_api
+    auth:
+      mode: transaction_token
+      audiences:
+      - api
+    egress:
+      allowedHosts:
+      - api:8000

@@ -195,7 +195,7 @@ requirements"); `test_sample_fixtures_score_as_intended`.
 ```bash
 cd aep && uv run pytest -m "unit or integration" tests/unit/test_chunking.py \
   tests/unit/test_injection_heuristics.py tests/integration/test_knowledge_provider.py tests/integration/test_ingestion.py
-make aep-up && docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+make aep-up && docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge ingest --tenant acme --all        # "sample.company_policies: 7 documents, N chunks, 1 flagged"
 ```
 
@@ -459,7 +459,7 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_preference_vali
   tests/integration/test_preferences_api.py tests/integration/test_no_silent_promotion.py \
   tests/integration/test_summary.py tests/integration/test_followups.py tests/integration/test_retention.py \
   tests/integration/test_erasure.py
-uv run aep jobs run retention_sweep        # "retention_sweep: ok" with per-table counts
+AEP_ENV=dev uv run aep jobs run retention_sweep        # "retention_sweep: ok" with per-table counts
 ```
 
 ### Out of scope
@@ -854,9 +854,9 @@ cd aep && uv run pytest -m unit tests/unit/test_semantic_dates.py tests/unit/tes
   tests/unit/test_semantic_validate.py tests/unit/test_semantic_derive.py tests/unit/test_semantic_verified.py \
   tests/unit/test_semantic_interpret.py tests/unit/test_semantic_cache.py
 uv run pytest -m "integration or security" tests/integration/test_semantic_tools.py tests/security/test_semantic_access.py
-uv run aep registry validate tests/fixtures/testing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/testing_pack
 uv run lint-imports                                   # the new forbidden contract holds
-uv run aep semantic check --help                      # the live check itself is exercised in WP-9.3
+AEP_ENV=dev uv run aep semantic check --help                      # the live check itself is exercised in WP-9.3
 ```
 
 ### Out of scope
@@ -974,9 +974,9 @@ cd aep && uv run pytest -m "unit or integration" tests/unit/test_calibration_mat
   tests/integration/test_knowledge_calibration.py tests/integration/test_knowledge_check.py \
   tests/integration/test_knowledge_context_and_judge.py
 make aep-up
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge calibrate --tenant acme --capability kb.policies.search      # prints thresholds and both shares
-docker compose -f docker-compose.yml -f deploy/compose/aep.yml exec aep-api \
+docker compose --project-directory . -f deploy/compose/aep.yml exec aep-api \
   aep knowledge check --tenant acme --source sample.company_policies          # prints every section; lists the fixtures that are quarantined on purpose. `--strict` exits 0 from WP-6.10 on, whose seed records the decision for each (the strict rule itself is tested here, with decisions the test records)
 ```
 
@@ -1102,7 +1102,7 @@ widen access — scenarios S32, S33, S34, S36 and S37.
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_pushed_acl.py \
   tests/integration/test_knowledge_push.py tests/security/test_knowledge_sources.py
 uv sync --extra docling && uv run pytest -m integration tests/integration/test_knowledge_push.py -k "docx or pdf"
-uv run aep registry validate tests/fixtures/testing_pack
+AEP_ENV=dev uv run aep registry validate tests/fixtures/testing_pack
 make aep-up
 TOKEN=$(make -s aep-token CLIENT=kb-sync-acme)
 curl -fsS -X PUT -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
@@ -1149,8 +1149,8 @@ it did not read — whoever wrote the text. Scenario T12 in full; security scena
 | `aep/src/aep/guardrails/values.py` | `ValueGuard`: the five classes of 02 §20.5; `find_values(text, kind, identifiers) -> list[Match]`; `luhn_ok(digits)` |
 | `aep/src/aep/guardrails/material.py` | `Material`; `material_urls(m)`, `material_values(m, kind, identifiers)`; builders `for_answer(user_message, passages)`, `for_agent(user_message, input, results, history)`, `for_summary(outputs, user_message)`, `for_template(output_data, template_source, user_message)` — `user_message` is always the message as the user typed it, never a model's rewording |
 | `aep/src/aep/guardrails/pipeline.py` | The `output` stage becomes `SanitizeGuard` → `MarkupGuard` → `ValueGuard` |
-| `aep/src/aep/common/templates.py` | `template_environment(kind: Literal["markdown", "plain"])`, `escape_markdown`, the `url` filter (05 §13) — moved here from `response/renderer.py` (WP-3.3) because `approvals`, a lower layer than `response`, renders with it too |
-| `aep/src/aep/response/renderer.py` | Uses `template_environment("markdown")`; runs the `output` stage on `output.text`, each part's text and `output.interpretation`, in every mode. A `passthrough` result whose output has a top-level string `answer` first has it copied to `output.text` (05 §13), so it passes the stage with the agent's `Material` and is what `numericGrounding` checks |
+| `aep/src/aep/common/templates.py` | `template_environment(kind: Literal["markdown", "plain"])` and the `url` filter (05 §13) — the environment moves here from `response/renderer.py` (WP-3.3, which interpolates values as they are) because `approvals`, a lower layer than `response`, renders with it too. `markdown_value` is already in this module (WP-4.5 built it for the part wordings a compound answer quotes): it becomes the `markdown` environment's `finalize`, and `sanitize_text` replaces the `clean_text` it calls today |
+| `aep/src/aep/response/renderer.py` | Uses `template_environment("markdown")`; runs the `output` stage on `output.text`, each part's text and `output.interpretation`, in every mode. A `passthrough` result whose output has a top-level string `answer` already has it as `output.text` (WP-4.4, 05 §13), so it passes the stage with the agent's `Material`; `numericGrounding` checks that text (WP-4.4, unchanged) |
 | `aep/tests/security/test_answer_verification.py` | Remove the `xfail(strict=True)` mark of the Markdown-image case (WP-6.2) |
 | `aep/src/aep/response/summariser.py`, `response/compound.py`, `agents/langgraph_runtime.py`, `knowledge/answerer.py` | Build the `Material` and call the stage; add `content_removed` |
 | `aep/src/aep/approvals/rendering.py`, `approvals/proposals.py` | Use `template_environment("plain")` in place of their own sandbox: values cleaned, line breaks collapsed, nothing escaped |
@@ -1201,7 +1201,8 @@ it did not read — whoever wrote the text. Scenario T12 in full; security scena
   it is every string in the validated output **data** the template was rendered from, plus the template's
   source — not the rendered text, which would make every check pass. For a retrieval answer it holds the
   user's message, not the query planner's stand-alone question.
-- **Templates** (05 §13). `template_environment(kind)` builds the sandboxed environment
+- **Templates** (05 §13). A template's text always comes from the capability's stored `files` (08 §2.1); no
+  renderer, approval or proposal code opens a file of the pack. `template_environment(kind)` builds the sandboxed environment
   (`StrictUndefined`, no globals) with a `finalize`. It leaves `int`, `float`, `Decimal`, `bool` and
   `None` alone and converts anything else with `str()` first — a list or an object interpolated whole is
   escaped like a string, not printed raw. `markdown`: `sanitize_text`, replace
@@ -1583,9 +1584,9 @@ kept out, or quarantine what they suspect. Security scenarios S56–S58, S60.
 cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_http_detector.py \
   tests/integration/test_guard_review.py tests/integration/test_screening_decisions.py \
   tests/security/test_detector_failure.py
-uv run aep guards evaluate --tenant acme --detector heuristic
+AEP_ENV=dev uv run aep guards evaluate --tenant acme --detector heuristic
 docker build deploy/guard-detector
-uv run aep dev seed && uv run aep knowledge check --tenant acme --source sample.company_policies --strict   # exit 0
+AEP_ENV=dev uv run aep dev seed && AEP_ENV=dev uv run aep knowledge check --tenant acme --source sample.company_policies --strict   # exit 0
 ```
 
 ### Out of scope
@@ -1780,7 +1781,7 @@ cd aep && uv run pytest -m "unit or integration or security" tests/unit/test_hos
   tests/unit/test_schema_examples.py tests/security/test_containment_check.py \
   tests/integration/test_guard_selfcheck.py tests/integration/test_guards_report.py
 make aep-durable-up && make aep-containment   # every pack under domain_packs/: all checks pass
-uv run aep guards report --tenant acme --since 7d
+AEP_ENV=dev uv run aep guards report --tenant acme --since 7d
 ```
 
 ### Out of scope

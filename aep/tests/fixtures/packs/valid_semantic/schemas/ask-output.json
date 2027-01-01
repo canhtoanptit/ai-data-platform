@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "answer": {
+      "type": "string"
+    },
+    "cannot_answer": {
+      "type": "boolean"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "cited_calls": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "required": [
+    "answer",
+    "cannot_answer",
+    "cited_calls"
+  ]
+}

@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "location": {"type": "string"},
+    "units": {"type": "string", "enum": ["metric", "imperial"], "default": "metric"},
+    "date": {"type": ["string", "null"]}
+  },
+  "required": ["location"]
+}

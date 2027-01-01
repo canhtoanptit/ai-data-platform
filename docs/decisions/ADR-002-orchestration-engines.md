@@ -52,6 +52,12 @@ The only component able to change enterprise state is a deterministic workflow s
 and, where required, approval. A manipulated model can at worst produce a wrong answer or a plan that fails
 validation.
 
+A library that runs the loop must not become a second way out for what the loop reads. LangGraph runs on
+`langchain-core`, which sends every node's input and output to a LangSmith endpoint when environment
+variables turn tracing on. The agent runtime disables that tracing in code, whatever the environment says,
+and a test holds it to that (05 §8): prompts, the user's words and tool results leave the process only
+through the model gateway.
+
 ## Revisit when
 
 - A use case needs an agent to take approved write actions mid-reasoning (then: durable agent runs with
