@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.write_slow.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Slow write
+  description: Record a testing write slowly.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.write_slow@1
+  inputSchema: schemas/write-slow-in.json
+  outputSchema: schemas/write-slow-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: false
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+    summaryTemplate: templates/write-summary.md.j2
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

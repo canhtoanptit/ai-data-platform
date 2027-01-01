@@ -196,6 +196,21 @@
     "HttpImpl": {
       "additionalProperties": false,
       "properties": {
+        "body": {
+          "anyOf": [
+            {
+              "additionalProperties": {
+                "$ref": "#/$defs/JsonValue"
+              },
+              "type": "object"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Body"
+        },
         "headers": {
           "additionalProperties": {
             "type": "string"
@@ -287,6 +302,7 @@
       "title": "Idempotency",
       "type": "object"
     },
+    "JsonValue": {},
     "McpImpl": {
       "additionalProperties": false,
       "properties": {

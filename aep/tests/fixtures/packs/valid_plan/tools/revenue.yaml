@@ -35,4 +35,4 @@ spec:
       - api
     egress:
       allowedHosts:
-      - api
+      - api:8000

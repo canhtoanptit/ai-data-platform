@@ -1,0 +1,51 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.http_get
+  version: 1.1.0
+  owner: platform-tests
+  title: HTTP get
+  description: Reads an item from a test HTTP service.
+spec:
+  implementation:
+    type: http
+    method: GET
+    urlTemplate: https://api.testing.example/items/{item_id}
+    query:
+      verbose: '{verbose}'
+    headers:
+      Accept: application/json
+    responseMapping:
+      id: /item/id
+      name: /item/name
+      price: /item/price
+  inputSchema: schemas/http-get-in.json
+  outputSchema: schemas/http-get-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: untrusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: api_key
+      header: X-Api-Key
+      secret: api_key
+      sharedAccessBasis: 'Test service: every caller may read every item, so one shared
+        key is enough.'
+    egress:
+      allowedHosts:
+      - api.testing.example
+  secrets:
+    api_key: secret://pack.testing_pack/api_key
+  redaction:
+    inputFields: []
+    outputFields: []

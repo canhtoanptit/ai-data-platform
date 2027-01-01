@@ -26,6 +26,7 @@ ALLOWED: Mapping[str, str] = {
     "registry/scaffold.py": "`aep registry new` writes a new pack directory",
     "cli.py": "the command line: validate, install and scaffold take a pack directory",
     "policies/bundle.py": "`aep policies build` copies each pack's policy file into the bundle OPA serves",
+    "runtime/container.py": "hands the Python adapter the directory its code is imported from; opens no file",
     "tools/adapters/python.py": "the Python tool adapter's import check; code is the image's (08 §10.1)",
     "devtools/mock_llm.py": "the mock model server reads the packs' fixture files at start-up",
 }

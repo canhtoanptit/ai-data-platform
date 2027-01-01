@@ -70,13 +70,7 @@ class ToolCallable:
         outcome of a side-effecting call as unknown (02 §11.7). What the tool returned is checked against
         the output schema of the manifest, never trusted because the author's own model produced it.
         """
-        try:
-            args = self.input_model.model_validate(arguments)
-        except ValidationError as exc:
-            where: list[JsonValue] = [
-                {"path": "/" + "/".join(str(p) for p in e["loc"])} for e in exc.errors()[:_MAX_VIOLATIONS]
-            ]
-            raise PlatformError("tool.input_invalid", details={"violations": where}) from None
+        args = self.arguments(arguments)
         try:
             result = await self.function(args, ctx)
         except ToolError as exc:
@@ -84,6 +78,20 @@ class ToolCallable:
         except Exception as exc:
             _log.warning("tool.unexpected_exception", tool=self.tool_id, error_type=type(exc).__name__)
             raise PlatformError("tool.upstream_error", details={"unexpected": True}) from None
+        return self.output(result)
+
+    def arguments(self, arguments: Mapping[str, JsonValue]) -> BaseModel:
+        """The arguments as the tool's input model; `tool.input_invalid` naming where, never what."""
+        try:
+            return self.input_model.model_validate(arguments)
+        except ValidationError as exc:
+            where: list[JsonValue] = [
+                {"path": "/" + "/".join(str(p) for p in e["loc"])} for e in exc.errors()[:_MAX_VIOLATIONS]
+            ]
+            raise PlatformError("tool.input_invalid", details={"violations": where}) from None
+
+    def output(self, result: object) -> dict[str, JsonValue]:
+        """What the tool returned, as JSON, checked against its declared model and the manifest's schema."""
         if not isinstance(result, self.output_model):
             raise PlatformError("tool.output_invalid", details={"reason": "wrong_type"})
         try:
@@ -109,6 +117,19 @@ class PythonToolAdapter:
         self._revision = revision
         self._served: int | None = None
         self._loaded: dict[tuple[str, str, str], ToolCallable] = {}
+
+    async def run(
+        self, tool: ToolView, arguments: Mapping[str, JsonValue], tool_ctx: ToolContext
+    ) -> dict[str, JsonValue]:
+        """The gateway's way in (`ToolAdapter`, WP-3.2): load, validate the arguments into the tool's model,
+        call it, and check what it returned. Unlike `ToolCallable.run`, whatever the tool raises passes
+        **unchanged** — a `ToolError`, a timeout, an `httpx.TransportError`, anything — because what a failure
+        means for the row depends on whether the tool writes, and that is the gateway's to decide (02 §11.4
+        step 10, §11.7). Nothing the tool raised is logged here."""
+        loaded = self.load(tool)
+        args = loaded.arguments(arguments)
+        result = await loaded.function(args, tool_ctx)
+        return loaded.output(result)
 
     def load(self, tool: ToolView) -> ToolCallable:
         current = self._revision()

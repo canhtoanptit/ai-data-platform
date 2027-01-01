@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "fail_code": {
+      "type": "string",
+      "maxLength": 64
+    },
+    "fail_times": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 10
+    }
+  },
+  "required": [
+    "fail_code",
+    "fail_times"
+  ]
+}

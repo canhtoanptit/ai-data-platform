@@ -11,7 +11,7 @@ from datetime import datetime
 from typing import Literal
 
 from pydantic import JsonValue
-from sqlalchemy import RowMapping, select, update
+from sqlalchemy import RowMapping, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncConnection
 
@@ -208,6 +208,31 @@ class RequestRepository:
             .where(requests.c.tenant_id == tenant_id, requests.c.request_id == request_id)
             .values(status="running", run_deadline_at=deadline)
         )
+
+    async def count_detached(
+        self,
+        conn: AsyncConnection,
+        tenant_id: str,
+        subject_id: str,
+        *,
+        created_before: datetime,
+        now: datetime,
+    ) -> int:
+        """The subject's runs that have outlived the wait of the call that started them (05 §2.2 step 9):
+        `running`, a deadline set and not yet passed, created before `created_before`."""
+        count = await conn.execute(
+            select(func.count())
+            .select_from(requests)
+            .where(
+                requests.c.tenant_id == tenant_id,
+                requests.c.subject_id == subject_id,
+                requests.c.status == "running",
+                requests.c.run_deadline_at.is_not(None),
+                requests.c.run_deadline_at > now,
+                requests.c.created_at < created_before,
+            )
+        )
+        return int(count.scalar_one())
 
     async def record_routing(
         self,

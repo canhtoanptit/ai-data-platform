@@ -44,3 +44,27 @@ def canonical_json(value: object) -> bytes:
 
 def sha256_hex(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def approval_payload_hash(
+    *,
+    tenant_id: str,
+    capability_id: str,
+    capability_version: str,
+    arguments: object,
+    requested_by: str,
+) -> str:
+    """What an approval is bound to (02 §13.1): the tenant, the capability and its version, the **resolved**
+    arguments exactly as they will be passed to the tool, and who asked. Any change to any of the five changes
+    the hash and voids the approval."""
+    return sha256_hex(
+        canonical_json(
+            {
+                "tenant_id": tenant_id,
+                "capability_id": capability_id,
+                "capability_version": capability_version,
+                "arguments": arguments,
+                "requested_by": requested_by,
+            }
+        )
+    )

@@ -1,0 +1,21 @@
+apiVersion: aep.platform/v1
+kind: EntityType
+metadata:
+  id: testing.person
+  version: 1.0.0
+  owner: platform-tests
+  title: Person
+  description: A person found by searching a fixed list.
+spec:
+  extractor: lookup
+  lookup:
+    capability: testing.search.run
+    queryArgument: q
+    resultsPath: /items
+    valueField: id
+    labelField: name
+    maxOptions: 5
+  mentionPatterns:
+  - \b(?:for|of)\s+(?P<value>[\w&. -]{2,60}?)(?:[?.!,]|$)
+  label:
+    en: person

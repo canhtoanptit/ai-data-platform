@@ -2,14 +2,26 @@
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 import structlog
 from sqlalchemy.ext.asyncio import AsyncConnection
 
+from aep.common.approvals import VerifiedRecord
+from aep.common.capabilities import CapabilityCall, CapabilityResult, PreflightResult
 from aep.common.errors import PlatformError
 from aep.common.routing_types import EntityOption
-from aep.common.types import ContractModel, JsonValue, RequestContext, Taint
+from aep.common.tools import ToolCall
+from aep.common.types import (
+    Actor,
+    ContractModel,
+    JsonValue,
+    Principal,
+    PrincipalSnapshot,
+    RequestContext,
+    Taint,
+)
 
 if TYPE_CHECKING:
     from aep.common.entities import LookupEntitySpec
@@ -227,3 +239,100 @@ class EntityResolver(Protocol):
     async def resolve(
         self, entity_type: "LookupEntitySpec", raw: str, ctx: RequestContext
     ) -> Resolved | Ambiguous | NotFound: ...
+
+
+# --- WP-3.2: what the tool gateway needs from milestone 5 ---------------------------------------------------
+
+
+class ApprovalVerifier(Protocol):
+    """The stored facts about a call's authorization record (02 §13.3), which the invoker and the gateway
+    learn here and from nowhere else — so a caller cannot claim a confirmation or an approval it lacks.
+
+    `verify` loads and checks the record a call carries (`approval.mismatch`, `approval.expired`,
+    `approval.rejected`, `approval.not_authorized`); `confirmation_state` answers for a call without one:
+    `"inherited"` when another task of the same workflow has a record its requester confirmed."""
+
+    async def verify(self, approval_id: str, call: ToolCall, ctx: RequestContext) -> VerifiedRecord: ...
+
+    async def confirmation_state(
+        self, workflow_id: str | None, task_id: str | None, ctx: RequestContext
+    ) -> Literal["inherited", "none"]: ...
+
+
+class NoApprovalsVerifier:
+    """The verifier until WP-5.1 stores authorization records: no record exists, so none verifies.
+
+    Not a skipped check (00-plan rule 17) but the true answer before records exist, and fail-closed: any
+    approval id is `approval.required` (nothing can be shown to have been approved), and no confirmation was
+    ever given. A tool that needs approval, and a write whose request came from a sentence, cannot run in this
+    build; that is intended.
+    """
+
+    async def verify(self, approval_id: str, call: ToolCall, ctx: RequestContext) -> VerifiedRecord:
+        raise PlatformError("approval.required", details={"reason": "no_approval_records"})
+
+    async def confirmation_state(
+        self, workflow_id: str | None, task_id: str | None, ctx: RequestContext
+    ) -> Literal["inherited", "none"]:
+        return "none"
+
+
+class TransactionTokenIssuer(Protocol):
+    """Mints the short-lived token a first-party service decides on the caller with (02 §18). Reached only
+    from the gateway's step 9, after policy allowed the call; WP-5.4 supplies the real one."""
+
+    def mint(
+        self,
+        *,
+        audience: str,
+        subject: Principal | PrincipalSnapshot,
+        actor_chain: Sequence[Actor],
+        purpose: str,
+        request_id: str,
+        azd: Mapping[str, JsonValue],
+    ) -> str: ...
+
+
+class UnconfiguredTokenIssuer:
+    """No token can be minted until WP-5.4: a tool that needs the caller's identity fails with
+    `tool.upstream_unavailable` and never falls back to another credential (04 §3.3)."""
+
+    def mint(
+        self,
+        *,
+        audience: str,
+        subject: Principal | PrincipalSnapshot,
+        actor_chain: Sequence[Actor],
+        purpose: str,
+        request_id: str,
+        azd: Mapping[str, JsonValue],
+    ) -> str:
+        raise PlatformError("tool.upstream_unavailable", details={"reason": "transaction_tokens_unavailable"})
+
+
+# --- WP-3.3: how anything above a capability runs one (05 §7) ---------------------------------------------
+
+
+class CapabilityCaller(Protocol):
+    """The one way a capability is run: `CapabilityInvoker` implements it. The entity resolver, the direct
+    path, both engines and the agent runtime call it through this port, so none of them reaches the tool
+    gateway, the knowledge service or another agent directly.
+
+    `preflight` decides whether the call may run and with what (its arguments resolved, its idempotency key
+    derived, policy asked); `invoke` runs it. `defaults_at` is the instant the task's context defaults
+    (`$ctx.today`, `$ctx.now`) were resolved at — `None` at the task's first preflight, the instant the
+    earlier one returned on every later call."""
+
+    async def preflight(
+        self, call: CapabilityCall, ctx: RequestContext, *, defaults_at: datetime | None = None
+    ) -> PreflightResult: ...
+
+    async def invoke(
+        self,
+        call: CapabilityCall,
+        ctx: RequestContext,
+        *,
+        idempotency_key: str,
+        approval_id: str | None = None,
+        defaults_at: datetime | None = None,
+    ) -> CapabilityResult: ...

@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.question.run
+  version: 1.0.0
+  owner: platform-tests
+  title: Question
+  description: Answer with the question asked; the question defaults to the user's own words.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.question@1
+  inputSchema: schemas/question-in.json
+  outputSchema: schemas/question-out.json
+  inputDefaults:
+    question: $ctx.message
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

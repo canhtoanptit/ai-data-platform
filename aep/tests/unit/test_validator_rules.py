@@ -688,7 +688,7 @@ def test_k14_write_step_bound_to_a_bounded_output(tmp_path: Path) -> None:
                     "connector": {
                         "identity": "connector.collections_api",
                         "auth": {"mode": "transaction_token", "audiences": ["api"]},
-                        "egress": {"allowedHosts": ["api"]},
+                        "egress": {"allowedHosts": ["api:8000"]},
                     },
                 },
             },
@@ -861,7 +861,7 @@ def _routable_tool(b: PackBuilder) -> None:
                 "connector": {
                     "identity": "connector.status",
                     "auth": {"mode": "none"},
-                    "egress": {"allowedHosts": ["api"]},
+                    "egress": {"allowedHosts": ["api:8000"]},
                 },
             },
         },
@@ -1044,7 +1044,7 @@ def test_every_rule_of_08_section_12_is_registered_exactly_once() -> None:
     order = ["V", "R", "C", "SF", "K"]
     key = lambda r: (order.index(re.sub(r"\d", "", r)), int(re.sub(r"\D", "", r)))  # noqa: E731
     assert sorted(documented, key=key) == registered
-    assert len(set(registered)) == len(registered) == 6 + 4 + 15 + 31 + 17
+    assert len(set(registered)) == len(registered) == 6 + 4 + 15 + 32 + 17
 
 
 def test_the_rule_groups_are_the_modules_the_work_package_names() -> None:
@@ -1053,7 +1053,7 @@ def test_the_rule_groups_are_the_modules_the_work_package_names() -> None:
     assert ids["structure"] == ["V1", "V2", "V3", "V4", "V5", "V6"]
     assert ids["references"] == ["R1", "R2", "R3", "R4"]
     assert ids["contracts"] == [f"C{n}" for n in range(1, 16)]
-    assert ids["safety"] == [f"SF{n}" for n in range(1, 32)]
+    assert ids["safety"] == [f"SF{n}" for n in range(1, 33)]
     assert ids["coverage"] == [f"K{n}" for n in range(1, 18)]
 
 

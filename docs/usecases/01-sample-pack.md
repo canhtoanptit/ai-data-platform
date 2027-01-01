@@ -235,7 +235,8 @@ request.
   `routing.execution_mode = direct_tool`; `planner_required = false`; `approval_required = false`.
 - `usage.model_calls = 0` — the planner and every other model were not called.
 - Exactly one `tool_executions` row, `succeeded`. `output.text` is the templated sentence and contains `24`.
-- Repeat with `"current temperature hanoi"` → same routing, same text.
+- Repeat with `"current temperature hanoi"` → same routing, same text (the tool stamps the time it observed, and
+  that is the one part of the sentence that differs between two asks).
 
 ### T02 — Knowledge question
 

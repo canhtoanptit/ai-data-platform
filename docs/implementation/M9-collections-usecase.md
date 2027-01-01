@@ -309,7 +309,7 @@ directory mounted into `mock-llm` for fixtures); `aep/src/aep/devtools/seed.py` 
   yourself writing Python to talk to Cube, stop — the behaviour belongs in `aep.semantic` (WP-6.5) and the
   gap should be reported.
 - **HTTP tools.** `auth: { mode: transaction_token, audiences: [collections-api] }`,
-  `egress.allowedHosts: [api]`, host literal in `urlTemplate`. `case_get` maps `404` to
+  `egress.allowedHosts: ["api:8000"]`, host literal in `urlTemplate`. `case_get` maps `404` to
   `tool.entity_not_found`.
 - **Agent.** As usecases/02 §5: `context` loads `collections.semantic.describe` with the question;
   `passthrough` response with `numericGrounding: true` — the agent's `answer` becomes `output.text`, passes

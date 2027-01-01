@@ -477,12 +477,20 @@ async def test_invoke_invalid_arguments_422(container: Container) -> None:
     assert await count("runtime.policy_decisions") == 0  # an accepted call stores no decision at routing
 
 
-async def test_invoke_denied_is_a_recorded_refusal(container: Container) -> None:
+async def test_invoke_denied_is_a_recorded_decision_answered_as_not_found(container: Container) -> None:
+    """S06 (02 §8.4): a structured call the caller may not make is decided, stored and audited — and answered
+    `capability.not_found`, as an id that names nothing is."""
     h = RoutingHarness(container, ROUTING_PACK)
-    result = await h.ask(invoke={"capability_id": "rt.note.write", "arguments": {"text": "x"}}, user="heidi")
-    assert result.status == "refused" and result.error is not None and result.error.code == "policy.denied"
-    [decision] = await rows("select * from runtime.policy_decisions where request_id = %s", result.request_id)
+    with pytest.raises(PlatformError) as denied:
+        await h.ask(invoke={"capability_id": "rt.note.write", "arguments": {"text": "x"}}, user="heidi")
+    assert denied.value.code == "capability.not_found"
+    [decision] = await rows("select * from runtime.policy_decisions")
     assert decision["resource_id"] == "rt.note.write" and decision["allow"] is False
+    assert decision["action"] == "capability.invoke"
+    # Invalid arguments do not say more than a denial does: decided first.
+    with pytest.raises(PlatformError) as bad:
+        await h.ask(invoke={"capability_id": "rt.note.write", "arguments": {"text": 5}}, user="heidi")
+    assert bad.value.code == "capability.not_found"
 
 
 async def test_routing_is_persisted_and_audited(container: Container) -> None:
@@ -525,9 +533,10 @@ async def test_fallback_intent_reason_code(container: Container) -> None:
     assert refused.status == "refused"
 
 
-async def test_a_request_that_is_routed_and_executable_fails_until_an_executor_exists(
-    container: Container,
-) -> None:
+async def test_the_routing_harness_routes_and_runs_nothing(container: Container) -> None:
+    """The harness wires `NullExecutor` on purpose: these tests are about routing. The platform's own
+    executor — the direct path and the renderer — is WP-3.3's, built by the container and tested in
+    `test_direct_path.py`."""
     h = RoutingHarness(container, SAMPLE_PACK)
     result = await h.ask("What is the weather in Hanoi today?", route_only=False)
     assert result.status == "failed" and result.error is not None

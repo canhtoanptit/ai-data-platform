@@ -407,8 +407,10 @@ under its own profile and points the platform at it:
 
 `AEP_INTERNAL_HOSTS` is also where a deployment states which of its tools' hosts are inside the enterprise:
 the ERP, the ticket system, an internal search. Anything not listed there or among the first-party hosts is
-outside, and a tool that can reach it is treated as a way to send data out (02 §20.8). Review this list as
-carefully as a firewall rule: adding a host to it removes an approval.
+outside, and a tool that can reach it is treated as a way to send data out (02 §20.8). The same list decides
+which hosts a tool may reach at a private or loopback address: a host that is not on it is refused when its
+name resolves inside the enterprise's network, whatever the pack's manifest lists (05 §9). Review this list as
+carefully as a firewall rule: adding a host to it removes an approval and opens an address.
 
 ### 2.4 Routing in front of the services
 
@@ -768,7 +770,11 @@ processes never do (uvicorn's access log is off; the API writes one access line 
 
 Network: default-deny NetworkPolicies; `aep-*` may reach only Postgres, Valkey, OPA (localhost), Keycloak,
 LiteLLM, Cube, Temporal, the collector and the egress proxy. Tools reach external hosts only through the
-egress proxy, whose allow-list is generated from active tool manifests. The reverse matters as much: only
+egress proxy, whose allow-list is generated from active tool manifests. The proxy resolves each name itself,
+so the address rule of 05 §9 is its to enforce as well — no private, loopback, link-local or metadata address
+for a host that is not internal, none of the last two for any host — and the platform's own check, made on an
+earlier answer to the same name, is the first of two. A proxy that cannot apply that rule is not an egress
+control for this platform. The reverse matters as much: only
 `aep-*` pods may reach the model gateway — it holds every tenant's provider credentials — and the first-party
 services that accept transaction tokens, and that traffic runs over mutual TLS (a mesh, or certificates the
 services check), because a transaction token is a bearer token (04 §3.4).

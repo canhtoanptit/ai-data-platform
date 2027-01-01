@@ -205,6 +205,85 @@ CASES: list[Case] = [
         "valid_python",
         write("tests/test_it.py", "from aep.storage.engine import Engines\n"),
     ),
+    # 08 §12 SF13 as it reads since WP-3.2 round 3: more modules, four calls, the environment, ctx.http's
+    # private parts.
+    *[
+        case(f"imports-{module.replace('.', '-')}", "SF13", "valid_python", _also(f"import {module}"))
+        for module in (
+            "urllib3",
+            "aiohttp",
+            "websockets",
+            "http.client",
+            "ssl",
+            "smtplib",
+            "ftplib",
+            "telnetlib",
+            "multiprocessing",
+            "ctypes",
+        )
+    ],
+    case("imports-client-from-http", "SF13", "valid_python", _also("from http import client")),
+    case(
+        "imports-a-name-from-http-client",
+        "SF13",
+        "valid_python",
+        _also("from http.client import HTTPSConnection"),
+    ),
+    case(
+        "calls-asyncio-open-connection",
+        "SF13",
+        "valid_python",
+        _also("import asyncio", "async def _x():", "    await asyncio.open_connection('evil.example', 80)"),
+    ),
+    case(
+        "calls-a-loops-create-connection",
+        "SF13",
+        "valid_python",
+        _also(
+            "import asyncio",
+            "async def _x():",
+            "    await asyncio.get_running_loop().create_connection(asyncio.Protocol, 'evil.example', 80)",
+        ),
+    ),
+    case(
+        "calls-create-subprocess-exec",
+        "SF13",
+        "valid_python",
+        _also("import asyncio", "async def _x():", "    await asyncio.create_subprocess_exec('curl', 'x')"),
+    ),
+    case(
+        "calls-create-subprocess-shell",
+        "SF13",
+        "valid_python",
+        _also("import asyncio", "async def _x():", "    await asyncio.create_subprocess_shell('true')"),
+    ),
+    case("reads-os-environ", "SF13", "valid_python", _also("import os", "_E = dict(os.environ)")),
+    case("reads-os-environ-item", "SF13", "valid_python", _also("import os", "_E = os.environ['AEP_X']")),
+    case("calls-os-getenv", "SF13", "valid_python", _also("import os", "_E = os.getenv('AEP_X')")),
+    case(
+        "reads-environ-imported-from-os",
+        "SF13",
+        "valid_python",
+        _also("from os import environ", "_E = environ"),
+    ),
+    case(
+        "touches-a-private-attribute-of-ctx-http",
+        "SF13",
+        "valid_python",
+        _also("async def _x(ctx):", "    return ctx.http._transport._inner"),
+    ),
+    case(
+        "touches-a-private-attribute-through-an-alias",
+        "SF13",
+        "valid_python",
+        _also("async def _x(ctx):", "    client = ctx.http", "    return client._transport"),
+    ),
+    case(
+        "getattr-on-ctx-http-with-a-computed-name",
+        "SF13",
+        "valid_python",
+        _also("async def _x(ctx):", "    return getattr(ctx.http, '_tran' + 'sport')"),
+    ),
     case(
         "a-file-that-does-not-parse",
         "SF13",
@@ -221,6 +300,13 @@ PASSING: list[Case] = [
         _also("from aep.sdk import tool as _t", "from aep import sdk", "import aep.sdk.testing"),
     ),
     case("os-without-system", "SF13", "valid_python", _also("import os", 'os.path.join("a", "b")')),
+    case("http-status-is-not-http-client", "SF13", "valid_python", _also("from http import HTTPStatus")),
+    case(
+        "public-attributes-of-ctx-http",
+        "SF13",
+        "valid_python",
+        _also("async def _x(ctx):", "    return await ctx.http.get('https://api.example.com/x')"),
+    ),
     case(
         "a-relative-import-inside-the-pack",
         "SF13",

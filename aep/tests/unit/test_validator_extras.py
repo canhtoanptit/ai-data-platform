@@ -65,7 +65,7 @@ def test_sf27_is_checked_against_the_deployments_own_lists(tmp_path: Path) -> No
     b = pack_builder(tmp_path, "valid_minimal")
     b.mutate(
         "tools/weather-provider-current.yaml",
-        lambda d: d["spec"]["connector"]["egress"].update(allowedHosts=["api", "wiki.corp.example"]),
+        lambda d: d["spec"]["connector"]["egress"].update(allowedHosts=["api:8000", "wiki.corp.example"]),
     )
     assert "SF27" in {i.rule for i in b.validate().errors}  # the author's list does not know the host
     assert b.validate(internal_hosts=DeploymentHosts(["api"], ["localhost", "*.corp.example"])).valid
@@ -139,7 +139,7 @@ def test_sf12_leaves_references_to_secrets_alone(tmp_path: Path) -> None:
     b = pack_builder(tmp_path, "valid_minimal")
     b.mutate(
         "tools/weather-provider-current.yaml",
-        lambda d: d["spec"].update(secrets={"api_key": "secret://sample/weather-api-key"}),
+        lambda d: d["spec"].update(secrets={"api_key": "secret://pack.valid_minimal/weather-api-key"}),
     )
     assert b.validate().valid
 

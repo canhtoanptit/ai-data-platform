@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.flaky
+  version: 1.0.0
+  owner: platform-tests
+  title: Flaky
+  description: Fails a set number of times per idempotency key, then succeeds.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.flaky:flaky
+  inputSchema: schemas/flaky-in.json
+  outputSchema: schemas/flaky-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

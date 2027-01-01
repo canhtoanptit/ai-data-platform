@@ -2,6 +2,7 @@
 than refuse (05 §2.2 steps 9-10)."""
 
 import asyncio
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pytest
@@ -14,7 +15,7 @@ from aep.common.ids import IdPrefix, new_id
 from aep.common.ports import ConsumedProposal, ProposalStore
 from aep.common.request_models import RequestBody, RequestOutput, RequestResult
 from aep.common.routing_types import Routed, RoutingDecision
-from aep.common.types import ExecutionBudget, RequestContext, Taint
+from aep.common.types import ExecutionBudget, JsonValue, RequestContext, Taint
 from aep.memory.context_window import ContextWindow, ConversationContext
 from aep.runtime.container import Container
 from aep.runtime.ports import NullRouter, TemplateResponder
@@ -69,7 +70,12 @@ class ScriptedExecutor:
     calls: int = 0
 
     async def execute(
-        self, ctx: RequestContext, decision: RoutingDecision, *, message: str | None
+        self,
+        ctx: RequestContext,
+        decision: RoutingDecision,
+        *,
+        message: str | None,
+        arguments: Mapping[str, JsonValue] | None = None,
     ) -> RequestOutput:
         self.calls += 1
         current_budget().record_tool_call()

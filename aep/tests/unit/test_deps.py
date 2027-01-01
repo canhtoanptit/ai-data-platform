@@ -48,6 +48,7 @@ from aep.runtime.container import (
     Container,
     build_administration,
     build_container,
+    build_invoker,
     build_request_stage,
     tenant_cache,
     valkey_client,
@@ -156,8 +157,20 @@ class World:
         )
         # Nothing listens on port 1: a unit test makes no network call, and the client connects lazily.
         valkey = valkey_client("redis://localhost:1/0")
+        invoker = build_invoker(
+            self.settings, engines, self.clock, audit, self.registry.cache, policy, valkey
+        )
+        background = asyncio.TaskGroup()
         conversations, requests = build_request_stage(
-            engines, self.clock, audit, self.registry.cache, policy, _NoUnderstanding()
+            engines,
+            self.clock,
+            audit,
+            self.registry.cache,
+            policy,
+            _NoUnderstanding(),
+            invoker,
+            background,
+            self.settings,
         )
         self.container = Container(
             settings=self.settings,
@@ -188,6 +201,8 @@ class World:
             conversations=conversations,
             requests=requests,
             models=FakeModelGateway(),
+            invoker=invoker,
+            background=background,
         )
         self.app = create_app(self.container)
 

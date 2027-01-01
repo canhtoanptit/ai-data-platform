@@ -1,8 +1,9 @@
 """`POST /v1/requests` and `GET /v1/requests/{request_id}` (02 §5.1, §5.3).
 
 The route is an adapter: it reads the headers, hands the body to `RequestService`, and chooses the HTTP
-answer — `200` with the result when the request has an answer, `202` with where to follow it when it has not
-(02 §5.1). Everything that decides anything is in `aep.runtime.service`.
+answer (`aep.runtime.outcomes`) — `200` with the result when the request has an answer, `202` with where to
+follow it when it has not, the error's own status as Problem Details when it failed (02 §5.1). Everything
+that decides anything is in `aep.runtime.service`.
 
 Reading a request is `request.read` (02 §12.3): the owner's and nobody else's — an auditor reads another
 person's request as the inspector's record (§5.11), with its own permission and audit event. The owner's row
@@ -23,7 +24,8 @@ from aep.api.ratelimit import enforce_rate_limit
 from aep.api.schemas import AcceptedResponse, RequestBody, RequestResult
 from aep.common.errors import PlatformError
 from aep.policies.resources import owned_resource
-from aep.runtime.results import IN_PROGRESS, accepted, to_result
+from aep.runtime.outcomes import answer_for
+from aep.runtime.results import to_result
 
 router = APIRouter(prefix="/v1", tags=["requests"], route_class=StrictJsonRoute)
 
@@ -66,10 +68,14 @@ async def create_request(
         idempotency_key=_idempotency_key(idempotency_key),
         accept_language=accept_language,
     )
-    if result.status in IN_PROGRESS:
-        base = accepted(result)
+    answer = answer_for(result)
+    if answer.problem is not None:
+        raise answer.problem  # a failed request: the catalogue's status, as Problem Details (02 §5.1)
+    if answer.accepted is not None:
         return JSONResponse(
-            base.model_dump(mode="json"), status_code=202, headers={"Location": base.status_url}
+            answer.accepted.model_dump(mode="json"),
+            status_code=202,
+            headers={"Location": answer.accepted.status_url},
         )
     return JSONResponse(result.model_dump(mode="json"), status_code=200)
 

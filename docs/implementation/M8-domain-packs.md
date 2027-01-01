@@ -202,7 +202,7 @@ command.
   `test_validator_rules.py` — WP-6.9 has no test of it); S56–S58 and S60 to WP-6.10 (S56's "every decision
   audited with who and why" is `test_every_decision_is_audited_with_who_and_why`); S59 to WP-6.11 (04 §12).
   `make aep-verify` also runs `make aep-containment`, and the sample pack must pass every check.
-- **S10, S11 and S27 are named, not inferred.** Validator rules are `SF1`–`SF31`, so a rule id cannot be
+- **S10, S11 and S27 are named, not inferred.** Validator rules are `SF1`–`SF32`, so a rule id cannot be
   mistaken for a scenario id, and these three map explicitly: S10 to WP-4.1's `test_unknown_capability` and
   `test_t08_unknown_capability`; S11 to WP-4.1's `test_two_task_cycle` and `test_t09_cycle`; S27 to
   WP-0.1's `test_settings.py` (`test_prod_refuses_*` — a dev-only switch set in `prod`).
@@ -268,7 +268,7 @@ command.
 - **T15.** The temporary pack (`t15_pack`) contains no Python:
   - capability `t15.status.read` — tier R0, permission `t15.status.read` bound to `role:employee`, template
     response;
-  - tool `t15_stub.status` — `type: http`, `GET http://mock-llm:8090/health`, `allowedHosts: [mock-llm]`,
+  - tool `t15_stub.status` — `type: http`, `GET http://mock-llm:8090/health`, `allowedHosts: ["mock-llm:8090"]`,
     `responseMapping: { status: /status }` (the mock model's health endpoint answers `{"status": "ok"}`;
     it is used here only as a JSON service that is already on the Compose network). `mock-llm` is in the
     development stack's `AEP_INTERNAL_HOSTS` (07 §2.3), so the host is internal and the capability needs no

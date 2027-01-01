@@ -1027,10 +1027,18 @@ task of a compound plan — its part's text. It is set by whoever builds the cal
 
 ```python
 class CapabilityInvoker:
-    async def preflight(self, call: CapabilityCall, ctx: RequestContext) -> PreflightResult: ...
+    async def preflight(self, call: CapabilityCall, ctx: RequestContext, *,
+                        defaults_at: datetime | None = None) -> PreflightResult: ...
     async def invoke(self, call: CapabilityCall, ctx: RequestContext, *, idempotency_key: str,
-                     approval_id: str | None = None) -> CapabilityResult: ...
+                     approval_id: str | None = None,
+                     defaults_at: datetime | None = None) -> CapabilityResult: ...
 ```
+
+`defaults_at` is the instant the task's context defaults were resolved at (step 2 below): `None` at a task's first
+preflight, and the instant that preflight returned (`PreflightPassed.defaults_at`) at `invoke` and at every later
+preflight, so that the key derived at preflight and the arguments run by `invoke` are the same. `preflight` returns
+`PreflightFailed` for every refusal that is the call's own (a stopped capability, arguments that do not fit, a
+denial); only a defect leaves it as an exception. `invoke` raises a `PlatformError`.
 
 `preflight`:
 
@@ -1262,9 +1270,43 @@ The pipeline is specified in 02 §11.4.
 | Semantic | `semantic` | Declarative: one of `describe`, `values`, `query` on a `SemanticModel`, as the caller (§9.1). |
 
 **Egress client.** `tools/egress.py` builds an `httpx.AsyncClient` per tool with a transport that, for every
-request and every redirect hop: checks the host against `allowedHosts`; resolves it and rejects loopback,
-private, link-local and unique-local addresses unless the host is explicitly listed (so `http://api:8000`
-works in Compose only because the manifest names `api`); enforces the response size cap; applies the deadline.
+request and every redirect hop: checks the host against `allowedHosts`; resolves it and checks every address
+of the answer (below); connects to the address it checked; enforces the response size cap; applies the
+deadline.
+
+*Which host.* An entry of `allowedHosts` is an exact host name or a `*.suffix` pattern with at least two
+labels after the star — the forms of `AEP_INTERNAL_HOSTS` (02 §20.8), matched by the same function. A pattern
+matches a host below the suffix, never the suffix itself. An entry may end in `:<port>`; without one it
+admits the scheme's own port and no other (80 for `http`, 443 for `https`), so a listed host is not a way to
+its other services — `http://api:8000` needs the entry `api:8000`. The match is made before any name is
+resolved: a lookup of a host the manifest does not list would already send its name somewhere.
+
+*Which address.* Two parties answer, and neither can answer for the other. The pack says where its tool
+connects (`allowedHosts`); the operator says which hosts are inside the enterprise (`AEP_FIRST_PARTY_HOSTS`,
+`AEP_INTERNAL_HOSTS`). So:
+
+| The host resolves to | A host the operator declared internal | Any other listed host |
+|---|---|---|
+| A public address | Allowed | Allowed |
+| Loopback, private (RFC 1918), shared (100.64/10) or unique-local | Allowed — this is how `http://api:8000` works in Compose: `api` is first-party | `tool.egress_denied` |
+| Link-local (the metadata address `169.254.169.254` among them), a cloud metadata address outside that range (`fd00:ec2::254`, `100.100.100.200`), unspecified, multicast, broadcast, reserved | `tool.egress_denied` | `tool.egress_denied` |
+
+Every address of the answer must pass, an IPv4 address carried inside an IPv6 one is judged as that IPv4
+address, and an IP literal in a URL is a host like any other: listed to be reached, and internal only when
+the operator lists it. Listing a host in a manifest therefore never opens the enterprise's own network to a
+pack: a name that an outside party controls and points at `10.0.0.5` is refused, because that name is not the
+operator's. Behind `AEP_EGRESS_PROXY_URL` the proxy resolves the name again and connects; the same address
+rule is then the proxy's to enforce (07 §5), and this client's check is the first of two.
+
+*Redirects.* At most three, each hop checked like any request. A hop to another origin (scheme, host or port)
+is sent without credentials: `Authorization`, `Proxy-Authorization`, `Cookie` and the connector's own
+credential header (`connector.auth.header`) are dropped and not added again — a key issued for one listed host
+is not shown to another.
+
+*What this client is not.* It is the whole of the control for a declarative tool, which has no code, and for
+whatever an upstream sends back. It is not a sandbox around in-process Python: such a pack is trusted like the
+platform (04 §8.2), and what contains it is its tier, the network policy and the egress proxy.
+
 For a side-effecting tool it also classifies failures by whether the request left: nothing sent →
 `tool.upstream_unavailable`; sent and not answered, or answered 5xx → `tool.outcome_unknown` (§6.8). It adds
 the idempotency key header (or body field) when the tool declares `idempotency.supported` — and also when

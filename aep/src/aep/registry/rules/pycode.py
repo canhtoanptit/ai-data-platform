@@ -27,11 +27,24 @@ __all__ = [
     "parse_modules",
 ]
 
-# 08 §12 SF13, and what each of these would let a tool do around `ctx.http` and the manifest's egress list.
-# `importlib` and `__import__` are here because they would otherwise be the way round every other line.
-FORBIDDEN_MODULES = frozenset({"httpx", "requests", "urllib", "socket", "subprocess", "importlib"})
+# 08 §12 SF13, and what each of these would let a tool do around `ctx.http` and the manifest's egress list:
+# a network client or a socket of its own, a process, foreign code. `importlib` and `__import__` are here
+# because they would otherwise be the way round every other line. A dotted entry (`http.client`) forbids that
+# module and what is under it, not its parent (`from http import HTTPStatus` is fine).
+FORBIDDEN_MODULES = frozenset(
+    {
+        "httpx", "requests", "urllib", "urllib3", "aiohttp", "websockets", "http.client", "socket", "ssl",
+        "smtplib", "ftplib", "telnetlib", "subprocess", "multiprocessing", "ctypes", "importlib",
+    }
+)  # fmt: skip
 FORBIDDEN_BUILTINS = frozenset({"eval", "exec", "__import__"})
+# Calls that open a connection or a process whatever module they are reached through (`asyncio`, a loop).
+FORBIDDEN_CALLS = frozenset(
+    {"open_connection", "create_connection", "create_subprocess_exec", "create_subprocess_shell"}
+)
 _FORBIDDEN_OS = re.compile(r"^os\.(system|popen|exec[lv]p?e?|spawn[lv]p?e?|posix_spawnp?|fork|forkpty)$")
+# Configuration is `ctx.config`, a credential `ctx.secret()`: the process environment is neither.
+_ENVIRONMENT = frozenset({"os.environ", "os.environb", "os.getenv", "os.getenvb"})
 _ENTRYPOINT = re.compile(r"^(?P<module>[A-Za-z_]\w*(?:\.[A-Za-z_]\w*)*):(?P<function>[A-Za-z_]\w*)$")
 _TOOL_NAMES = frozenset({"aep.sdk.tools.tool", "aep.sdk.tool"})
 
@@ -111,10 +124,63 @@ def parse_modules(bundle: PackBundle, package: str | None) -> tuple[dict[str, Mo
 # --------------------------------------------------------------------------------------------- SF13
 
 
+def _is_ctx_http(node: ast.expr, aliases: set[str]) -> bool:
+    """`ctx.http`, or a name it was assigned to."""
+    if isinstance(node, ast.Name):
+        return node.id in aliases
+    return (
+        isinstance(node, ast.Attribute)
+        and node.attr == "http"
+        and isinstance(node.value, ast.Name)
+        and node.value.id == "ctx"
+    )
+
+
+def _http_aliases(tree: ast.Module) -> set[str]:
+    """Names bound to `ctx.http` (`client = ctx.http`, `async with ctx.http as client`)."""
+    aliases: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Assign) and _is_ctx_http(node.value, set()):
+            aliases |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+        elif isinstance(node, (ast.AnnAssign, ast.NamedExpr)) and node.value is not None:
+            if _is_ctx_http(node.value, set()) and isinstance(node.target, ast.Name):
+                aliases.add(node.target.id)
+        elif isinstance(node, (ast.With, ast.AsyncWith)):
+            for item in node.items:
+                if _is_ctx_http(item.context_expr, set()) and isinstance(item.optional_vars, ast.Name):
+                    aliases.add(item.optional_vars.id)
+    return aliases
+
+
 def forbidden_in(source: ModuleSource) -> Iterator[tuple[int, str]]:
     """(line, what) for each import or reference SF13 forbids in one file."""
     depth = len(source.name.split(".")) - (0 if source.rel.endswith("__init__.py") else 1)
+    aliases = _http_aliases(source.tree)
     for node in ast.walk(source.tree):
+        if isinstance(node, ast.Call):
+            called = _tail(node.func)
+            if called in FORBIDDEN_CALLS:
+                yield node.lineno, f"{called}()"
+            elif (
+                isinstance(node.func, ast.Name)
+                and node.func.id in ("getattr", "setattr", "delattr")
+                and node.args
+                and _is_ctx_http(node.args[0], aliases)
+            ):
+                name = node.args[1] if len(node.args) > 1 else None
+                if not (
+                    isinstance(name, ast.Constant) and isinstance(name.value, str)
+                ) or name.value.startswith("_"):
+                    yield (
+                        node.lineno,
+                        f"{node.func.id}() on ctx.http with a name that is not a public literal",
+                    )
+        if (
+            isinstance(node, ast.Attribute)
+            and node.attr.startswith("_")
+            and _is_ctx_http(node.value, aliases)
+        ):
+            yield node.lineno, f"ctx.http.{node.attr}"
         if isinstance(node, ast.Import):
             for alias in node.names:
                 yield from _check_module(node.lineno, alias.name, ())
@@ -134,12 +200,22 @@ def forbidden_in(source: ModuleSource) -> Iterator[tuple[int, str]]:
                 yield node.lineno, f"{node.id}()"
             elif qualified and _FORBIDDEN_OS.match(qualified):
                 yield node.lineno, qualified
+            elif qualified in _ENVIRONMENT:
+                yield node.lineno, f"{qualified} (configuration is ctx.config, a credential ctx.secret())"
+
+
+def _forbidden_module(module: str) -> bool:
+    parts = module.split(".")
+    return any(".".join(parts[: n + 1]) in FORBIDDEN_MODULES for n in range(len(parts)))
 
 
 def _check_module(line: int, module: str, names: tuple[str, ...]) -> Iterator[tuple[int, str]]:
     top = module.split(".")[0]
-    if top in FORBIDDEN_MODULES:
+    if _forbidden_module(module):
         yield line, f"import of {module}"
+    elif any(_forbidden_module(f"{module}.{n}") for n in names):
+        # `from http import client`: the module is named by what is imported from its parent.
+        yield line, f"import of {module}.{next(n for n in names if _forbidden_module(f'{module}.{n}'))}"
     elif top == "aep":
         allowed = module == "aep.sdk" or module.startswith("aep.sdk.")
         # `from aep import sdk` is the SDK; `from aep import storage` is not.

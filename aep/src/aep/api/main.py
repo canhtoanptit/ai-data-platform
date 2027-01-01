@@ -41,7 +41,10 @@ def create_app(container: Container | None = None, *, settings: Settings | None 
                 # The running policy bundle, read now and every 30 s, each new revision recorded (04 §4.5).
                 container.policy_revision.start(group)
                 try:
-                    yield
+                    # Inline runs start here (05 §2.2 step 9); leaving the group waits for those still going,
+                    # before the writers they audit through are closed below.
+                    async with container.background:
+                        yield
                 finally:
                     container.policy_revision.close()
                     await container.denials.close()  # folds and writes what is pending, then stops

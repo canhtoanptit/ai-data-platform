@@ -27,6 +27,7 @@ import structlog
 from aep.common.clock import Clock
 from aep.common.errors import PlatformError
 from aep.common.ports import CapabilityRef, DefaultBinding, PermissionCatalogue, SharedCredentialTool
+from aep.common.types import JsonValue
 from aep.observability import counters
 from aep.registry.manifests import DomainPackManifest
 from aep.registry.repository import ItemRecord, RegistryRepository, ReleaseRecord
@@ -52,10 +53,12 @@ _SHARED_CREDENTIAL_MODES = frozenset({"api_key", "oauth_client_credentials"})
 
 @dataclass(frozen=True)
 class TenantRegistry:
-    """What one tenant has switched on: its enabled packs and its per-capability switches."""
+    """What one tenant has switched on: its enabled packs and its per-capability switches — and each enabled
+    pack's configuration (`control.tenant_packs.config`), which a tool reads as `ctx.config` (02 §11.2)."""
 
     enabled_packs: frozenset[str] = frozenset()
     overrides: Mapping[str, bool] = field(default_factory=dict)
+    configs: Mapping[str, Mapping[str, JsonValue]] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -155,6 +158,11 @@ class RegistrySnapshot:
 
     def capability(self, capability_id: str, version: str | None = None) -> CapabilityView | None:
         return self._find(self._capabilities, capability_id, "capability", version)
+
+    def was_revoked(self, kind: str, item_id: str) -> bool:
+        """Whether a version of the item was suspended or retired: what separates "stopped" from "never
+        there" for a call that names no version and finds no active one."""
+        return any(k == kind and i == item_id for k, i, _ in self._revoked)
 
     def tool(self, tool_id: str, major: str | int) -> ToolView | None:
         """The version of the tool a reference `tool_id@major` means: the active one if its major matches,
@@ -357,8 +365,16 @@ class DatabaseSnapshotSource:
             tenants[tenant_id] = TenantRegistry(
                 enabled_packs=frozenset(p.pack_id for p in packs if p.enabled),
                 overrides={o.capability_id: o.enabled for o in overrides},
+                configs={p.pack_id: p.config for p in packs if p.enabled},
             )
         return RegistrySnapshot(revision, items, releases, tenants, revoked)
+
+
+class CurrentSnapshot(Protocol):
+    """What a caller that only reads the registry needs: the snapshot being served. `RegistryCache` is one;
+    a test may give a fixed one."""
+
+    async def current(self) -> RegistrySnapshot: ...
 
 
 class RegistryCache:

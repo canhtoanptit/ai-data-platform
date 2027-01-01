@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.question
+  version: 1.0.0
+  owner: platform-tests
+  title: Question
+  description: Answers with the question it was given.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.question:question
+  inputSchema: schemas/question-in.json
+  outputSchema: schemas/question-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R0
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

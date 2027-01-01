@@ -149,6 +149,9 @@ def test_purge_order_and_grants_follow_the_map() -> None:
     order = purge_order()
     assert order == [
         "audit.audit_events",
+        # WP-3.2: an attempt references the decision that allowed it, so attempts and their outputs go first.
+        "runtime.task_outputs",
+        "runtime.tool_executions",
         # WP-3.1: exported with the trail, as decision records (04 §5.2).
         "runtime.policy_decisions",
         # WP-2.1: referencing tables before the conversations they point at.

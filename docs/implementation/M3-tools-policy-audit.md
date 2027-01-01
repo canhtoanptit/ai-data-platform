@@ -456,7 +456,7 @@ egress control, rate limiting, idempotency and redaction.
 | `aep/src/aep/tools/adapters/base.py` | `ToolAdapter` protocol: `async def run(tool, arguments, tool_ctx) -> dict[str, JsonValue]` |
 | `aep/src/aep/tools/adapters/python.py` | Add `run` to the adapter from WP-1.4 |
 | `aep/src/aep/tools/adapters/http.py` | The declarative HTTP adapter |
-| `aep/src/aep/tools/egress.py` | `build_egress_client(allowed_hosts, *, deadline, max_bytes, proxy, side_effect=False, follow_redirects=True)` |
+| `aep/src/aep/tools/egress.py` | `build_egress_client(allowed_hosts, *, hosts, deadline, max_bytes, proxy, side_effect=False, follow_redirects=True, credential_headers=())` — `hosts` is the deployment's host lists (`Settings`), required |
 | `aep/src/aep/tools/ratelimit.py` | `ToolRateLimiter` (Valkey token bucket; fails open) |
 | `aep/src/aep/storage/repositories/tool_executions.py` | Insert `running` (with stale take-over), finish, find succeeded, count attempts, latest row for a key, settle the `unknown` rows of a key |
 | `aep/src/aep/storage/repositories/outputs.py` | `OutputStore.put(...) -> output_ref`, `.get(ref, tenant_id)`; payloads over 1 MiB go to `AEP_OBJECT_STORE_URL` |
@@ -533,11 +533,17 @@ egress control, rate limiting, idempotency and redaction.
   `tool.upstream_error`; 5xx → `tool.upstream_unavailable` for a read-only tool and `tool.outcome_unknown`
   for a side-effecting one. Upstream body text never enters an error message.
 - **Egress client.** A custom `httpx.AsyncBaseTransport` wrapping the real one. For every request, including
-  each redirect hop (`follow_redirects=True`, at most 3): the host must be in `allowedHosts` (exact,
-  case-insensitive); resolve it with `loop.getaddrinfo` and reject loopback, private, link-local, unique-local
-  and unspecified addresses unless that host name is itself listed; connect to the **resolved address** so a
-  second DNS answer cannot differ (set the `Host` header and SNI from the original name); stream the body and
-  abort past `max_bytes`. With `AEP_EGRESS_PROXY_URL` set, send through the proxy after the same checks.
+  each redirect hop (`follow_redirects=True`, at most 3): the host must be admitted by an entry of
+  `allowedHosts` — an exact name or a `*.suffix` pattern, case-insensitive, matched by
+  `aep.common.hosts.host_matches` before anything is resolved; resolve it with `loop.getaddrinfo` and apply
+  the address table of 05 §9 to **every** address of the answer: link-local, metadata, unspecified,
+  multicast and reserved addresses are refused for every host; loopback, private, shared and unique-local
+  ones are refused unless the host is internal (`is_internal(host, settings)` — the client is built with
+  the deployment's host lists, a required argument); connect to the **resolved address** so a second DNS
+  answer cannot differ (set the `Host` header and SNI from the original name); stream the body and abort
+  past `max_bytes`. A hop to another origin is sent without `Authorization`, `Proxy-Authorization`,
+  `Cookie` and the connector's credential header (the client is told its name). With
+  `AEP_EGRESS_PROXY_URL` set, send through the proxy after the same checks.
   `follow_redirects=False` makes any 3xx an error (`tool.upstream_error`) — the notification webhook uses it
   (WP-5.7). With `side_effect=True` the transport tracks whether the request was written: `httpx.ConnectError`,
   `ConnectTimeout` and a name-resolution failure raise `ToolError("tool.upstream_unavailable")`; `ReadTimeout`,
@@ -572,7 +578,15 @@ Each tool has a routable capability of the same name with `.run` appended (`test
 
 `aep/tests/unit/test_egress.py` (transport-level, no network): `test_allowed_host_passes`;
 `test_other_host_denied`; `test_redirect_to_other_host_denied`; `test_metadata_address_denied`
-(`169.254.169.254`); `test_private_address_denied_unless_listed`; `test_dns_rebinding_uses_first_resolution`;
+(`169.254.169.254`); `test_private_address_denied_unless_internal` (a listed outside host that resolves to
+`10.0.0.5`, `127.0.0.1`, `100.64.0.1` or `fd00::1` is refused; the same answers for a host on
+`AEP_INTERNAL_HOSTS` or `AEP_FIRST_PARTY_HOSTS` pass); `test_metadata_address_denied_for_internal_host`
+(link-local, `fd00:ec2::254` and `100.100.100.200` are refused even then, and when only one address of
+several is one); `test_wildcard_entry_admits_hosts_below_the_suffix` (`*.example.org` admits
+`a.example.org` and `a.b.example.org`, not `example.org` and not `badexample.org`);
+`test_credentials_are_not_sent_to_another_origin` (a redirect from one listed host to another arrives
+without `Authorization`, `Cookie` and the connector's header; a redirect within the origin keeps them);
+`test_dns_rebinding_uses_first_resolution`;
 `test_response_over_cap_aborted` (S19); and, for a client built with `side_effect=True`:
 `test_write_connect_error_is_upstream_unavailable`; `test_write_read_timeout_is_outcome_unknown`;
 `test_write_connection_lost_after_send_is_outcome_unknown`; `test_write_5xx_is_outcome_unknown`;
@@ -637,6 +651,119 @@ adapter (WP-8.3), retry (the orchestrator's — WP-3.3 and WP-4.2), telemetry sp
 - The partial unique indexes are the guarantee. Catch the unique-violation and translate it; do not pre-check
   with a `select` and assume.
 - `testing_pack` is loaded only by tests. It must never appear in `AEP_PACKS_AUTOLOAD`.
+
+### As built
+
+Decisions a later work package must know:
+
+- **Wiring is WP-3.3's.** `ToolGateway(engines, registry, policy, approvals, rate_limiter, outputs, audit,
+  adapters, secrets, tokens, settings, clock, …)` is built by tests from the container's parts; nothing in the
+  container builds it yet. The caller opens the `budget_scope` (step 7 calls `current_budget()`). `session`
+  (default `tenant_session`) is a seam for the unit tests of the pipeline, not a second way to reach the
+  database.
+- **Step 1 binds the tool to its capability**: the capability's `toolRef` must be `<tool_id>@<major>` of the
+  call, else `tool.not_registered` (`reason not_the_capabilitys_tool`) — a capability's modes decide only for
+  its own tool. A tool that is stopped is `capability.unavailable`; a tool whose implementation type has no
+  adapter in this build (`mcp`, `semantic`) is `capability.unavailable` (`adapter_not_available`).
+- **Steps 1–2 leave no row** and count `aep_tool_executions_total{status="caller_error"}`. Step 2 also refuses
+  arguments that have no canonical JSON or that jsonb cannot hold (a NUL, a lone surrogate, a number that is
+  not finite): `tool.input_invalid`.
+- **Nothing but a `PlatformError` leaves before the tool is entered.** A database that cannot be reached at
+  steps 1–8 is `internal.error` (`reason storage_unavailable`, `stage pre_call`), any other defect
+  `internal.error` with its class name; logged by class name, no row. After the `running` row exists the
+  endings below apply.
+- **A key names one action of one run** (02 §11.4): at step 6, and again at step 8 in the transaction that
+  inserts the `running` row, a key with a row for another tool, capability, `args_hash` or run — the
+  `workflow_id` when the call has one, else the request — is `conflict.state` (`idempotency_key_reused`),
+  a caller error with no row. A retry, a late answer and a take-over are the same run; WP-3.3 and the engine
+  must keep the `request_id` (or the `workflow_id`) of the first attempt. Contention among identical calls
+  is still `conflict.state` (`attempt_running`).
+- **Refusals the documents do not name** are recorded like the named ones: an approval record that does not
+  verify (step 3) and `policy.unavailable` (step 4) leave a `denied` row with no decision id; the budget
+  (step 7, `before_tool_call` then `record_tool_call` — there is no `count_tool_call`) leaves a `failed` row,
+  like a rate limit. Every refusal is audited `tool.executed` with outcome `denied`.
+- **Every ending is audited `tool.executed`**; an `unknown` one also `tool.outcome_unknown`, and each row a
+  definite answer settles `tool.outcome_resolved` (`details.resolution = "replayed"`). A definite answer is a
+  success, `tool.entity_not_found`, `tool.business_rule` or `tool.upstream_error`; a timeout, "nothing was
+  sent", a rate limit or an output that fails its schema settles nothing.
+- **A write's `failed` is a closed list** (02 §11.7): `entity_not_found`, `business_rule`, `upstream_error`,
+  `rate_limited`, `upstream_unavailable`, `egress_denied`, `input_invalid`, `not_registered`. Any other code a
+  side-effecting tool raises is `unknown` (`reason code_not_definite`, `code`), and so is an output refused at
+  step 10 or 11 (`reason output_invalid`, `cause` = `not_json`, `schema`, `not_an_object`, `not_storable`,
+  `too_large`, …). A read is unchanged.
+- **Nothing a tool does escapes.** Inside the task that runs the adapter, any `BaseException` but a
+  cancellation (`SystemExit`, `KeyboardInterrupt`, `GeneratorExit`) is a failure of the tool by class name.
+  The tool gets a deep copy of the arguments. Its context is closed when the call ends and stays closed:
+  `http`, `secret()` and `transaction_token()` then raise `tool.upstream_error` (`context_closed`).
+- **Endings are shielded**: `_end`, `_end_cancelled` and the success commit run in a task the gateway holds
+  (`_endings`), awaited under `asyncio.shield`; a second cancellation reaches the caller at once and the row
+  is ended all the same.
+- **Outputs are capped** at 4 MiB of canonical JSON (`MAX_OUTPUT_BYTES`, constructor `max_output_bytes`),
+  measured without writing it; a number that is not finite, a non-string key or an integer past
+  Python's int-to-text limit is `not_storable`. The HTTP adapter refuses a non-finite number (`1e999`) as
+  `not_json`.
+- **A late answer whose row was already settled** (`timeout`/`replayed`) returns the winner's output as
+  `deduplicated` and writes nothing; one whose row was closed as stale (`timeout`, no resolution) is
+  `tool.timeout` (`row_closed_elsewhere`). An ending that cannot be audited is not written: the row waits for
+  the stale take-over, as when the process dies.
+- **What is stored of an error**: a tool's message and details are redacted with the global patterns and with
+  the values of the declared `redaction.inputFields` wherever the tool repeated them; an `output_invalid`
+  keeps a count, never the paths. The audit event carries a `reason` only when it is one word.
+- **Redaction** (`aep.common.redaction`) also replaces object keys (`[REDACTED:<kind>]`, then `#2`, … ; a
+  declared field path matches the original key). Stored text is a safety net behind the declared fields: it
+  catches the forms secrets take and leaves error messages and identifiers alone. Kinds: `private_key`,
+  `aws_access_key` (no leading boundary), `api_key` (after any non-alphanumeric, `_` included),
+  `bearer_token`, `basic_auth` (`Basic` + strict base64 of `something:something`), `credential`
+  (`password|passwd|pwd|secret|token|api_key|apikey|api-key`, `=`/`:`, a value of 8+ characters holding a
+  digit and a letter — a letters-only password is missed), `jwt`, `email`, `card`. A card candidate is a run
+  of digit groups (single ` `, `-` or `.` between) totalling 13–19 digits, or any stretch of its consecutive
+  whole groups that does — never a window inside a group — and must pass Luhn; a contiguous id is masked at
+  the Luhn rate (~10 %); a number is one group. Bounded at 1,000 runs and 20,000 candidates a string.
+  National identifiers remain the packs' (WP-6.4).
+- **The fingerprints** `args_hash` and `idempotency_key` appear in no audit event and no log line (04 §9.2);
+  a test holds it. The `httpx` and `httpcore` loggers are pinned to WARNING by `configure_logging` (at INFO
+  httpx logs request URLs).
+- **`HttpImpl.body`** (08 §5) is new and additive: a JSON body template, whole values only. An HTTP header
+  value built from an argument must be ASCII without control characters.
+- **Egress** follows 05 §9 as rewritten during this work package: the work package's first wording
+  ("unless that host name is itself listed") refused nothing, because every host that reaches the address
+  check is listed. Whether a host may be reached at a private address is now the operator's answer
+  (`is_internal`), never the manifest's; link-local, metadata, site-local (`fec0::/10`), the 6to4 relay
+  (`192.88.99.0/24`) and other non-global addresses are refused for every host. `build_egress_client` needs
+  `hosts=` (the deployment's lists) and takes `credential_headers=`. The transport follows redirects itself
+  (at most three, httpx's method and body rules, one deadline); a hop to another origin drops
+  `Authorization`, `Proxy-Authorization`, `Cookie` and the connector's header for good; for a write, any
+  failure after a hop was sent is `unknown` (`redirect_refused` for a refused hop).
+- **Ports**: an `allowedHosts` entry is an exact host, an IP literal or `*.suffix` (two labels or more),
+  optionally `:<port>` (`[::1]:8080` for IPv6). Without a port it admits the scheme's own (80/443) only —
+  `http://api:8000` needs `api:8000`. One reading, `aep.common.hosts.entry_admits`, serves the egress
+  admission and SF7; `host_matches` is the host part, used by `is_internal`, which ignores a port. SF16 wants
+  the model's `baseUrl` host with its port when not the scheme's own (`cube:4000`). The fixture packs that
+  call `http://api:8000` (`valid_action`, `valid_evaluator`, `valid_minimal`, `valid_plan`, `routing_pack`)
+  and `valid_semantic` (`cube:4000`) were changed accordingly; `sample_pack` has no HTTP tool.
+- **Secret scopes** (04 §9.5): `parse_secret_ref` accepts only `pack.<pack id>`, `tenant.<tenant id>` and
+  `platform`. A pack names only `secret://pack.<its id>/<name>` (rule SF32, over a tool's `secrets` and an
+  `auth.secret` written as a reference); the gateway refuses another scope before resolving, at step 9 and in
+  `ctx.secret()` (`tool.upstream_unavailable`, `secret_scope`). The `env` backend reads
+  `AEP_SECRET_<SCOPE>__<NAME>` and refuses, as missing, a reference whose fold could be read two ways
+  (upper case, a `-` in a tenant id, `__` in a folded scope or name, a scope ending in `_`); a property test
+  checks no two scopes share a variable. No `.env.example` or compose entry named a secret variable; the dev
+  database holds no secret reference.
+- **Rule SF13** reads as 08 §12 now has it (more modules, `open_connection`/`create_connection`/
+  `create_subprocess_*`, `os.environ`/`os.getenv`, underscore attributes of `ctx.http` and its aliases). A
+  lint, not a sandbox (04 §8.2).
+- **The rate limiter** keys a subject's window by a hash of the subject id and fails open, counted, on any
+  exception.
+- **`ToolView`** gained the gateway's fields (limits, idempotency, egress, credentials, redaction, the HTTP
+  request), each defaulting to the manifest's own default; **`TenantRegistry.configs`** carries each enabled
+  pack's tenant configuration for `ToolContext.config`.
+- **`testing_pack`** (`tests/fixtures/testing_pack`, now 1.1.0) adds `testing.write.unconfirmed` (R2,
+  reversible, `confirmation.mode: never`, over `testing.write`) for `test_never_mode_capability_runs_from_text`;
+  `testing.write` takes `explode: true` (fails after writing) and `testing.flaky` takes `fail_code:
+  "unexpected"` (a non-`ToolError` exception). `testing.http_get` (1.1.0) calls `https://api.testing.example`
+  with `api_key` auth (`secret://pack.testing_pack/api_key`, variable
+  `AEP_SECRET_PACK_TESTING_PACK__API_KEY`) and `outputTrust: untrusted`; `testing.http_post` with capability
+  `testing.http_post.run` (R2, idempotent, key header) is its side-effecting twin. The routing suite is 1.1.0.
 
 ---
 
@@ -839,3 +966,74 @@ Plans, engines, agents, retrieval, approvals, model-written summaries.
   `aep.orchestration.invoker` imports `aep.tools.gateway` (the container excepted).
 - The retry loop sleeps through an injected `Sleeper`, so tests run instantly and deterministically.
 - T04's refusal text is a template over the caller's own catalogue — do not call a model to "explain".
+
+### As built
+
+Decisions a later work package must know:
+
+- **`preflight` returns, `invoke` raises.** Every refusal that is the call's own — a stopped capability
+  (`capability.revoked`, also for an unpinned call whose every version is suspended: `RegistrySnapshot.was_revoked`),
+  arguments that do not fit, a denial, a provider that is down — is a `PreflightFailed(error)`; only a defect
+  (a database that cannot be read) leaves it as an exception. `preflight` and `invoke` both take
+  `defaults_at`; `PreflightPassed` carries it back, so the key derived at preflight and the arguments `invoke`
+  runs are the same (`invoke` resolves steps 1-3 again and asks policy nothing: the gateway asks `tool.execute`).
+- **Step 2.** A binding is read from `task_outputs` by `OutputStore.for_task` (the newest output of that task in the
+  workflow, else in the request); a binding and a literal of one name, a path that is not there and a task with no
+  output are `tool.input_invalid` (`binding_and_literal`, `binding_unresolved`). A tainted output adds
+  `output:<task id>` to the taint sources; a contained one is listed in `taint.contained`, and a call to an
+  external capability that is given one is tainted with `contained:<task id>`. A retrieval capability's `question`
+  is the message when it is not among the arguments (05 §4.1 step 3). The `$ctx` defaults are `locale`,
+  `timezone`, `today` (in the request's zone), `now` and `message`; any other is `tool.input_invalid`.
+- **Not done, because the work that would is later:** `risk.boundedOutput` does not clear taint and nothing sets
+  `task_outputs.contained` on a stored output (WP-6.4, WP-6.9) — an output is as tainted as the gateway says;
+  the `retrieval` and `agent` types are `capability.unavailable` (WP-6.2, WP-4.4), though `CapabilityInvoker`
+  takes `executors={type: TypeExecutor}` so that what it stores for one (output and evidence, through
+  `OutputStore.put`) is tested now; `llm_summary` and the `markdown` `finalize` of the template environment
+  (WP-4.3, WP-6.8); the `answer` rule of `passthrough` (05 §13), which puts text on a screen and waits for the
+  `output` stage.
+- **`approval_payload_hash`, `ApprovalSpec`.** `ApprovalSpec` carries the fields of the work package; approvers
+  are the capability's `approval.approverPrincipals` (new on `CapabilityView`), else the decision's; a request
+  for confirmation alone has `min_approvals = 0`.
+- **The executor.** `Executor.execute` takes `arguments` (a structured call's own `invoke.arguments`): a
+  `RoutingDecision` carries the entities of a message, not a call's literals. `RoutedExecutor`
+  (`aep/runtime/ports.py`) runs `direct_tool` through `DirectExecutor` and `ResponseRenderer`; every other mode
+  that reaches execution ends `failed`, `capability.unavailable` (HTTP `409`). `DirectExecutor` pins the version
+  the router chose and raises a preflight's error as it is (a denial keeps its decision id).
+- **Retry** is `transient-only` (three attempts, 500 ms doubling to 8 s, ±20 % jitter from the injected
+  `random.Random`) or `none`, by the capability's `limits.retryPolicy`. An unknown outcome of an idempotent write
+  is retried with the same key; a non-idempotent write is never retried, and the reconciling look-up of 02 §10.5
+  rule 2 is the engine's. Each attempt is a tool call of the request's budget. A retry counts
+  `aep_tool_retries_total{tool, code}`.
+- **The inline run** is `RequestService._serve`: a task in `Container.background`, awaited with
+  `asyncio.wait_for(asyncio.shield(task), sync_timeout_s)`; the task (`_detached`) never raises — an exception in a
+  task group would cancel every other run in it — and hands its result or error to a waiter who is still there.
+  `requests.run_deadline_at` is written by the acceptance transaction (WP-2.1), as before. The cap of detached
+  runs is counted **before** the row is written (`RequestRepository.count_detached`): `running`, a deadline that
+  has not passed, created before now minus the wait. Without a task group (`background=None`) a service runs the
+  request in the caller, as in the tests of the pipeline's own stages.
+- **HTTP** (`aep/runtime/outcomes.py`): a failed request is answered by `POST` as the Problem Details of its stored
+  error — also when it is a repeat of an `Idempotency-Key` — and by `GET` as `200` with the stored result. A
+  `refused` result is `200`, as before.
+- **Logs and audit** name identifiers, codes and counts. The renderer logs the class of a template error, never
+  its message (it can quote the output).
+- **`testing_pack` 1.2.0** adds `testing.search` (R1; the entity type `testing.person`), `testing.question`,
+  and the capabilities `testing.search.run`, `testing.question.run` and `testing.echo.short` (an output schema
+  stricter than the tool's); no existing item changed, so no existing item's version did.
+- **What `requests.result` and the assistant message hold.** `requests.result` is the `RequestOutput`: the
+  rendered `text` (empty for `passthrough`), `data` (the validated tool output, whole), the tool's own
+  `interpretation` when it has one, and empty `citations`, `artifacts`, `proposed_actions`, `warnings`. The assistant
+  `messages` row holds `content = output.text` and `content_meta = {status, interpretation?, taint?, offered?}`.
+  **No redaction of 04 §9.2 is applied to either today**: the declared `redaction.outputFields` and the global
+  patterns are applied to a tool's stored arguments and errors (WP-3.2) and nowhere on the answer; the input
+  text's `_redact` is still a pass-through (WP-6.4); and the `output` stage of 02 §20.1 is WP-6.8's. `task_outputs`
+  keeps the output whole, as 03 §7 says.
+- **S06 is `404`** (02 §8.4, decided). For a structured call, `RoutingService._structured` answers `capability.not_found`
+  — the error `RequestService` already turns into the `404` and a `refused` request row (`_Rejected`) — for an id
+  that names nothing, a capability not enabled for the tenant (no decision), and one the caller may not invoke:
+  for the last `capability.invoke` is first decided by `PolicyService.authorize` (stored, audited, folded like any
+  repeated denial) and then the same error is raised, before the arguments are looked at (a `422` would confirm the
+  capability exists). The three answers and their stored rows are alike. A machine principal takes the same path.
+  Rows 4 and 5 are unchanged for a sentence. A call that names a `proposal_id` has no capability to look up and is
+  `capability.not_found` as before (no proposal can be spent before WP-5.8). WP-2.4's
+  `test_invoke_denied_is_a_recorded_refusal` became `test_invoke_denied_is_a_recorded_decision_answered_as_not_found`.
+- `RoutedExecutor` lives in `aep/runtime/executor.py`; `ports.py` keeps the protocols and the null objects.

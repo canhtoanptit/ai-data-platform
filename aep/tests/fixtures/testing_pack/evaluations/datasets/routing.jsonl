@@ -1,0 +1,14 @@
+{"id": "t01", "text": "Echo back the words hello there", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t02", "text": "Repeat this sentence back to me", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t03", "text": "Run the flaky testing tool", "as_user": "alice", "expected_capability": "testing.flaky.run", "expected_mode": "run"}
+{"id": "t04", "text": "Try the flaky tool again", "as_user": "alice", "expected_capability": "testing.flaky.run", "expected_mode": "run"}
+{"id": "t05", "text": "Run the malformed testing tool", "as_user": "alice", "expected_capability": "testing.malformed.run", "expected_mode": "run"}
+{"id": "t06", "text": "Run the slow testing tool for a second", "as_user": "alice", "expected_capability": "testing.slow.run", "expected_mode": "run"}
+{"id": "t07", "text": "Record a testing write saying done", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t08", "text": "Write the word finished to the testing list", "as_user": "alice", "expected_capability": "testing.write.run", "expected_mode": "run"}
+{"id": "t09", "text": "Record a slow testing write", "as_user": "alice", "expected_capability": "testing.write_slow.run", "expected_mode": "run"}
+{"id": "t10", "text": "Read item 42 from the test HTTP service", "as_user": "alice", "expected_capability": "testing.http_get.run", "expected_mode": "run"}
+{"id": "t11", "text": "Fetch the testing item called widget", "as_user": "alice", "expected_capability": "testing.http_get.run", "expected_mode": "run"}
+{"id": "t12", "text": "Echo the text goodbye", "as_user": "alice", "expected_capability": "testing.echo.run", "expected_mode": "run"}
+{"id": "t13", "text": "Create a test order for item 7", "as_user": "alice", "expected_capability": "testing.http_post.run", "expected_mode": "run"}
+{"id": "t14", "text": "Post an order for two widgets to the test service", "as_user": "alice", "expected_capability": "testing.http_post.run", "expected_mode": "run"}

@@ -9,6 +9,7 @@ import pytest
 from aep.common.errors import PlatformError
 from aep.registry.views import ToolView
 from aep.sdk.testing import FakeToolContext
+from aep.sdk.tools import ToolError
 from aep.tools.adapters.python import PythonToolAdapter
 from tests.support.pytools import ECHO, HEADER, PackFactory
 from tests.support.registry import registry_with
@@ -294,3 +295,22 @@ async def test_the_authors_own_call_is_not_wrapped(temp_pack: PackFactory) -> No
     loaded = PythonToolAdapter(pack.packs_dir).load(pack.view())
     with pytest.raises(RuntimeError):
         await loaded(loaded.input_model(n=14), FakeToolContext("acme"))
+
+
+# --- `run`, the gateway's way in (WP-3.2) -------------------------------------------------------------------
+
+
+async def test_the_gateways_run_passes_what_the_tool_raised_unchanged(temp_pack: PackFactory) -> None:
+    # What a failure means for the row depends on whether the tool writes: the gateway decides (02 §11.7).
+    pack = temp_pack(TOOLS)
+    adapter = PythonToolAdapter(pack.packs_dir)
+    with pytest.raises(RuntimeError):
+        await adapter.run(pack.view(), {"n": 14}, FakeToolContext("acme"))
+    with pytest.raises(ToolError) as tool_error:
+        await adapter.run(pack.view(), {"n": 13}, FakeToolContext("acme"))
+    assert tool_error.value.code == "tool.business_rule"
+    # Arguments and the answer are still checked here, as `ToolCallable.run` checks them.
+    with pytest.raises(PlatformError) as invalid:
+        await adapter.run(pack.view(), {"n": "x"}, FakeToolContext("acme"))
+    assert invalid.value.code == "tool.input_invalid"
+    assert await adapter.run(pack.view(), {"n": 4}, FakeToolContext("acme")) == {"doubled": 8}

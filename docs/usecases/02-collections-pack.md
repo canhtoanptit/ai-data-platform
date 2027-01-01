@@ -596,7 +596,7 @@ spec:
           - { group: collections_manager,   permission: collections.pii.read_all }
           - { group: collections_team_lead, permission: collections.pii.read }
           - { group: collections_analyst,   permission: collections.metrics.read }
-    egress: { allowedHosts: [cube] }
+    egress: { allowedHosts: ["cube:4000"] }   # the port of the model's baseUrl (05 §9)
 ```
 
 | Tool | Operation | `outputTrust` | Timeout | Capability |
@@ -738,7 +738,7 @@ resolves periods), do arithmetic (the tool returns differences and shares), or d
 ## 6. Collections API tools
 
 Declarative `http` tools — no Python — against the existing service, all with
-`auth: { mode: transaction_token, audiences: [collections-api] }` and `egress.allowedHosts: [api]`. Their
+`auth: { mode: transaction_token, audiences: [collections-api] }` and `egress.allowedHosts: ["api:8000"]`. Their
 `auth.groups` map is the same three levels as the semantic tools' plus
 `{ group: data_steward, permission: collections.ingest.request }`, with `match: all`: the API, unlike Cube,
 takes the highest level present and treats `data_steward` separately (§10).

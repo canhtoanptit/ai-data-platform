@@ -1,4 +1,4 @@
-"""Safety rules SF1-SF31 (08 §12). Every one is an error: a pack that breaks one does not become routable.
+"""Safety rules SF1-SF32 (08 §12). Every one is an error: a pack that breaks one does not become routable.
 
 SF9 (the policy file, 04 §4.4) runs the OPA command line through `aep.policies.bundle.check_pack_files`: the
 structure of the policy file from `opa parse`, then `opa check --strict` and `opa test` of the policy and its
@@ -14,9 +14,18 @@ from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
 
-from aep.common.hosts import is_external
+from aep.common.hosts import (
+    DEFAULT_PORTS,
+    DeploymentHosts,
+    entry_admits,
+    entry_host,
+    is_external,
+    is_host_entry,
+    is_internal,
+)
 from aep.common.patterns import CompiledPattern, PatternError, compile_pattern, min_width
 from aep.common.schemas import PackSchemaValidator
+from aep.common.secrets import pack_scope, parse_secret_ref
 from aep.common.text import fold
 from aep.policies.bundle import POLICY_FILE, OpaUnavailableError, check_pack_files
 from aep.registry.issues import Issue, error
@@ -61,8 +70,10 @@ def rule_SF9(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
 
 
 def rule_SF13(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """Pack Python imports nothing from `aep` but `aep.sdk`, and none of httpx, requests, urllib, socket,
-    subprocess, os.system, eval or exec — the network is `ctx.http`, and nothing else reaches out."""
+    """Pack Python imports nothing from `aep` but `aep.sdk` and none of the network, process and foreign-code
+    modules of 08 §12; calls no `open_connection`, `create_connection` or `create_subprocess_*`; reads no
+    `os.environ`/`os.getenv`; touches no underscore attribute of `ctx.http`. A lint, not a sandbox (04 §8.2):
+    the network is `ctx.http`, and the boundary is the trust tier."""
     spec = env.ix.pack_spec
     modules, broken = parse_modules(bundle, spec.python_package if spec else None)
     out = []
@@ -280,7 +291,9 @@ def rule_SF6(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
 
 
 def rule_SF7(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """An HTTP tool's host is fixed in the manifest: only path and query take arguments."""
+    """An HTTP tool's host is fixed in the manifest — only path and query take arguments — and it and the
+    URL's port are ones an entry of the tool's own `egress.allowedHosts` admits (the gateway's
+    `entry_admits`)."""
     out = []
     for tool in env.ix.tools.values():
         impl = tool.spec.implementation
@@ -294,35 +307,64 @@ def rule_SF7(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
             )
         elif "{" in m.group(2) or "}" in m.group(2):
             out.append(error("SF7", tool.file, path, "no placeholder in the host or port"))
+        else:
+            parts = urlsplit(impl.url_template)
+            host = parts.hostname or ""
+            try:
+                port = parts.port
+            except ValueError:
+                out.append(error("SF7", tool.file, path, "the URL's port is not a number from 1 to 65535"))
+                continue
+            allowed = tool.spec.connector.egress.allowed_hosts
+            if not any(entry_admits(entry, host, port, parts.scheme) for entry in allowed):
+                shown = f"{host}:{port}" if port else host
+                out.append(
+                    error(
+                        "SF7",
+                        tool.file,
+                        path,
+                        f"the URL's host and port {shown!r} are admitted by no entry of egress.allowedHosts"
+                        " (an entry without a port admits only the scheme's own)",
+                    )
+                )
     return out
 
 
-def _private_ip(host: str) -> bool:
+def _private_ip(entry: str) -> bool:
     try:
-        ip = ipaddress.ip_address(host.strip("[]"))
+        ip = ipaddress.ip_address(entry_host(entry).strip("[]"))
     except ValueError:
         return False
     return ip.is_private or ip.is_loopback or ip.is_link_local
 
 
 def _is_first_party(host: str, env: RuleEnv) -> bool:
-    for p in env.internal_hosts.first_party_hosts:
-        if host == p or (p.startswith("*.") and host.endswith(p[1:])):
-            return True
-    return False
+    # A wildcard entry is first-party only when a first-party pattern covers all of it (02 §20.8).
+    first_party = DeploymentHosts(first_party_hosts=list(env.internal_hosts.first_party_hosts))
+    return is_internal(host, first_party)
 
 
 def rule_SF8(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
-    """No catch-all egress, no private address unless trusted in process, and a transaction token goes only
-    to first-party hosts."""
+    """Each egress entry is a host name, an IP literal or a `*.suffix` pattern with two labels or more — no
+    scheme, port, path, other wildcard or public-suffix-wide pattern; no private address unless trusted in
+    process; and a transaction token goes only to first-party hosts."""
     out = []
     for tool in env.ix.tools.values():
         hosts = tool.spec.connector.egress.allowed_hosts
         for n, host in enumerate(hosts):
             path = f"/spec/connector/egress/allowedHosts/{n}"
-            if not host.strip("*."):
-                out.append(error("SF8", tool.file, path, f"{host!r} is a wildcard-only entry"))
-            elif _private_ip(host) and env.granted_tier != "trusted_in_process":
+            if not is_host_entry(host):
+                out.append(
+                    error(
+                        "SF8",
+                        tool.file,
+                        path,
+                        f"{host!r} is not a host name, an IP literal or a *.suffix pattern with two labels or"
+                        " more, optionally with :<port> (no scheme, path or other wildcard)",
+                    )
+                )
+                continue
+            if _private_ip(host) and env.granted_tier != "trusted_in_process":
                 out.append(
                     error(
                         "SF8",
@@ -544,6 +586,18 @@ def _host_of(url: str) -> str:
     return urlsplit(url).hostname or ""
 
 
+def _entry_of(url: str) -> str:
+    """The egress entry that reaches `url`: its host, with its port when that is not the scheme's own."""
+    parts = urlsplit(url)
+    host = parts.hostname or ""
+    shown = f"[{host}]" if ":" in host else host
+    try:
+        port = parts.port
+    except ValueError:
+        return shown
+    return shown if port is None or port == DEFAULT_PORTS.get(parts.scheme) else f"{shown}:{port}"
+
+
 def rule_SF16(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     """A semantic tool is declarative, read-only, bound to its model's audience and host, as the caller."""
     ix, out = env.ix, []
@@ -588,13 +642,14 @@ def rule_SF16(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
                     f"transaction_token, audiences [{m.connection.audience!r}] exactly: as the caller",
                 )
             )
-        if s.connector.egress.allowed_hosts != [_host_of(m.connection.base_url)]:
+        if s.connector.egress.allowed_hosts != [_entry_of(m.connection.base_url)]:
             out.append(
                 error(
                     "SF16",
                     f,
                     "/spec/connector/egress/allowedHosts",
-                    "exactly the host of the model's baseUrl",
+                    f"exactly [{_entry_of(m.connection.base_url)!r}]: the host of the model's baseUrl, with"
+                    " its port when that is not the scheme's own",
                 )
             )
         if CLASSIFICATIONS.index(s.data_classification) < CLASSIFICATIONS.index(m.classification):
@@ -1351,6 +1406,39 @@ def rule_SF31(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
     return out
 
 
+def rule_SF32(bundle: PackBundle, env: RuleEnv) -> list[Issue]:
+    """Every secret reference of a pack is `secret://pack.<this pack's id>/<name>` (04 §9.5): a pack reads no
+    credential but its own. The references are a tool's `secrets` values, and `auth.secret` where a manifest
+    writes a reference there rather than the name of one of its `secrets`."""
+    ix, out = env.ix, []
+    own = pack_scope(ix.pack_id)
+
+    def check(file: str, path: str, ref: str) -> None:
+        try:
+            scope = parse_secret_ref(ref).scope
+        except ValueError:
+            out.append(error("SF32", file, path, "not a secret reference: secret://pack.<pack id>/<name>"))
+            return
+        if scope != own:
+            out.append(
+                error(
+                    "SF32", file, path, f"the scope {scope!r} is not this pack's; a pack names only {own!r}"
+                )
+            )
+
+    for tool in ix.tools.values():
+        for name, ref in sorted(tool.spec.secrets.items()):
+            check(tool.file, f"/spec/secrets/{name}", ref)
+        secret = tool.spec.connector.auth.secret
+        if secret is not None and secret.startswith("secret:"):
+            check(tool.file, "/spec/connector/auth/secret", secret)
+    for server in ix.servers.values():
+        secret = server.spec.auth.secret
+        if secret is not None and secret.startswith("secret:"):
+            check(server.file, "/spec/auth/secret", secret)
+    return out
+
+
 RULES: list[Rule] = [
     ("SF1", rule_SF1),
     ("SF2", rule_SF2),
@@ -1383,4 +1471,5 @@ RULES: list[Rule] = [
     ("SF29", rule_SF29),
     ("SF30", rule_SF30),
     ("SF31", rule_SF31),
+    ("SF32", rule_SF32),
 ]

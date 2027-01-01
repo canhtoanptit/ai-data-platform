@@ -1,0 +1,36 @@
+apiVersion: aep.platform/v1
+kind: Tool
+metadata:
+  id: testing.search
+  version: 1.0.0
+  owner: platform-tests
+  title: Search
+  description: Searches a fixed list of people; restricted rows only for hr_staff.
+spec:
+  implementation:
+    type: python
+    entrypoint: testing_pack.tools.search:search
+  inputSchema: schemas/search-in.json
+  outputSchema: schemas/search-out.json
+  permission: testing.use
+  sideEffect: false
+  idempotent: true
+  riskTier: R1
+  dataClassification: internal
+  outputTrust: trusted
+  timeoutSeconds: 5
+  retryPolicy: transient-only
+  rateLimit:
+    perTenantPerMinute: 600
+  idempotency:
+    supported: false
+  connector:
+    identity: connector.testing
+    auth:
+      mode: none
+    egress:
+      allowedHosts: []
+  secrets: {}
+  redaction:
+    inputFields: []
+    outputFields: []

@@ -9,13 +9,14 @@ The two ports that depend on milestone 5 (`ConfirmationReplies`, `ProposalStore`
 because `aep.approvals` implements them and may not import `runtime`.
 """
 
+from collections.abc import Mapping
 from typing import Protocol
 
 from aep.common.errors import ErrorInfo, PlatformError
 from aep.common.i18n import t
 from aep.common.request_models import RequestBody, RequestOutput
 from aep.common.routing_types import IntentResult, Routed, RoutingDecision
-from aep.common.types import RequestContext
+from aep.common.types import JsonValue, RequestContext
 from aep.memory.context_window import ConversationContext
 
 NULL_DECISION_TABLE_VERSION = "null-router/1"
@@ -47,10 +48,16 @@ class Router(Protocol):
 
 
 class Executor(Protocol):
-    """Runs what routing chose and returns its output."""
+    """Runs what routing chose and returns its output. `arguments` are a structured call's own
+    (`invoke.arguments`); a message's come from the decision's entities."""
 
     async def execute(
-        self, ctx: RequestContext, decision: RoutingDecision, *, message: str | None
+        self,
+        ctx: RequestContext,
+        decision: RoutingDecision,
+        *,
+        message: str | None,
+        arguments: Mapping[str, JsonValue] | None = None,
     ) -> RequestOutput: ...
 
 
@@ -96,12 +103,17 @@ class NullRouter:
 
 
 class NullExecutor:
-    """Nothing can run until WP-3.3: a decision that reaches it — a request that was routed to something
-    executable and was not `route_only` — ends `failed`, `internal.error`, saying so. Not `capability.
-    unavailable`: the capability is there and routed; it is this build that cannot run it."""
+    """Runs nothing: a decision that reaches it ends `failed`, `internal.error`, saying so. The container
+    wires `RoutedExecutor` (WP-3.3); this is what a test of the pipeline's own stages uses when it wants a
+    request to reach execution and stop there."""
 
     async def execute(
-        self, ctx: RequestContext, decision: RoutingDecision, *, message: str | None
+        self,
+        ctx: RequestContext,
+        decision: RoutingDecision,
+        *,
+        message: str | None,
+        arguments: Mapping[str, JsonValue] | None = None,
     ) -> RequestOutput:
         raise PlatformError("internal.error", "execution is not available in this build")
 

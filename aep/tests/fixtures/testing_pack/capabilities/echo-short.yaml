@@ -1,0 +1,34 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.echo.short
+  version: 1.0.0
+  owner: platform-tests
+  title: Echo, short
+  description: Echo a text back, as an answer of at most five characters (the capability's schema is stricter than the tool's).
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.echo@1
+  inputSchema: schemas/echo-in.json
+  outputSchema: schemas/echo-short-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R0
+    sideEffect: false
+    reversible: true
+    idempotent: true
+    externalCommunication: false
+  approval:
+    mode: policy
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

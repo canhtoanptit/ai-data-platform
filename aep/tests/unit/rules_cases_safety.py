@@ -93,7 +93,7 @@ def _lookup_pack(**over: Any):  # type: ignore[no-untyped-def]
                 "connector": {
                     "identity": "connector.weather",
                     "auth": {"mode": "none"},
-                    "egress": {"allowedHosts": ["api"]},
+                    "egress": {"allowedHosts": ["api:8000"]},
                 },
             },
         }
@@ -409,21 +409,112 @@ CASES: list[Case] = [
         "wildcard-only-host",
         "SF8",
         "valid_minimal",
-        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["*"]}),
+        # The URL's host stays listed, so the case breaks SF8 and not SF7 as well.
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "*"]}),
         also=("SF27",),
     ),
     case(
         "private-address",
         "SF8",
         "valid_minimal",
-        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["10.0.0.5"]}),
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "10.0.0.5"]}),
         internal_hosts=OTHER_HOSTS,
     ),
     case(
         "transaction-token-to-a-host-that-is-not-first-party",
         "SF8",
         "valid_action",
-        edit("tools/case-read.yaml", **{"spec.connector.egress.allowedHosts": ["billing.example"]}),
+        edit(
+            "tools/case-read.yaml", **{"spec.connector.egress.allowedHosts": ["api:8000", "billing.example"]}
+        ),
+        also=("SF27",),
+    ),
+    case(
+        "host-entry-with-a-scheme",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "https://api.example.com"]}),
+        also=("SF27",),
+    ),
+    case(
+        "host-entry-with-a-port-out-of-range",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "api.example.com:99999"]}),
+        also=("SF27",),
+    ),
+    case(
+        "host-entry-with-an-empty-port",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "api.example.com:"]}),
+        also=("SF27",),
+    ),
+    case(
+        "ipv6-entry-with-a-port-but-no-brackets-is-an-address",
+        "SF8",
+        "valid_minimal",
+        # `fe80::1:8080` reads as one IPv6 address: a link-local one, which only a trusted pack may list.
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "fe80::1:8080"]}),
+        also=("SF27",),
+    ),
+    case(
+        "url-port-not-admitted-by-an-entry-without-one",
+        "SF7",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api"]}),
+    ),
+    case(
+        "url-port-other-than-the-entrys",
+        "SF7",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8001"]}),
+    ),
+    case(
+        "host-entry-with-a-path",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "api.example.com/v1"]}),
+        also=("SF27",),
+    ),
+    case(
+        "wildcard-as-broad-as-a-public-suffix",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "*.com"]}),
+        also=("SF27",),
+    ),
+    case(
+        "wildcard-inside-the-name",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "a.*.example.org"]}),
+        also=("SF27",),
+    ),
+    case(
+        "wildcard-without-a-dot",
+        "SF8",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "*example.org"]}),
+        also=("SF27",),
+    ),
+    case(
+        "url-host-not-listed",
+        "SF7",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["cube"]}),
+    ),
+    case(
+        "url-host-is-the-suffix-of-a-listed-pattern",
+        "SF7",
+        "valid_minimal",
+        edit(
+            MIN_TOOL,
+            **{
+                "spec.implementation.urlTemplate": "https://example.org/weather/{location}",
+                "spec.connector.egress.allowedHosts": ["*.example.org"],
+            },
+        ),
         also=("SF27",),
     ),
     # SF10 ----------------------------------------------------------------------------------------
@@ -521,6 +612,7 @@ CASES: list[Case] = [
         "SF12",
         "valid_minimal",
         edit(MIN_TOOL, **{"spec.secrets": {"password": "k3J9sd8fh2Lq0pZx7Vb1Nm4Rt6"}}),
+        also=("SF32",),  # a value where a reference belongs is not a reference either
     ),
     # SF14 ----------------------------------------------------------------------------------------
     case(
@@ -570,7 +662,13 @@ CASES: list[Case] = [
         "semantic-tool-with-an-extra-host",
         "SF16",
         "valid_semantic",
-        edit(Q_TOOL, **{"spec.connector.egress.allowedHosts": ["cube", "api"]}),
+        edit(Q_TOOL, **{"spec.connector.egress.allowedHosts": ["cube:4000", "api:8000"]}),
+    ),
+    case(
+        "semantic-tool-without-the-models-port",
+        "SF16",
+        "valid_semantic",
+        edit(Q_TOOL, **{"spec.connector.egress.allowedHosts": ["cube"]}),
     ),
     case(
         "semantic-tool-with-a-side-effect",
@@ -1034,7 +1132,7 @@ CASES: list[Case] = [
         "external-host-without-the-flag",
         "SF27",
         "valid_minimal",
-        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api", "api.example.com"]}),
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "api.example.com"]}),
     ),
     case(
         "mcp-tool-on-an-outside-server-without-the-flag",
@@ -1114,6 +1212,28 @@ CASES: list[Case] = [
         "valid_minimal",
         _identifiers({"id": "po_number", "label": "x", "pattern": "PO-\\d{6}", "examples": ["PO-104522"]}),
     ),
+    # SF32 ----------------------------------------------------------------------------------------
+    *[
+        case(
+            f"secret-of-{name}",
+            "SF32",
+            "valid_minimal",
+            edit(MIN_TOOL, **{"spec.secrets": {"api_key": ref}}),
+        )
+        for name, ref in (
+            ("another-pack", "secret://pack.other_pack/api_key"),
+            ("a-tenant", "secret://tenant.acme/api_key"),
+            ("the-platform", "secret://platform/api_key"),
+            ("a-bare-scope", "secret://testing/api_key"),
+            ("a-malformed-reference", "secret:/valid_minimal/api_key"),
+        )
+    ],
+    case(
+        "auth-secret-written-as-another-packs-reference",
+        "SF32",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.connector.auth.secret": "secret://pack.other_pack/api_key"}),
+    ),
     # SF31 ----------------------------------------------------------------------------------------
     case("api-key-without-a-basis", "SF31", "valid_action", _api_key(None)),
     case("api-key-with-a-basis-of-10", "SF31", "valid_action", _api_key("x" * 10)),
@@ -1154,15 +1274,34 @@ PASSING: list[Case] = [
         "private-address-for-a-trusted-pack",
         "SF8",
         "valid_minimal",
-        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["10.0.0.5"]}),
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "10.0.0.5"]}),
         internal_hosts=OTHER_HOSTS,
         granted_tier="trusted_in_process",
+    ),
+    case(
+        "secret-of-the-packs-own-scope",
+        "SF32",
+        "valid_minimal",
+        edit(MIN_TOOL, **{"spec.secrets": {"api_key": "secret://pack.valid_minimal/weather-api-key"}}),
+    ),
+    case(
+        "url-host-admitted-by-a-wildcard-entry",
+        "SF7",
+        "valid_minimal",
+        edit(
+            MIN_TOOL,
+            **{
+                "spec.implementation.urlTemplate": "https://weather.api.example.org/weather/{location}",
+                "spec.connector.egress.allowedHosts": ["*.example.org"],
+            },
+        ),
+        internal_hosts=DeploymentHosts(first_party_hosts=["api", "cube"], internal_hosts=["*.example.org"]),
     ),
     case(
         "host-listed-as-internal-is-not-external",
         "SF27",
         "valid_minimal",
-        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api", "api.example.com"]}),
+        edit(MIN_TOOL, **{"spec.connector.egress.allowedHosts": ["api:8000", "api.example.com"]}),
         internal_hosts=DeploymentHosts(
             first_party_hosts=["api", "cube"], internal_hosts=["localhost", "api.example.com"]
         ),

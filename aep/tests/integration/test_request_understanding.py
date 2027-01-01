@@ -53,9 +53,9 @@ async def test_a_weather_question_is_classified_by_its_pattern_and_routed(
     result, logs = await ask(
         client, token_headers("alice"), {"input": {"text": "What is the weather in Hanoi today?"}}
     )
-    # Routed to the direct path; until WP-3.3 builds the executor what would run says so (WP-2.4).
-    assert result["status"] == "failed" and result["routing"]["execution_mode"] == "direct_tool"
-    assert result["error"]["message"] == "execution is not available in this build"
+    # Routed to the direct path, and run there (WP-3.3): answered from the capability's template.
+    assert result["status"] == "completed" and result["routing"]["execution_mode"] == "direct_tool"
+    assert result["error"] is None and "24" in result["output"]["text"]
     [line] = logs
     assert (line["classifier"], line["intent_id"], line["confidence"]) == (
         "rules",

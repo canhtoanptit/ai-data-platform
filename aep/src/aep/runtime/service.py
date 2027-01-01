@@ -13,7 +13,10 @@ Four things hold throughout:
   one transaction with its user message and its `request.received` audit event: a request that was
   accepted has all three or none.
 - **One owner of the result.** `handle` always does step 10 itself, including for a run cut short by its
-  budget's time limit, which ends `failed` with `workflow.deadline_exceeded`.
+  budget's time limit, which ends `failed` with `workflow.deadline_exceeded`. With a `background` task group
+  (the container's) the run is its own task in it, and `submit` only waits for it: for `sync_timeout_s`, then
+  it answers with the request as it stands (`running`, which the route makes a `202`) and the run goes on. A
+  caller who leaves cancels nothing (05 §2.2 step 9).
 - **No message text is logged or audited.** Audit details and log fields are identifiers, codes and counts.
 """
 
@@ -47,6 +50,7 @@ from aep.memory.context_window import ContextWindow, ConversationContext
 from aep.memory.conversations import ConversationRepository
 from aep.observability.audit import AuditEmitter, AuditEvent, Outcome
 from aep.runtime.context import build_request_context
+from aep.runtime.outcomes import status_for_decision
 from aep.runtime.ports import Executor, Responder, Router
 from aep.runtime.results import to_result
 from aep.storage.engine import Engines
@@ -64,6 +68,15 @@ _log = structlog.get_logger(__name__)
 _MESSAGE_ROLE_ASSISTANT: Final = "assistant"
 # A completion must sort after the user message of the same request even when a test's clock is fixed.
 _MESSAGE_GAP: Final = timedelta(milliseconds=1)
+
+
+@dataclass(frozen=True)
+class _Done:
+    """How a run in the background ended, as its waiter reads it: the stored result, or the error `handle`
+    raised — which a detached run has nobody to raise to and so only logs."""
+
+    result: RequestResult | None = None
+    error: Exception | None = None
 
 
 class _Duplicate(Exception):
@@ -153,6 +166,9 @@ class RequestService:
         window: ContextWindow,
         requests: RequestRepository | None = None,
         conversations: ConversationRepository | None = None,
+        background: asyncio.TaskGroup | None = None,
+        sync_timeout_s: float = 25.0,
+        inline_detached_max_per_subject: int = 3,
     ) -> None:
         self._engines = engines
         self._clock = clock
@@ -165,6 +181,9 @@ class RequestService:
         self._window = window
         self._requests = requests or RequestRepository()
         self._conversations = conversations or ConversationRepository()
+        self._background = background
+        self._sync_timeout_s = sync_timeout_s
+        self._detached_max = inline_detached_max_per_subject
 
     # --- steps 2-8: accept ----------------------------------------------------------------------------------
 
@@ -201,6 +220,8 @@ class RequestService:
             if replay is not None:
                 return replay
         message = None if body.input is None else _redact(normalise_input(body.input.text))
+        if self._background is not None:
+            await self._refuse_too_many_detached(principal)
 
         ctx = build_request_context(
             principal,
@@ -238,7 +259,58 @@ class RequestService:
             if replay is None:  # the winner's row vanished between two statements: not a state to answer from
                 raise PlatformError("internal.error") from None
             return replay
-        return await self.handle(ctx, body, message=message)
+        return await self._serve(ctx, body, message)
+
+    async def _refuse_too_many_detached(self, principal: Principal) -> None:
+        """05 §2.2 step 9: a subject may have `AEP_INLINE_DETACHED_MAX_PER_SUBJECT` runs that outlived the
+        wait — `running`, a deadline set, older than the wait (and not past their own deadline: a run that
+        is, is no longer going). Counted before anything is written, so a refused call leaves no row."""
+        now = self._clock.now()
+        async with tenant_session(self._engines, principal.tenant_id) as conn:
+            going = await self._requests.count_detached(
+                conn,
+                principal.tenant_id,
+                principal.subject_id,
+                created_before=now - timedelta(seconds=self._sync_timeout_s),
+                now=now,
+            )
+        if going >= self._detached_max:
+            raise PlatformError("rate_limit.exceeded", details={"reason": "detached_runs"})
+
+    async def _serve(self, ctx: RequestContext, body: RequestBody, message: str | None) -> RequestResult:
+        """Steps 9-10: run the request, as its own task when the application gave a task group to run it in,
+        and wait for it as long as the call may wait."""
+        if self._background is None:
+            return await self.handle(ctx, body, message=message)
+        task = self._background.create_task(self._detached(ctx, body, message))
+        try:
+            done = await asyncio.wait_for(asyncio.shield(task), self._sync_timeout_s)
+        except TimeoutError:
+            # Not finished: the run goes on by itself and persists its own result; the call answers with the
+            # request as it stands now (`running`, a `202` to the route).
+            return await self._current(ctx)
+        if done.error is not None:
+            raise done.error
+        assert done.result is not None
+        return done.result
+
+    async def _detached(self, ctx: RequestContext, body: RequestBody, message: str | None) -> _Done:
+        """`handle` in a task of the application's group. It never raises: an exception in a task group would
+        cancel every other run in it, and a caller that left would never see it — it is logged by class name
+        (`handle` has stored the failure), and handed to a waiter who is still there."""
+        try:
+            return _Done(result=await self.handle(ctx, body, message=message))
+        except Exception as exc:
+            if not isinstance(exc, PlatformError | _Rejected):
+                _log.error("request.run_failed", request_id=ctx.request_id, error=type(exc).__name__)
+            return _Done(error=exc)
+
+    async def _current(self, ctx: RequestContext) -> RequestResult:
+        async with tenant_session(self._engines, ctx.tenant_id) as conn:
+            stored = await self._requests.get(conn, ctx.tenant_id, ctx.principal.subject_id, ctx.request_id)
+        if stored is None:  # accepted a moment ago, in a transaction that committed
+            raise PlatformError("internal.error")
+        return to_result(stored)
 
     async def _replay(self, principal: Principal, key: str, payload_hash: str) -> RequestResult | None:
         async with tenant_session(self._engines, principal.tenant_id) as conn:
@@ -451,7 +523,8 @@ class RequestService:
                         conn, ctx.tenant_id, ctx.conversation_id
                     )
         offered = tuple(routed.offered)
-        if decision.execution_mode == "refuse_or_escalate":
+        ends = status_for_decision(decision)
+        if ends == "refused":
             error = decision.refusal or PlatformError("capability.not_found").to_error_info()
             return _Outcome(
                 "refused",
@@ -462,7 +535,7 @@ class RequestService:
                 ctx=ctx,
                 offered=offered,
             )
-        if decision.execution_mode == "clarify" and decision.clarification is not None:
+        if ends == "waiting_input" and decision.clarification is not None:
             # The question is the answer: the request waits for the reply (02 §8.5).
             return _Outcome(
                 "waiting_input",
@@ -477,7 +550,9 @@ class RequestService:
             # Classify and route, then stop (02 §5.1). The plan `plan_only` also builds arrives with the
             # planner (WP-4.3): until then it stops where `route_only` does.
             return _Outcome("completed", decision, None, None, ctx=ctx)
-        output = await self._executor.execute(ctx, decision, message=message)
+        # A structured call's own arguments; a message's are the decision's entities (05 §4.1).
+        given = None if body.invoke is None or body.invoke.capability_id is None else body.invoke.arguments
+        output = await self._executor.execute(ctx, decision, message=message, arguments=given or {})
         return _Outcome("completed", decision, output, None, text=output.text, ctx=ctx)
 
     async def _finish(

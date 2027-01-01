@@ -54,6 +54,10 @@ TENANT_DATA_MAP: tuple[Store, ...] = (
     # Exported with the audit trail at offboarding (04 §5.2: "approval and decision records"); referenced by
     # `runtime.tool_executions` (0005), which therefore comes after it.
     Store(table="runtime.policy_decisions", on_purge="export_then_delete"),
+    # 0005. An execution points at the decision that allowed or refused it, so it comes after it; its
+    # `result_ref` names an output by id, not by a foreign key.
+    Store(table="runtime.tool_executions", on_purge="delete"),
+    Store(table="runtime.task_outputs", on_purge="delete"),
     Store(table="audit.audit_events", on_purge="export_then_delete"),
 )
 

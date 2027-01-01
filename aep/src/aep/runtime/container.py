@@ -18,7 +18,11 @@ changes and counts who remains through two callables, and stops running work thr
 `WorkflowCanceller` port, whose placeholder cancels nothing until WP-5.2 builds durable workflows.
 """
 
+import asyncio
+import random
+from collections.abc import Mapping
 from dataclasses import dataclass
+from pathlib import Path
 
 import httpx
 from redis.asyncio import Redis
@@ -45,13 +49,17 @@ from aep.common.cache import TenantCache
 from aep.common.clock import Clock, SystemClock
 from aep.common.errors import PlatformError
 from aep.common.ports import (
+    CapabilityCaller,
+    NoApprovalsVerifier,
     NoConfirmationReplies,
     NoDurableWorkflows,
     NoProposalStore,
     NullTextGuard,
     PermissionCatalogue,
+    UnconfiguredTokenIssuer,
     WorkflowCanceller,
 )
+from aep.common.secrets import EnvSecretResolver, SecretResolver
 from aep.common.settings import Settings
 from aep.common.types import JsonValue
 from aep.intent.composite import CompositeClassifier
@@ -66,6 +74,10 @@ from aep.models.profiles import DatabaseProfileLoader, ProfileRepository, Tenant
 from aep.models.usage import UsageRecorder
 from aep.observability import counters
 from aep.observability.audit import AuditEmitter
+from aep.orchestration.direct import DirectExecutor
+from aep.orchestration.entity_resolver import CapabilityEntityResolver
+from aep.orchestration.invoker import CapabilityInvoker
+from aep.orchestration.retry import Sleeper
 from aep.policies.bindings import IMPACT_WINDOW, ApplyActor, Problem, count_admin_holders, subject_principals
 from aep.policies.changes import ACCESS_ADMIN, TENANTS_MANAGE, ChangeKind, ChangeService, Check
 from aep.policies.denials import AuditDecisionEventSink, DenialFolder
@@ -78,16 +90,23 @@ from aep.policies.service import DatabaseDecisionRecorder, PolicyService
 from aep.policies.static import StaticPolicyDecisionPoint
 from aep.registry.installer import Confirmation, RegistryServices, build_registry
 from aep.registry.snapshot import RegistryCache
-from aep.routing.entity_resolution import NullEntityResolver
+from aep.response.renderer import ResponseRenderer
 from aep.routing.service import RoutingService
 from aep.routing.thresholds import T_HIGH, T_LOW
-from aep.runtime.ports import NullExecutor, TemplateResponder, Understanding
+from aep.runtime.executor import RoutedExecutor
+from aep.runtime.ports import TemplateResponder, Understanding
 from aep.runtime.service import RequestService
 from aep.runtime.understanding import ClassifierUnderstanding
 from aep.storage.engine import Engines
 from aep.storage.repositories.admin import AdminStore
+from aep.storage.repositories.outputs import OutputStore
 from aep.storage.repositories.tenants import TenantRepository
 from aep.storage.session import PLATFORM_TENANT
+from aep.tools.adapters.base import ToolAdapter
+from aep.tools.adapters.http import HttpToolAdapter
+from aep.tools.adapters.python import PythonToolAdapter
+from aep.tools.gateway import ToolGateway
+from aep.tools.ratelimit import ToolRateLimiter
 
 
 @dataclass
@@ -120,6 +139,10 @@ class Container:
     conversations: ConversationService
     requests: RequestService
     models: ModelGateway
+    invoker: CapabilityInvoker
+    # The task group an inline run starts in (05 §2.2 step 9): entered and left by the application's lifespan,
+    # whose leaving waits for the runs still going. Never a bare `asyncio.create_task`.
+    background: asyncio.TaskGroup
 
     async def aclose(self) -> None:
         if isinstance(self.models, LiteLLMGateway):
@@ -135,7 +158,12 @@ def build_container(
     clock: Clock | None = None,
     keys: KeySetProvider | None = None,
     engines: Engines | None = None,
+    tool_adapters: Mapping[str, ToolAdapter] | None = None,
+    sleeper: Sleeper | None = None,
+    rng: random.Random | None = None,
 ) -> Container:
+    """`tool_adapters` replaces the adapters of the tool gateway, `sleeper` and `rng` the wait and the jitter
+    of a retry: what a test wraps in a spy or makes instant; the platform passes none of them."""
     clock = clock or SystemClock()
     engines = engines or Engines(settings)
     # No redirects: the key set comes from the configured URL or not at all (04 §3.1).
@@ -186,8 +214,22 @@ def build_container(
     valkey = valkey_client(settings.valkey_url)
     models = build_model_gateway(settings, engines, clock, tenants)
     understanding = build_understanding(models, registry, clock)
+    invoker = build_invoker(
+        settings, engines, clock, audit, registry.cache, policy, valkey, tool_adapters=tool_adapters
+    )
+    background = asyncio.TaskGroup()
     conversations, requests = build_request_stage(
-        engines, clock, audit, registry.cache, policy, understanding
+        engines,
+        clock,
+        audit,
+        registry.cache,
+        policy,
+        understanding,
+        invoker,
+        background,
+        settings,
+        sleeper=sleeper,
+        rng=rng,
     )
     return Container(
         settings=settings,
@@ -225,6 +267,8 @@ def build_container(
         conversations=conversations,
         requests=requests,
         models=models,
+        invoker=invoker,
+        background=background,
     )
 
 
@@ -317,6 +361,61 @@ def build_understanding(models: ModelGateway, registry: RegistryServices, clock:
     return ClassifierUnderstanding(classifier, registry.cache, t_low=T_LOW)
 
 
+def build_secret_resolver(settings: Settings) -> SecretResolver:
+    """Where a tool's credential is read from (04 §9.5). Only the environment backend is built; another one is
+    refused at start-up rather than answering "missing" to every tool that needs a secret."""
+    if settings.secrets_backend != "env":
+        raise ValueError(f"AEP_SECRETS_BACKEND={settings.secrets_backend} is not available in this build")
+    return EnvSecretResolver()
+
+
+def build_invoker(
+    settings: Settings,
+    engines: Engines,
+    clock: Clock,
+    audit: AuditEmitter,
+    registry: RegistryCache,
+    policy: PolicyService,
+    valkey: Redis,
+    *,
+    tool_adapters: Mapping[str, ToolAdapter] | None = None,
+) -> CapabilityInvoker:
+    """The tool gateway and the capability invoker over it. The gateway is built here and reached only by the
+    invoker (an import contract says so). Until milestone 5 the approval verifier finds no record and the
+    token issuer mints nothing: a call that needs an approval, a confirmation or a caller's token fails closed
+    (`NoApprovalsVerifier`, `UnconfiguredTokenIssuer`)."""
+    outputs = OutputStore(engines, settings.object_store_url)
+    approvals = NoApprovalsVerifier()
+    adapters: Mapping[str, ToolAdapter] = tool_adapters or {
+        "python": PythonToolAdapter(Path(settings.packs_dir), revision=lambda: registry.revision),
+        "http": HttpToolAdapter(),
+    }
+    gateway = ToolGateway(
+        engines=engines,
+        registry=registry,
+        policy=policy,
+        approvals=approvals,
+        rate_limiter=ToolRateLimiter(valkey, clock),
+        outputs=outputs,
+        audit=audit,
+        adapters=adapters,
+        secrets=build_secret_resolver(settings),
+        tokens=UnconfiguredTokenIssuer(),
+        settings=settings,
+        clock=clock,
+    )
+    return CapabilityInvoker(
+        engines=engines,
+        registry=registry,
+        policy=policy,
+        gateway=gateway,
+        approvals=approvals,
+        outputs=outputs,
+        clock=clock,
+        settings=settings,
+    )
+
+
 def build_request_stage(
     engines: Engines,
     clock: Clock,
@@ -324,22 +423,32 @@ def build_request_stage(
     registry: RegistryCache,
     policy: PolicyService,
     understanding: Understanding,
+    caller: CapabilityCaller,
+    background: asyncio.TaskGroup,
+    settings: Settings,
+    *,
+    sleeper: Sleeper | None = None,
+    rng: random.Random | None = None,
 ) -> tuple[ConversationService, RequestService]:
-    """The conversation endpoints and the request pipeline. Routing is `RoutingService`; the executor and the
-    responder are the null stages until WP-3.3 supplies the real ones, so a request is accepted, understood,
-    routed and stored, and what would run answers truthfully that execution is not built yet. The entity
-    resolver is the null one (everything is not found) until the invoker exists (WP-3.3)."""
-    router = RoutingService(registry, policy, understanding, NullEntityResolver(), clock)
+    """The conversation endpoints and the request pipeline. Routing is `RoutingService`, with the entity
+    resolver that searches through the invoker as the caller (05 §4.5); the executor runs the direct path and
+    renders its answer with no model (05 §13). A mode whose work package is not built ends `failed` with
+    `capability.unavailable`."""
+    router = RoutingService(registry, policy, understanding, CapabilityEntityResolver(caller), clock)
+    direct = DirectExecutor(caller, registry, sleeper=sleeper, rng=rng)
     return ConversationService(engines, clock, audit), RequestService(
         engines,
         clock,
         audit,
         router=router,
-        executor=NullExecutor(),
+        executor=RoutedExecutor(direct, ResponseRenderer(), registry),
         responder=TemplateResponder(),
         replies=NoConfirmationReplies(),
         proposals=NoProposalStore(),
         window=ContextWindow(engines, clock),
+        background=background,
+        sync_timeout_s=settings.sync_timeout_s,
+        inline_detached_max_per_subject=settings.inline_detached_max_per_subject,
     )
 
 

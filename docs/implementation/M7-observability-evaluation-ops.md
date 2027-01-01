@@ -109,6 +109,8 @@ Rules for every work package: [00-plan.md §3](./00-plan.md).
   `aep_approval_review_seconds` in `aep.approvals.service` (WP-5.1) — the review histogram needs buckets from
   1 second (1, 2, 5, 10, 30, 60, 300, 1800), not the request buckets; `aep_confirmations_total` (WP-5.5);
   `aep_tool_unknown_outcomes_total` and the gauge `aep_tool_unknown_outcomes_open` (WP-3.2, WP-5.6);
+  `aep_tool_duration_seconds` at the `# metric:` comment in `aep.tools.gateway` (WP-3.2 recorded the
+  duration on the row and left the histogram to this work package);
   `aep_notifications_total` and `aep_approval_escalations_total` (WP-5.7); `aep_proposals_total` (WP-5.8). Add
   their panels to the Governance dashboard (06 §8) and the four alerts: an unknown outcome still open after
   five minutes (page), notifications failing, approvals decided within five seconds at volume, approvals

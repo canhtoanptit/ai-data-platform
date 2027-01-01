@@ -59,6 +59,17 @@ class CapabilityView(ContractModel):
     tool_ref: str | None = None
     agent_ref: str | None = None
     workflow_ref: str | None = None
+    # What running and answering a capability reads (05 §7, §13): the retry policy and whether the task is
+    # idempotent, whether its output is bounded (02 §20.7), who approves it when approval is asked for, how
+    # the answer is worded (`response.mode`, and the template's path as the manifest writes it; its text
+    # is in `files`).
+    retry_policy: str = "transient-only"
+    idempotent: bool = False
+    bounded_output: bool = False
+    approver_principals: list[str] = Field(default_factory=list)
+    approval_expiry_seconds: int | None = None
+    response_mode: str = "template"
+    response_template: str | None = None
     input_schema: dict[str, JsonValue] | None = None
     output_schema: dict[str, JsonValue] | None = None
     contract_hash: str
@@ -101,11 +112,29 @@ class CapabilityView(ContractModel):
             tool_ref=spec.implementation.tool_ref,
             agent_ref=spec.implementation.agent_ref,
             workflow_ref=spec.implementation.workflow_ref,
+            retry_policy=spec.limits.retry_policy,
+            idempotent=spec.risk.idempotent,
+            bounded_output=spec.risk.bounded_output,
+            approver_principals=list(spec.approval.approver_principals),
+            approval_expiry_seconds=spec.approval.expiry_seconds,
+            response_mode=spec.response.mode,
+            response_template=spec.response.template,
             input_schema=item.input_schema,
             output_schema=item.output_schema,
             contract_hash=item.contract_hash,
             files=item.files,
         )
+
+
+class HttpToolView(ContractModel):
+    """A declarative HTTP tool's request and response mapping (08 §5), as the HTTP adapter reads it."""
+
+    method: str
+    url_template: str
+    query: dict[str, str] = Field(default_factory=dict)
+    headers: dict[str, str] = Field(default_factory=dict)
+    body: dict[str, JsonValue] | None = None
+    response_mapping: dict[str, str] = Field(default_factory=dict)
 
 
 class ToolView(ContractModel):
@@ -128,12 +157,43 @@ class ToolView(ContractModel):
     entrypoint: str | None = None
     python_package: str | None = None
     granted_tier: str | None = None
+    # What the gateway needs (WP-3.2, 02 §11.4): the manifest's limits, idempotency, egress, credentials and
+    # redaction, and an HTTP tool's request. Each default is the manifest's own (08 §5).
+    classification: str = "internal"
+    timeout_seconds: int = 10
+    idempotent: bool = False
+    idempotency_supported: bool = False
+    idempotency_key_header: str | None = None
+    idempotency_key_field: str | None = None
+    rate_per_tenant_per_minute: int | None = None
+    rate_per_subject_per_hour: int | None = None
+    allowed_hosts: list[str] = Field(default_factory=list)
+    secrets: dict[str, str] = Field(default_factory=dict)  # name -> secret://scope/name
+    auth_header: str | None = None  # api_key: the header the credential goes in
+    auth_secret: str | None = None  # api_key: the name, under `secrets`, of the credential
+    auth_audiences: list[str] = Field(default_factory=list)  # transaction_token
+    redact_input_fields: list[str] = Field(default_factory=list)
+    redact_output_fields: list[str] = Field(default_factory=list)
+    http: HttpToolView | None = None
 
     @classmethod
     def from_item(cls, item: ItemRecord, release: ReleaseRecord | None = None) -> "ToolView":
         spec = ToolManifest.model_validate(item.manifest).spec
         implementation = spec.implementation
         package = DomainPackManifest.model_validate(release.manifest).spec.python_package if release else None
+        auth = spec.connector.auth
+        http = (
+            HttpToolView(
+                method=implementation.method,
+                url_template=implementation.url_template,
+                query=dict(implementation.query),
+                headers=dict(implementation.headers),
+                body=implementation.body,
+                response_mapping=dict(implementation.response_mapping),
+            )
+            if implementation.type == "http"
+            else None
+        )
         return cls(
             tool_id=item.item_id,
             version=item.version,
@@ -152,6 +212,22 @@ class ToolView(ContractModel):
             entrypoint=implementation.entrypoint if implementation.type == "python" else None,
             python_package=package,
             granted_tier=release.trust_tier if release else None,
+            classification=spec.data_classification,
+            timeout_seconds=spec.timeout_seconds,
+            idempotent=spec.idempotent,
+            idempotency_supported=spec.idempotency.supported,
+            idempotency_key_header=spec.idempotency.key_header,
+            idempotency_key_field=spec.idempotency.key_field,
+            rate_per_tenant_per_minute=spec.rate_limit.per_tenant_per_minute,
+            rate_per_subject_per_hour=spec.rate_limit.per_subject_per_hour,
+            allowed_hosts=list(spec.connector.egress.allowed_hosts),
+            secrets=dict(spec.secrets),
+            auth_header=auth.header,
+            auth_secret=auth.secret,
+            auth_audiences=list(auth.audiences),
+            redact_input_fields=list(spec.redaction.input_fields),
+            redact_output_fields=list(spec.redaction.output_fields),
+            http=http,
         )
 
 

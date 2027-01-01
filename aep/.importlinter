@@ -1,8 +1,8 @@
 # The layering of docs/platform/05-runtime-design.md §1. A module may import only from layers below it;
 # modules on one line (joined with ":") are siblings and may import each other.
 #
-# Contracts naming a module that does not exist yet (`aep.orchestration.core`, `aep.orchestration.invoker`,
-# `aep.tools.gateway`) are added by the work package that creates the module.
+# Contracts naming a module that does not exist yet (`aep.orchestration.core`) are added by the work package
+# that creates the module.
 
 [importlinter]
 # `sample_pack` is a root package too, so that the contract at the end can say what a pack may import.
@@ -58,6 +58,16 @@ name = approvals do not import tools
 type = forbidden
 source_modules = aep.approvals
 forbidden_modules = aep.tools
+
+[importlinter:contract:only-the-invoker-runs-tools]
+name = only the capability invoker (and the composition root that builds it) imports the tool gateway (05 §7)
+type = forbidden
+source_modules = aep
+forbidden_modules = aep.tools.gateway
+allow_indirect_imports = True
+ignored_imports =
+    aep.orchestration.invoker -> aep.tools.gateway
+    aep.runtime.container -> aep.tools.gateway
 
 [importlinter:contract:intent-touches-no-data]
 name = understanding a request never touches data or execution

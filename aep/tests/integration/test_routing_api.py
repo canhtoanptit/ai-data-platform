@@ -147,17 +147,19 @@ async def test_a_structured_call_to_a_capability_that_is_not_there_is_404_and_ba
     assert statuses.count("refused") == 4 and statuses.count("completed") == 1  # every one was stored
 
 
-async def test_what_would_run_fails_truthfully_until_execution_is_built(
+async def test_a_routed_weather_question_is_executed_and_answered_from_the_template(
     client: httpx.AsyncClient, token_headers: TokenHeaders, sample: None
 ) -> None:
-    result = (
-        await ask(
-            client,
-            token_headers("alice"),
-            {"input": {"text": "What is the weather in Hanoi today?"}},
-            route_only=False,
-        )
-    ).json()
-    assert result["status"] == "failed" and result["routing"]["execution_mode"] == "direct_tool"
-    assert result["error"]["code"] == "internal.error"
-    assert result["error"]["message"] == "execution is not available in this build"
+    """WP-3.3: what used to fail saying execution was not built now runs — one tool, no model — and is
+    answered from the capability's template."""
+    response = await ask(
+        client,
+        token_headers("alice"),
+        {"input": {"text": "What is the weather in Hanoi today?"}},
+        route_only=False,
+    )
+    assert response.status_code == 200, response.text
+    result = response.json()
+    assert result["status"] == "completed" and result["routing"]["execution_mode"] == "direct_tool"
+    assert result["error"] is None and "24" in result["output"]["text"]
+    assert result["usage"]["model_calls"] == 0 and result["usage"]["tool_calls"] == 1

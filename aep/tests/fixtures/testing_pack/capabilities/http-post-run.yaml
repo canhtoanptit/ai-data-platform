@@ -1,0 +1,35 @@
+apiVersion: aep.platform/v1
+kind: Capability
+metadata:
+  id: testing.http_post.run
+  version: 1.0.0
+  owner: platform-tests
+  title: HTTP post
+  description: Create an order in the test HTTP service.
+spec:
+  domain: testing
+  executionType: tool
+  routable: true
+  implementation:
+    toolRef: testing.http_post@1
+  inputSchema: schemas/http-post-in.json
+  outputSchema: schemas/http-post-out.json
+  authorization:
+    permission: testing.use
+    policyArguments: []
+  risk:
+    tier: R2
+    sideEffect: true
+    reversible: false
+    idempotent: true
+    externalCommunication: true
+  approval:
+    mode: policy
+    summaryTemplate: templates/http-post-summary.md.j2
+  confirmation:
+    mode: auto
+  data:
+    classification: internal
+    redactInputFields: []
+  response:
+    mode: passthrough

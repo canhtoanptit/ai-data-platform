@@ -887,6 +887,7 @@ create table runtime.task_outputs (
     check (not (tainted and contained))
 );
 create index task_outputs_expiry on runtime.task_outputs (expires_at);
+create index task_outputs_request on runtime.task_outputs (tenant_id, request_id);
 
 create table runtime.agent_runs (
     agent_run_id    text primary key,                      -- run_<ulid>

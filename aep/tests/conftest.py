@@ -27,6 +27,7 @@ from tests.support import db as test_db
 from tests.support.determinism import FixedClock
 from tests.support.pytools import temp_pack  # noqa: F401 - a fixture, found by name
 from tests.support.registry import EnablePack, make_enable_pack
+from tests.support.stack import DOMAIN_PACKS, FIXTURES, Stack, build_stack
 from tests.support.tokens import TokenFactory, bearer
 from tests.support.valkey import flush_test_valkey, valkey_test_url
 
@@ -148,3 +149,28 @@ def token_headers(tokens: TokenFactory) -> TokenHeaders:
 def enable_pack(container: Container) -> EnablePack:
     """`await enable_pack("acme", "valid_minimal")`: the installer, below the interface's two-person rule."""
     return make_enable_pack(container.registry)
+
+
+# --- the platform with a pack enabled and its tools behind a spy (WP-3.3, tests/support/stack.py) -----------
+
+
+@pytest.fixture
+async def stack(
+    clean_db: Settings, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Stack]:
+    """The composition root with `testing_pack` installed and enabled for `acme`, inside the application's
+    lifespan."""
+    async for built in build_stack(clean_db, clock, monkeypatch, packs_dir=FIXTURES, pack_id="testing_pack"):
+        yield built
+
+
+@pytest.fixture
+async def sample_stack(
+    clean_db: Settings, clock: FixedClock, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[Stack]:
+    """The same with `sample_pack` (weather), whose intent, entity type, tool and template a text request
+    goes through."""
+    async for built in build_stack(
+        clean_db, clock, monkeypatch, packs_dir=DOMAIN_PACKS, pack_id="sample_pack"
+    ):
+        yield built

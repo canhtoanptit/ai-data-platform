@@ -62,6 +62,36 @@ class ApprovalContext(BaseModel):
     expires_at: str
 
 
+class ApprovalSpec(BaseModel):
+    """What is asked of the people a call waits for (05 §7): the resolved action, its hash, who may approve,
+    how many must, for how long, whether the requester confirms first, and why. Rendering a summary for them,
+    choosing a route and resolving evidence are the approval service's (WP-5.1), which extends this."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    capability_id: str
+    capability_version: str
+    arguments: dict[str, JsonValue]
+    payload_hash: str
+    approver_principals: list[str]
+    min_approvals: int
+    expires_in_seconds: int
+    confirmation_required: bool
+    policy_rule: str
+    taint_sources: list[str] = Field(default_factory=list)
+
+
+class VerifiedRecord(BaseModel):
+    """What the `ApprovalVerifier` (02 §13.3) found for the record a call carries: the approval as policy sees
+    it — `None` for a record that needed only the requester's confirmation — and whether that confirmation was
+    given. Read from stored records by the verifier; never a value a caller passes."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    approval: ApprovalContext | None
+    confirmation: Literal["given", "none"]
+
+
 class ApprovalRoute(_CamelModel):
     when: list[ArgumentCondition] = Field(default_factory=list)  # all must hold; empty = always
     approver_principals: list[str]

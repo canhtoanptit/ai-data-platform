@@ -146,6 +146,30 @@ class RoutingService:
         source = Source.of_invoke(view.capability_id, arguments)
         found = await discover(snapshot, self._policy, ctx, source)
         candidate = found[0]
+        if not candidate.authorized:
+            # The caller named it, so refusing would confirm it exists (04 §12 S06, 02 §8.4): the denial is a
+            # decision all the same — asked, stored, audited — and the answer is the one for an id that names
+            # nothing. Decided before the arguments are looked at: a `422` would say the capability is there.
+            asked = await self._policy.authorize(
+                "capability.invoke",
+                capability_resource(
+                    view,
+                    enabled=snapshot.is_enabled(ctx.tenant_id, view.capability_id),
+                    reaches_outside=False,
+                ),
+                ctx,
+            )
+            if not asked.allow:
+                raise PlatformError("capability.not_found")
+            # The engine's answer changed between the check and the decision: authorised after all.
+            candidate = candidate.model_copy(
+                update={
+                    "authorized": True,
+                    "deny_reasons": [],
+                    "approval_required": asked.obligations.require_approval.required,
+                }
+            )
+            found = [candidate, *found[1:]]
         fields = sorted({*invalid_fields(view, arguments), *candidate.missing_inputs})
         if fields:
             raise PlatformError(

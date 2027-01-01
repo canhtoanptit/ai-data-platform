@@ -17,7 +17,7 @@ API_ENV := $(if $(wildcard .env),--env-file ../.env,)
         local-up local-build local-run local-test local-docs local-down \
         api-dev api-test eval web-dev web-test stack-up stack-down \
         pipeline-up pipeline-down aep-dev aep-lint aep-test aep-test-int \
-        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token aep-ask
+        aep-dev-keys aep-policies aep-up aep-down aep-reset-identity aep-token aep-ask aep-e2e
 
 help:            ## Show this help
 	@grep -E '^[a-zA-Z_-]+:.*?## .*$$' $(MAKEFILE_LIST) | awk 'BEGIN{FS=":.*?## "}{printf "  \033[36m%-14s\033[0m %s\n", $$1, $$2}'
@@ -170,6 +170,11 @@ AEP_TEST_ADMIN_DB_URL ?= postgresql://$(call env_or,POSTGRES_USER,platform):$(ca
 
 aep-test-int:    ## Run the aep integration and security tests (needs postgres, opa, valkey: make aep-up)
 	cd aep && AEP_ENV=test AEP_TEST_ADMIN_DB_URL='$(AEP_TEST_ADMIN_DB_URL)' uv run pytest -m "integration or security"
+
+# The scenarios of usecases/01 §2 that need the running stack (T01, T04, T06 so far), and the other end-to-end
+# tests, with real Keycloak tokens. Needs `make aep-up`; a test whose service is unreachable skips and says so.
+aep-e2e:         ## Run the end-to-end scenarios against the running stack (make aep-up first)
+	cd aep && AEP_ENV=test uv run pytest tests/e2e
 
 # --- The platform's subsystems (docker compose profile `aep`) -----------------
 # deploy/compose/aep.yml is merged over the root file rather than included, so its services can depend on

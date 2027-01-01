@@ -1421,7 +1421,14 @@ tenant's fallback intent was used) and `entity_lookup_failed` (a `lookup` entity
 Chosen capability for rows 6–11: the highest-scoring `authorized` candidate. For row 12 `capability` is
 `null` and the authorised candidates are the planner's catalogue (§9.1).
 
-A structured call (`invoke`) skips understanding and the table applies from row 5. A refusal by row 4 or 5
+A structured call (`invoke`) skips understanding, and rows 4 and 5 are not its answers. The caller named the
+capability, so a refusal would confirm that it exists: a capability that is not enabled for the caller's
+tenant, and one the caller may not invoke, are both answered `404 capability.not_found` — the same body as
+for an id that names nothing (04 §12, S06). The second is a decision all the same: `capability.invoke` is
+asked and its denial stored and audited (§12.5) before the `404` is given; the first, like any id that names
+nothing in the tenant, is not a decision and leaves none. A call that passes enters the table at row 6.
+
+A refusal by row 4 or 5 — reached from a sentence —
 stores the whole decision but answers without the intent that matched and the values taken for it
 (`routing.intent` is null): a caller who may not use what a sentence leads to learns nothing about what it
 leads to.
@@ -2002,7 +2009,7 @@ Steps run in this order; a failure at step *n* means steps after *n* did not run
 | 8 | Insert `tool_executions` row `running`; redact arguments for storage | — |
 | 9 | Resolve connector credentials; build `ToolContext` with the egress allow-list | `tool.upstream_unavailable` if a secret is missing |
 | 10 | Execute under `asyncio.timeout(timeout_seconds)` | `tool.timeout`, `ToolError`; for a side-effecting tool `tool.outcome_unknown` (§11.7) |
-| 11 | Validate the output against the output schema. Then run the `tool_output` stage (§20.1) over every string in it: clean it, redact secrets in free text (§20.5) and — for a tool whose output is untrusted — screen it. Validate again when the stage changed anything: a value that cleaning made invalid is an invalid output, never one bound onward. What is stored, shown to a model or shown to a person is the cleaned output | `tool.output_invalid` |
+| 11 | Validate the output against the output schema. Then run the `tool_output` stage (§20.1) over every string in it: clean it, redact secrets in free text (§20.5) and — for a tool whose output is untrusted — screen it. Validate again when the stage changed anything: a value that cleaning made invalid is an invalid output, never one bound onward. What is stored, shown to a model or shown to a person is the cleaned output. An output is also refused when its canonical JSON is larger than 4 MiB or holds a number that is not finite | `tool.output_invalid`; for a side-effecting tool `tool.outcome_unknown` (§11.7) |
 | 12 | Store the output (`task_outputs`), redact for logs, update the row to `succeeded` | — |
 | 13 | Emit audit event `tool.executed` and telemetry | — |
 
@@ -2018,12 +2025,23 @@ Recording rules:
   tool whose outcome cannot be established — `unknown`, with the `ErrorInfo`, and
   the audit event is written in the **same transaction** as that update. For a side-effecting tool, if that
   transaction fails the call fails; for a read-only tool the audit failure is logged and the result returned.
+- A key names one action of one run. A call whose key already has a row for another tool, another capability,
+  other arguments (`args_hash`), another run (`workflow_id`) or — outside a run — another request is refused at step 6 with `conflict.state` (`details.reason =
+  "idempotency_key_reused"`), before it could be answered with that action's output or run beside it. Like a
+  failure at step 1 or 2 it is a caller error: logged and counted, no row. The key is derived (§11.5), so an
+  honest caller never meets this; the gateway checks it because it is the last place that can.
 - Only one execution per (`tenant_id`, `idempotency_key`) may be `running` at a time (a partial unique index).
   A second caller gets `conflict.state`, unless the existing row is older than the tool's timeout plus 30
   seconds, in which case it is marked `timeout` — `unknown` for a side-effecting tool, whose process may have
   died after sending — and the new attempt proceeds.
 - A definite answer to an attempt settles the earlier `unknown` rows of the same key: they become `timeout`
   with `resolution = 'replayed'` (§11.7).
+- Nothing a tool does escapes these rules. Whatever it raises — a `BaseException` that is not a cancellation,
+  `SystemExit` and `KeyboardInterrupt` included — is a failure of the tool, classified like any other, and never
+  reaches the event loop. The transaction that ends a row runs shielded from cancellation: a caller that is
+  cancelled twice still leaves its row ended. A tool is given a copy of the arguments, and a context that is
+  closed when the call ends: `http`, `secret()` and `transaction_token()` refuse afterwards, so a task the
+  tool left running cannot send anything under an execution that is already recorded.
 - A side-effecting execution is never left `running` once nobody is waiting for it. An engine that loses the
   activity executing a write — a timeout, a dead worker — sets that task's `running` rows to `unknown`
   before it reports the failure, so the retry of an idempotent task does not meet `conflict.state` and a
@@ -2302,8 +2320,17 @@ with error `tool.outcome_unknown`:
 
 - the gateway's own timeout fires;
 - the tool raises `ToolError("tool.outcome_unknown")` or `ToolError("tool.timeout")`;
-- the tool raises anything that is neither a `ToolError` nor an egress denial (which is raised before a
-  request leaves).
+- the tool raises anything else that is not on the list below;
+- the tool returns and its output is not accepted — not an object, not valid against the output schema, too
+  large, not storable (steps 10 and 11). The action ran; a malformed answer does not say what it did, and a
+  plain failure would invite the retry that does it twice.
+
+The list is closed. For a side-effecting tool only these end the row `failed`, because each says the action
+did not happen: `tool.entity_not_found`, `tool.business_rule`, `tool.upstream_error` and `tool.rate_limited`
+(the system of record answered, and refused); `tool.upstream_unavailable` and `tool.egress_denied` (nothing
+was sent — the egress client raises neither once a request has left); `tool.input_invalid` and
+`tool.not_registered` (the adapter refused before it built a request). Any other code a tool raises is
+recorded `unknown`.
 
 `ctx.http` (05 §9) raises `tool.outcome_unknown` for a side-effecting tool when a request was written and no
 definite answer came back — a read timeout, a connection lost after sending, or a 5xx response — and keeps
@@ -3848,7 +3875,7 @@ that works with the local compose stack. Secrets have no default outside `dev`/`
 | `AEP_TXN_TTL_S` | `120` | Maximum 300 |
 | `AEP_TXN_RETIRING_KEYS` | *(empty)* | `kid=path` pairs of public keys that stay in the published key set during rotation |
 | `AEP_FIRST_PARTY_HOSTS` | `api,cube` | Hosts that may receive a transaction token; a tool using `transaction_token` must list only these. Exact names or `*.suffix` patterns with at least two labels after the star, like `AEP_INTERNAL_HOSTS` |
-| `AEP_INTERNAL_HOSTS` | `localhost` | Hosts inside the enterprise, as exact names or `*.suffix`, in addition to `AEP_FIRST_PARTY_HOSTS`. A tool that can reach any other host is *external* (§20.8). The operator's statement of where the boundary is |
+| `AEP_INTERNAL_HOSTS` | `localhost` | Hosts inside the enterprise, as exact names or `*.suffix`, in addition to `AEP_FIRST_PARTY_HOSTS`. A tool that can reach any other host is *external* (§20.8), and no other host is reached at a private or loopback address (05 §9). The operator's statement of where the boundary is |
 | `AEP_GUARD_DETECTOR_URL` | *(empty)* | Base URL of an external detector (§20.3). Empty: built-in heuristics only. Its host must be internal |
 | `AEP_GUARD_DETECTOR_TIMEOUT_MS` | `300` | Per call on the request path; ingestion allows 5 000 |
 | `AEP_GUARD_FINDING_RETENTION_DAYS` | `90` | `runtime.guard_findings` rows older than this are deleted |
@@ -4198,6 +4225,11 @@ implementation; the validator, the invoker, the gateway and `Settings` (its chec
 hosts and `*.suffix` patterns with at least two labels after the star. An `egress.allowedHosts` entry that
 is itself a wildcard is internal only when an internal pattern covers all of it — the same pattern or a
 shorter suffix of it.
+
+The same answer decides what a tool's connection may reach: a host that is not internal is refused when its
+name resolves to a private or loopback address, whatever its manifest lists (05 §9). `host_matches(host,
+pattern)` in `aep.common.hosts` is the one matcher — for these two lists and for the entries of
+`egress.allowedHosts`, which take the same two forms.
 
 - Validation requires every capability over an external tool to declare `risk.externalCommunication: true`
   (08 §12, rule SF27), checked again when a release is installed, against that deployment's list.

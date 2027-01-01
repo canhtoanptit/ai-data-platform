@@ -229,3 +229,56 @@ def test_the_columns_work_packages_depend_on_are_in_the_block() -> None:
 
 def tables_names() -> list[str]:
     return [f"{t.schema}.{t.name}" for t in tables.metadata.tables.values()]
+
+
+@cache
+def migration_0005() -> ModuleType:
+    spec = importlib.util.spec_from_file_location(
+        "migration_0005", AEP_DIR / "migrations/versions/0005_tool_executions.py"
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def test_tool_executions_are_their_parts_of_sections_6_and_7_verbatim() -> None:
+    """0005 is 03 §6 from `runtime.tool_executions` on (0004 has what comes before) and the `task_outputs`
+    part of 03 §7 (0006 has the rest), each copied exactly."""
+    (section6, *_) = sql_blocks("## 6. Policy decisions and tool executions (`0004`, `0005`)")
+    (section7, *_) = sql_blocks("## 7. Orchestration (`0006`; `task_outputs` in `0005`)")
+    module = migration_0005()
+    assert module.TOOL_EXECUTIONS == section6[section6.index("create table runtime.tool_executions") :]
+    start = section7.index("-- Task and tool outputs, stored once")
+    end = section7.index("create table runtime.agent_runs")
+    assert module.TASK_OUTPUTS == section7[start:end].rstrip("\n") + "\n"
+    assert (module.revision, module.down_revision) == ("0005", "0004")
+
+
+def test_tool_execution_tables_are_tenant_tables_with_the_pattern() -> None:
+    """Both tables of 0005 carry a `tenant_id`, get their row policies from `rls()` (no `auditor_read`: 03 §12
+    grants neither to the export role), and are in `TENANT_DATA_MAP` — after the decisions they reference."""
+    module = migration_0005()
+    created = set(re.findall(r"create table (runtime\.\w+)", module.TOOL_EXECUTIONS + module.TASK_OUTPUTS))
+    assert set(module.RLS_TABLES) == created == {"runtime.tool_executions", "runtime.task_outputs"}
+    assert not created & set(_helpers.AUDITOR_TABLES)
+    order = [store.table for store in TENANT_DATA_MAP]
+    assert order.index("runtime.policy_decisions") < order.index("runtime.tool_executions")
+    assert created <= set(tables_names())
+
+
+def test_the_indexes_the_gateway_relies_on_are_in_the_block() -> None:
+    """The partial unique indexes are the guarantee (02 §11.4): one `succeeded` and one `running` per key."""
+    module = migration_0005()
+    text = " ".join(module.TOOL_EXECUTIONS.split())
+    assert (
+        "create unique index tool_executions_succeeded_once on runtime.tool_executions "
+        "(tenant_id, idempotency_key) where status = 'succeeded'" in text
+    )
+    assert (
+        "create unique index tool_executions_running_once on runtime.tool_executions "
+        "(tenant_id, idempotency_key) where status = 'running'" in text
+    )
+    assert "create index task_outputs_request on runtime.task_outputs (tenant_id, request_id)" in (
+        " ".join(module.TASK_OUTPUTS.split())
+    )

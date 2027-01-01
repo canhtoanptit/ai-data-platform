@@ -39,7 +39,7 @@ spec:
       mode: none
     egress:
       allowedHosts:
-      - api
+      - api:8000
   secrets: {}
   redaction:
     inputFields: []

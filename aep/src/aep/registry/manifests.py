@@ -318,6 +318,8 @@ class HttpImpl(_M):
     url_template: str
     query: dict[str, str] = Field(default_factory=dict)
     headers: dict[str, str] = Field(default_factory=dict)
+    # A JSON body for POST, PUT and PATCH: a template over the arguments, whole values only (05 §9, 08 §5).
+    body: dict[str, JsonValue] | None = None
     response_mapping: dict[str, str] = Field(default_factory=dict)
 
 

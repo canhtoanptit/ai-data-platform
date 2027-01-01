@@ -1,0 +1,20 @@
+apiVersion: aep.platform/v1
+kind: DomainPack
+metadata:
+  id: testing_pack
+  version: 1.2.0
+  owner: platform-tests
+  title: Tool gateway testing pack
+  description: Test-only tools for each way a tool call can end. Never autoloaded.
+spec:
+  platformCompat: '>=1.0,<2.0'
+  trustTier: trusted_in_process
+  pythonPackage: testing_pack
+  dependsOn: []
+  permissions:
+  - id: testing.use
+    description: Use the testing tools
+  roleBindings:
+  - principal: role:employee
+    permissions:
+    - testing.use
